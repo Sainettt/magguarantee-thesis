@@ -40,7 +40,6 @@ Both locally and on the VPS, one-time:
 
 ```bash
 docker network create proxy-net
-docker network create myfloat-internal   # Google SSO ↔ MAGSpace (docs/24)
 ```
 
 `proxy-net` lets Caddy reach the app containers without exposing them to the
@@ -138,7 +137,7 @@ docker compose pull && docker compose up -d
 Caddy will start requesting a Let's Encrypt certificate for
 `magguarantee.example.com` (A record → this VPS).
 
-The staging Caddy is shared with other projects (MAGSpace), so
+The staging Caddy is shared with other projects, so
 `/opt/caddy/Caddyfile` is maintained on the server; the MAGGuarantee site is
 NOT copied into it but imported from the checkout
 (`import /etc/caddy/sites/magguarantee.caddy`, volume in `docker-compose.yml`).

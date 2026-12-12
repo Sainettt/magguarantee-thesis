@@ -2,12 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { LookupUserDto, UserLiderMiniDto } from '@magguarantee/shared';
 
 import {
-  effectiveRole,
   liderIdCreateValue,
   liderIdPatchValue,
   liderSelectModel,
   liderStaleness,
-  showsLiderField,
 } from './liderSelect';
 
 const SELF = '00000000-0000-4000-8000-000000000001';
@@ -29,16 +27,6 @@ const mini = (overrides: Partial<UserLiderMiniDto> = {}): UserLiderMiniDto => ({
   active: true,
   lider: true,
   ...overrides,
-});
-
-describe('showsLiderField (§17.7 visibility)', () => {
-  it('uses the EFFECTIVE role — the override wins', () => {
-    expect(effectiveRole('weryfikator', 'planista')).toBe('planista');
-    expect(effectiveRole('planista', '')).toBe('planista');
-    expect(showsLiderField('weryfikator', 'planista')).toBe(true);
-    expect(showsLiderField('planista', 'opiekun')).toBe(false);
-    expect(showsLiderField('opiekun', '')).toBe(false);
-  });
 });
 
 describe('liderSelectModel', () => {
@@ -104,7 +92,7 @@ describe('liderIdPatchValue (§17.7 PATCH)', () => {
     expect(liderIdPatchValue({ formValue: '', storedValue: null, isPlanista: true })).toBeUndefined();
   });
 
-  it('never next to a non-planista effective role (the api clears it itself)', () => {
+  it('never next to a non-planista role (the api clears it itself)', () => {
     expect(liderIdPatchValue({ formValue: L1, storedValue: null, isPlanista: false })).toBeUndefined();
     expect(liderIdPatchValue({ formValue: '', storedValue: L1, isPlanista: false })).toBeUndefined();
   });

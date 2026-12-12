@@ -31,7 +31,7 @@ export const LIVE_TOPICS = [
   'document_verification',
   // guarantee watchdog episodes (docs/31, plan §5)
   'guarantee',
-  // users, teams, SSO mapping and grants
+  // users, teams
   'user',
   // admin reference settings: week limits, Kontrola thresholds, trailer types
   'settings',

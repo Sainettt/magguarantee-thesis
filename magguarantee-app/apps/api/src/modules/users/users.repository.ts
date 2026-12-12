@@ -48,39 +48,20 @@ export type UserRow = {
   failedAttempts: number;
   lockedUntil: Date | null;
   lastLoginAt: Date | null;
-  // ── SSO / MAGSpace (docs/24) ───────────────────────────
+  // ── Google SSO (docs/24) ───────────────────────────
   authProvider: 'local' | 'google';
-  /**
-   * `magspace` rows have their `role`/`active` owned by the employee directory;
-   * `local` rows — every admin among them — are managed here and never touched
-   * by the reconcile.
-   */
-  managedBy: 'local' | 'magspace';
   googleSub: string | null;
-  /** MAGSpace `Employee.id` — a cuid, not a uuid. */
-  magspaceEmployeeId: string | null;
-  directorySyncedAt: Date | null;
-  /**
-   * Role granted by hand; when set the reconcile leaves the role alone.
-   *
-   * Narrowed to the assignable roles, which is not wishful typing: the
-   * `user_role_override_not_privileged` CHECK constraint rejects `admin` and
-   * `przewoznik` at the database level, so a row can never carry one.
-   */
-  roleOverride: Exclude<UserRow['role'], 'admin' | 'przewoznik'> | null;
   /**
    * Leader flag over `role` (docs/28). Never true outside `LIDER_ROLES` — CHECK
-   * `user_lider_requires_lider_role`. Owned like `role`: synced from the
-   * stanowisko mapping on `magspace` rows without `roleOverride`, set by an
-   * admin otherwise. Not `liderId` (whose leader this user has).
+   * `user_lider_requires_lider_role`. Set by an admin. Not `liderId` (whose leader this user has).
    */
   lider: boolean;
   /**
    * Per-user permission overrides (docs/25 §3 B6), exactly as stored: text[]
    * with no DB check against the catalog, so a value may be unknown or no
    * longer fit the role — `common/authz/effective-permissions.ts` filters both
-   * lists on every read. Written by an admin (`PATCH /users/:id`); the
-   * directory only ever prunes them (`permission-overrides.ts`).
+   * lists on every read. Written by an admin (`PATCH /users/:id`),
+   * pruned on a role change (`permission-overrides.ts`).
    */
   extraPermissions: string[];
   deniedPermissions: string[];
@@ -97,18 +78,14 @@ export type UserUpdateData = Partial<{
   email: string;
   name: string | null;
   role: UserRow['role'];
-  /** docs/29 U9 — validated by `UsersService`; the directory never writes it. */
+  /** docs/29 U9 — validated by `UsersService`. */
   liderId: string | null;
   active: boolean;
   passwordHash: string;
   mustChangePassword: boolean;
   passwordChangedAt: Date | null;
   authProvider: UserRow['authProvider'];
-  managedBy: UserRow['managedBy'];
   googleSub: string | null;
-  magspaceEmployeeId: string | null;
-  directorySyncedAt: Date | null;
-  roleOverride: UserRow['roleOverride'];
   /**
    * Write it in the SAME update as `role` whenever both change — the CHECK
    * `user_lider_requires_lider_role` sees only the final pair.
@@ -221,21 +198,6 @@ export class UsersRepository {
   async findByGoogleSub(googleSub: string): Promise<UserRow | null> {
     const row = await this.prisma.user.findFirst({ where: { googleSub } });
     return (row as UserRow | null) ?? null;
-  }
-
-  /**
-   * Login-collision probe for the directory's login allocator. Counts
-   * soft-deleted rows too: `login` is UNIQUE at the database level and that
-   * index does not care about `deletedAt`, so a slug held by a deleted user is
-   * genuinely unavailable.
-   */
-  async existsLogin(login: string): Promise<boolean> {
-    const row = await this.prisma.user.findFirst({
-      where: { login },
-      select: { id: true },
-      [INCLUDE_SOFT_DELETED]: true,
-    } as unknown as Prisma.UserFindFirstArgs);
-    return row !== null;
   }
 
   /**
@@ -352,136 +314,12 @@ export class UsersRepository {
     return row as unknown as UserRow;
   }
 
-  // ── Directory-driven provisioning (docs/24) ──────────────
-
-  /**
-   * Creates an account from the employee directory on first Google sign-in.
-   *
-   * Separate from `create()` on purpose: that one exists for the admin form and
-   * insists on a `passwordHash`, while a JIT-provisioned employee has none —
-   * they authenticate through Google and may never set a password at all. It
-   * also must NOT set `mustChangePassword`, which would bounce a perfectly
-   * authenticated user into a change-password screen for a password that does
-   * not exist.
-   */
-  async createFromDirectory(data: {
-    login: string;
-    email: string;
-    name: string | null;
-    role: UserRow['role'];
-    magspaceEmployeeId: string;
-    directorySyncedAt: Date;
-    /**
-     * Set on the JIT path (the person just proved their Google identity).
-     * Omitted when an admin grants access ahead of the first sign-in — that
-     * sign-in links it, matching on e-mail (docs/24 decision #10).
-     */
-    googleSub?: string | null;
-    /**
-     * Defaults to `google`, the JIT path. An admin grant passes `local`:
-     * `google` means "has signed in with Google at least once", which is not
-     * yet true; the first sign-in flips it (`DirectoryService.provisionOrSync`).
-     */
-    authProvider?: UserRow['authProvider'];
-    /** Admin grant only — the role chosen by hand. Null on the JIT path. */
-    roleOverride?: UserRow['roleOverride'];
-    /**
-     * Leader flag (docs/28): the stanowisko mapping's on the JIT path, the
-     * admin's choice on a grant. Required so neither path can forget it.
-     */
-    lider: boolean;
-  }): Promise<UserRow> {
-    const row = await this.prisma.user.create({
-      data: {
-        login: data.login,
-        email: data.email,
-        name: data.name,
-        role: data.role,
-        lider: data.lider,
-        passwordHash: null,
-        active: true,
-        authProvider: data.authProvider ?? 'google',
-        managedBy: 'magspace',
-        googleSub: data.googleSub ?? null,
-        magspaceEmployeeId: data.magspaceEmployeeId,
-        directorySyncedAt: data.directorySyncedAt,
-        roleOverride: data.roleOverride ?? null,
-      },
-    });
-    return row as unknown as UserRow;
-  }
-
-  /**
-   * Every row holding this e-mail, soft-deleted ones included, compared
-   * case-insensitively. Used by the admin grant (`POST /sso/access-grants`):
-   * `email` is UNIQUE regardless of `deletedAt`, so a deleted holder blocks a
-   * new account just as surely as a live one, and a mixed-case legacy row
-   * must not end up with a lower-case twin.
-   *
-   * Returns the live row when there is one, otherwise the first deleted one.
-   */
-  async findByEmailIncludingDeleted(email: string): Promise<UserRow | null> {
-    const rows = (await this.prisma.user.findMany({
-      where: { email: { equals: email, mode: 'insensitive' } },
-      orderBy: { createdAt: 'asc' },
-      [INCLUDE_SOFT_DELETED]: true,
-    } as unknown as Prisma.UserFindManyArgs)) as unknown as UserRow[];
-    return rows.find((r) => r.deletedAt === null) ?? rows[0] ?? null;
-  }
-
-  /**
-   * Active, non-deleted accounts for a batch of addresses, matched
-   * case-insensitively — the "has this refused person been let in since?"
-   * probe behind `GET /sso/access-denials`. Soft-deleted rows are excluded by
-   * the extension. The caller bounds the batch (one screen's worth).
-   */
-  async findActiveByEmails(emails: readonly string[]): Promise<UserRow[]> {
-    if (emails.length === 0) return [];
-    const rows = await this.prisma.user.findMany({
-      where: {
-        active: true,
-        OR: emails.map((email) => ({ email: { equals: email, mode: 'insensitive' as const } })),
-      },
-    });
-    return rows as unknown as UserRow[];
-  }
-
-  /**
-   * Everyone the directory owns — the reconcile's working set. Soft-deleted
-   * rows are excluded by the extension, which is right: a deleted account has
-   * no access to revoke.
-   */
-  async listManagedByDirectory(): Promise<UserRow[]> {
-    const rows = await this.prisma.user.findMany({
-      where: { managedBy: 'magspace' },
-      orderBy: { login: 'asc' },
-    });
-    return rows as unknown as UserRow[];
-  }
-
-  /**
-   * Locally-managed staff accounts, for the reconcile's advisory report: a
-   * `local` admin who has been terminated in MAGSpace is worth telling the
-   * other admins about, but the job must never disable them by itself.
-   */
-  async listLocalStaff(): Promise<UserRow[]> {
-    const rows = await this.prisma.user.findMany({
-      where: { managedBy: 'local', active: true, role: { not: 'przewoznik' } },
-      orderBy: { login: 'asc' },
-    });
-    return rows as unknown as UserRow[];
-  }
-
   /**
    * `email` cannot be nulled — the column is NOT NULL post-phase3_blocks. The
    * Partial<> typing reflects that: omit means "do not touch", `undefined` is
    * fine, but the value type is non-nullable. `passwordHash` IS nullable in the
    * database, but no caller has a reason to clear one, so it stays non-nullable
    * here as well.
-   *
-   * The directory columns are writable through the same method — the reconcile
-   * and the JIT provisioning both go through `UsersService`, which decides what
-   * a `managedBy = magspace` row is allowed to change (docs/24 §A2).
    */
   async update(id: string, data: UserUpdateData): Promise<UserRow> {
     const row = await this.prisma.user.update({

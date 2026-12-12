@@ -47,8 +47,6 @@ export function resolveEmailTarget(data: EmailSendJobData): EmailTarget {
     case 'guarantee-reminder-carrier':
     case 'guarantee-opiekun-digest':
     case 'vehicle-removal-admin':
-    case 'sso-access-requested':
-    case 'directory-reconcile-report':
     // Expiry digests span many files (and several carriers for the opiekun).
     case 'document-expiry-carrier-digest':
     case 'document-expiry-opiekun-digest':

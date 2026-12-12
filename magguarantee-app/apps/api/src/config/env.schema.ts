@@ -1,43 +1,10 @@
-import { createECDH, createPrivateKey } from 'node:crypto';
+import { createECDH } from 'node:crypto';
 
 import { z } from 'zod';
 
 /** "" / whitespace-only → undefined, so "blank in .env" == "absent". */
 const blankToUndefined = (v: unknown): unknown =>
   typeof v === 'string' && v.trim() === '' ? undefined : v;
-
-// BugBot's own formats (MAGGuaranteeBugBot packages/shared: SLUG_RE in
-// config/project-identity.ts, KID_RE in config/auth-config.ts). Checking them
-// here turns a typo into a boot error instead of every handoff landing on
-// BugBot's opaque `invalid` page.
-const BUGBOT_SLUG_RE = /^[a-z][a-z0-9-]{1,39}$/;
-const BUGBOT_KID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-
-/** The three keys that switch the BugBot handoff on — all of them or none. */
-const BUGBOT_HANDOFF_KEYS = [
-  'BUGBOT_URL',
-  'BUGBOT_HANDOFF_KID',
-  'BUGBOT_HANDOFF_PRIVATE_KEY',
-] as const;
-
-/**
- * True when `pem` parses as an unencrypted EC private key on P-256 — the only
- * key ES256 can sign with, and the only one BugBot will hold a public half of.
- */
-function isP256PrivateKey(pem: string): boolean {
-  try {
-    const key = createPrivateKey({ key: pem, format: 'pem' });
-    return (
-      key.asymmetricKeyType === 'ec' &&
-      key.asymmetricKeyDetails?.namedCurve === 'prime256v1'
-    );
-  } catch {
-    // Not swallowed: the caller turns `false` into a validation issue with a
-    // fixed message. crypto's own message is dropped on purpose — it describes
-    // the input, and the input is a private key.
-    return false;
-  }
-}
 
 /** The three keys that switch Web Push on — all of them or none (docs/35 decision 21). */
 const WEB_PUSH_KEYS = [
@@ -251,9 +218,9 @@ export const envSchema = z.object({
     (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
     z.string().optional(),
   ),
-  // ── Google SSO + MAGSpace directory (docs/24, трек A) ──
-  // Employees sign in with Google; MAGSpace answers "is this an active employee
-  // and on which stanowisko"; a mapping table here turns that into a role.
+  // ── Google SSO (docs/24, трек A) ──
+  // Employees may sign in with Google. It only proves who is asking: the account
+  // and its role are created here by an admin.
   //
   // GOOGLE_OAUTH_CLIENT_ID is the *Web application* client from the company GCP
   // project — the SAME id the browser bundle is built with
@@ -273,53 +240,8 @@ export const envSchema = z.object({
   // Workspace domain the `hd` claim must equal. Blank = no single company
   // domain: any account whose address Google itself vouches for (a Workspace
   // account or @gmail.com) is accepted as an IDENTITY — access still needs an
-  // account created here by an admin. Set it whenever MAGSpace is configured,
-  // because the directory creates accounts on the first sign-in.
+  // account created here by an admin.
   SSO_ALLOWED_HD: z.string().trim().toLowerCase().default(''),
-
-  // Base URL of the MAGSpace directory API, reached over the shared docker
-  // network `myfloat-internal` — never through Caddy, the `/internal/*` routes
-  // are not published. The path prefix (`/internal/v1`) is added by the client,
-  // so this is host + port only.
-  MAGSPACE_API_URL: z.string().url().default('http://magspace-api:3001'),
-  // Bearer token for that API — the same value as in MAGSpace's own `.env`.
-  // MAGSpace accepts a comma-separated list so a rotation is add-new → switch
-  // here → remove-old; we only ever present one. Blank == absent == the
-  // directory is not configured, which degrades exactly like a missing
-  // GOOGLE_OAUTH_CLIENT_ID above.
-  MAGSPACE_INTERNAL_TOKEN: z.preprocess(
-    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
-    z.string().min(32).optional(),
-  ),
-
-  // Reconcile job — pulls the full roster and re-syncs every magspace-managed
-  // user. `enforce` applies the changes; `report` only e-mails the admins what
-  // it WOULD do, which is the debugging mode. Default is enforce: production is
-  // not live yet, so there is no legacy roster to babysit (docs/24 decision #13).
-  DIRECTORY_RECONCILE_MODE: z.enum(['enforce', 'report']).default('enforce'),
-  // Minutes between runs. This is the worst-case delay between "fired in
-  // MAGSpace" and "cannot open MAGGuarantee"; the check at sign-in is always
-  // live. Cannot be a @Cron expression — those are fixed at decoration time —
-  // so the service registers a dynamic interval instead.
-  DIRECTORY_RECONCILE_INTERVAL_MIN: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .max(1440)
-    .default(15),
-  // Kill-switch, same explicit-coercion pattern as GUARANTEE_WATCHDOG_ENABLED:
-  // only "true"/"1" mean enabled, an empty/absent value falls through to the
-  // default (on). Turning it off freezes the roster — sign-in still syncs the
-  // person who signs in, but nobody gets deprovisioned in the background.
-  DIRECTORY_RECONCILE_ENABLED: z.preprocess((v) => {
-    if (typeof v === 'boolean') return v;
-    if (typeof v === 'string') {
-      const s = v.trim().toLowerCase();
-      if (s === '') return undefined; // fall through to default(true)
-      return s === 'true' || s === '1';
-    }
-    return undefined;
-  }, z.boolean().default(true)),
 
   // ── App URL (used for deeplinks in transactional emails) ──
   // Same value as WEB_URL today; kept as a separate key so we can later
@@ -542,64 +464,6 @@ export const envSchema = z.object({
     z.string().url().optional(),
   ),
 
-  // ── BugBot handoff (docs/16-jobs-and-integrations.md#bugbot-handoff) ──
-  // BugBot is the separate myfloat bug/idea intake. Our users have no account
-  // there: `GET /integrations/bugbot/handoff` signs a 60-second ES256 token for
-  // the signed-in user and returns the BugBot URL carrying it. Contract:
-  // MAGGuaranteeBugBot docs/06-contracts.md §1.
-  //
-  // BUGBOT_URL, BUGBOT_HANDOFF_KID and BUGBOT_HANDOFF_PRIVATE_KEY are all-or-
-  // nothing (superRefine below). All blank == the integration is off: the
-  // endpoint answers 404 and the app boots normally, which is the dev/test
-  // default. A half-filled set fails boot rather than surfacing as a 404 nobody
-  // can explain.
-  //
-  // BugBot's web origin, e.g. https://bugbot.example.com. A trailing `/` is
-  // tolerated (stripped when the URL is built). http(s) only: the browser opens
-  // it in a new tab.
-  BUGBOT_URL: z.preprocess(
-    blankToUndefined,
-    z
-      .string()
-      .url()
-      .refine((u) => /^https?:\/\//iu.test(u), {
-        message: 'BUGBOT_URL must be an http(s) URL',
-      })
-      .optional(),
-  ),
-  // Our project slug in BugBot. It is the `/p/<slug>/` path segment AND the
-  // `iss` claim (BugBot's issuer is the slug by convention). Not a secret and
-  // not part of the all-or-nothing set — it has a working default.
-  BUGBOT_PROJECT_SLUG: z.preprocess(
-    blankToUndefined,
-    z
-      .string()
-      .regex(BUGBOT_SLUG_RE, 'BUGBOT_PROJECT_SLUG must match ^[a-z][a-z0-9-]{1,39}$')
-      .default('magguarantee'),
-  ),
-  // Id of the key pair, sent as the `kid` JWT header. Must equal the kid the
-  // public half is registered under in BugBot's Access panel. A new kid per
-  // rotation is what makes a zero-downtime switch possible.
-  BUGBOT_HANDOFF_KID: z.preprocess(
-    blankToUndefined,
-    z
-      .string()
-      .regex(BUGBOT_KID_RE, 'BUGBOT_HANDOFF_KID must be letters, digits, ".", "_" or "-" (max 64)')
-      .optional(),
-  ),
-  // The SECRET half: PEM, PKCS#8 (`BEGIN PRIVATE KEY`), EC P-256. Never leaves
-  // this server — BugBot only ever sees the public key. An env line cannot hold
-  // real newlines in most tooling, so the PEM is usually pasted as one line with
-  // literal `\n`; those are turned back into newlines HERE, so every consumer
-  // gets a ready PEM. A value with real newlines passes through unchanged.
-  BUGBOT_HANDOFF_PRIVATE_KEY: z.preprocess(
-    (v) => {
-      const blank = blankToUndefined(v);
-      return typeof blank === 'string' ? blank.replace(/\\n/gu, '\n') : blank;
-    },
-    z.string().optional(),
-  ),
-
   // ── Web Push (docs/16-jobs-and-integrations.md#web-push, docs/35 §3) ──
   // VAPID identity of THIS deployment (decision 21). All three or none
   // (superRefine below): all blank == push is off — `GET /push/config` says
@@ -641,36 +505,8 @@ export const envSchema = z.object({
     }
   }
 
-  // BugBot handoff: all three keys or none. An issue on EACH missing key, so the
+  // Web Push: all three keys or none — an issue on EACH missing key, so the
   // boot error names exactly what to fill in.
-  const bugbotSet = BUGBOT_HANDOFF_KEYS.filter((key) => env[key] !== undefined);
-  if (bugbotSet.length > 0 && bugbotSet.length < BUGBOT_HANDOFF_KEYS.length) {
-    for (const key of BUGBOT_HANDOFF_KEYS) {
-      if (env[key] === undefined) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [key],
-          message: `${key} is required when any of ${BUGBOT_HANDOFF_KEYS.join(', ')} is set`,
-        });
-      }
-    }
-  }
-  // A key that cannot sign ES256 is caught at boot, not at the first click. The
-  // message is fixed text: neither the value nor crypto's error (which
-  // describes the value) may end up in the boot log.
-  if (
-    env.BUGBOT_HANDOFF_PRIVATE_KEY !== undefined &&
-    !isP256PrivateKey(env.BUGBOT_HANDOFF_PRIVATE_KEY)
-  ) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['BUGBOT_HANDOFF_PRIVATE_KEY'],
-      message:
-        'BUGBOT_HANDOFF_PRIVATE_KEY must be an unencrypted PKCS#8 PEM private key on EC P-256 (prime256v1)',
-    });
-  }
-
-  // Web Push: all three keys or none — an issue on EACH missing key, like BugBot.
   const webPushSet = WEB_PUSH_KEYS.filter((key) => env[key] !== undefined);
   if (webPushSet.length > 0 && webPushSet.length < WEB_PUSH_KEYS.length) {
     for (const key of WEB_PUSH_KEYS) {

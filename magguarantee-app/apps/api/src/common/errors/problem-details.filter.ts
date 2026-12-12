@@ -157,7 +157,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       423: 'Locked',
       429: 'Too Many Requests',
       500: 'Internal Server Error',
-      // Google SSO returns 503 when MAGSpace cannot be consulted (docs/24 №14).
+      // Google SSO answers 503 when no client id is configured.
       503: 'Service Unavailable',
     };
     return titles[status] ?? 'Error';

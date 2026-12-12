@@ -1,8 +1,7 @@
 // The «Przełożony (lider)» select of the admin UserSheet (docs/29 U9/U10,
 // docs/14 §17.7) — pure rules, kept out of the component for tests.
 //
-//   * visible only when the EFFECTIVE role is `planista` — `roleOverride` wins
-//     over `role` (a MAGSpace account's role may come from the override);
+//   * visible only when the role is `planista`;
 //   * options: active planista leaders (the `/lookups/planisci/liders` picker)
 //     minus the edited user himself, by name;
 //   * a STALE stored link (its target lost the flag or is inactive — U10: the
@@ -12,18 +11,8 @@
 
 import type {
   LookupUserDto,
-  Role,
   UserLiderMiniDto,
 } from '@magguarantee/shared';
-
-/** The role that decides whether the field exists: the override wins. */
-export function effectiveRole(role: Role, roleOverride: Role | ''): Role {
-  return roleOverride === '' ? role : roleOverride;
-}
-
-export function showsLiderField(role: Role, roleOverride: Role | ''): boolean {
-  return effectiveRole(role, roleOverride) === 'planista';
-}
 
 export type LiderStaleness = 'inactive' | 'notLider' | null;
 
@@ -85,7 +74,7 @@ export function liderSelectModel({
 
 /**
  * `liderId` for `PATCH /users/:id`: the value to send, or `undefined` to leave
- * it out. Only a change is sent, and never next to a non-planista effective
+ * it out. Only a change is sent, and never next to a non-planista
  * role (the api clears the link itself there, and an explicit one is a 422).
  */
 export function liderIdPatchValue({

@@ -2,7 +2,7 @@
 // п. 25): per user with a session, per IP without one. The office reaches the
 // api through ONE public IP — two colleagues must never share a bucket. The
 // real guard against the app's in-memory storage (InMemoryThrottlerStorage),
-// no HTTP stack (the HTTP chain is covered by bugbot-handoff.controller.spec.ts).
+// no HTTP stack.
 //
 // Small limits (user 3, IP 2) keep the loops short; the production numbers
 // are pinned separately.

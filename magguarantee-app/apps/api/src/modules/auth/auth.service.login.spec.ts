@@ -14,7 +14,6 @@ import { permissionsFor } from '@magguarantee/shared';
 import { toPermissionList } from '../../common/authz/effective-permissions';
 import type { Env } from '../../config/env.schema';
 import type { AuditWriter } from '../audit/audit.service';
-import type { DirectoryService } from '../directory/directory.service';
 import type { MailService } from '../mail/mail.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { UsersService } from '../users/users.service';
@@ -55,11 +54,7 @@ function makeUser(overrides: Partial<UserRow> = {}): UserRow {
     lockedUntil: null,
     lastLoginAt: null,
     authProvider: 'local',
-    managedBy: 'local',
     googleSub: null,
-    magspaceEmployeeId: null,
-    directorySyncedAt: null,
-    roleOverride: null,
     // docs/25 B6 — no per-user overrides.
     extraPermissions: [],
     deniedPermissions: [],
@@ -149,7 +144,6 @@ function makeHarness(opts: { user?: UserRow | null; passwordOk?: boolean; attemp
     prisma as unknown as PrismaService,
     config as unknown as ConfigService<Env, true>,
     {} as unknown as GoogleIdTokenService,
-    {} as unknown as DirectoryService,
     audit as unknown as AuditWriter,
   );
   return { svc, users, passwords, twoFactor, refreshTokens, mail, audit, prisma, jwt };

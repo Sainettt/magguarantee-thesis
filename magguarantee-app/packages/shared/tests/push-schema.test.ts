@@ -9,7 +9,6 @@ import { createECDH, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import {
-  BugbotHandoffLocaleSchema,
   DEFAULT_LOCALE,
   PUSH_ENDPOINT_MAX_LENGTH,
   PUSH_NOT_CONFIGURED,
@@ -71,10 +70,6 @@ describe('locale constant', () => {
     for (const value of ['PL', 'de', '', ' pl', null, undefined, 1, {}]) {
       expect(isSupportedLocale(value)).toBe(false);
     }
-  });
-
-  it('the BugBot handoff locale is the same list', () => {
-    expect(BugbotHandoffLocaleSchema.options).toEqual([...SUPPORTED_LOCALES]);
   });
 });
 

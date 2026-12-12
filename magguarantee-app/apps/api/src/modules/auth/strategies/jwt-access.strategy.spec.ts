@@ -38,11 +38,7 @@ function makeUser(over: Partial<UserRow> = {}): UserRow {
     lockedUntil: null,
     lastLoginAt: null,
     authProvider: 'local',
-    managedBy: 'local',
     googleSub: null,
-    magspaceEmployeeId: null,
-    directorySyncedAt: null,
-    roleOverride: null,
     // docs/25 B6 — no per-user overrides.
     extraPermissions: [],
     deniedPermissions: [],

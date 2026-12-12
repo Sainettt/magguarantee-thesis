@@ -64,10 +64,10 @@ Frame, kontrola floty dla opiekuna, panel KPI, raport tygodniowy, cykliczne
 alerty (SLA weryfikacji, watchdog gwarancji, wygasające dokumenty, niski
 przebieg) oraz interfejs w języku polskim i angielskim.
 
-Stan projektu na 12.12.2026: 1687 plików TypeScript (ok. 367 tys. linii,
-w tym ok. 155 tys. w testach), 530 plików testów, 29 modeli i 32 typy
-wyliczeniowe Prisma, 86 migracji bazy danych, 37 kontrolerów i 194 endpointy
-REST, 58 stron Next.js, 28 szablonów e-mail, 538 commitów
+Stan projektu na 12.12.2026: 1650 plików TypeScript (ok. 355 tys. linii,
+w tym ok. 150 tys. w testach), 520 plików testów, 28 modeli i 31 typów
+wyliczeniowych Prisma, 87 migracji bazy danych, 35 kontrolerów i 188 endpointów
+REST, 57 stron Next.js, 26 szablonów e-mail, 538 commitów
 (28.04–11.12.2026).
 
 %%CELL Analiza konkurencji%%
@@ -151,17 +151,17 @@ i pakiety współdzielone są pisane w jednym języku, więc schematy Zod
 i logika domenowa są importowane po obu stronach. Typy DTO wyprowadza
 `z.infer`, bez osobnej specyfikacji OpenAPI; API i formularze nie mogą
 się rozjechać, bo nie przeszłoby to kompilacji. W aplikacji web pakiet
-współdzielony importuje 370 plików, a 28 plików z formularzami używa tych samych
+współdzielony importują 362 pliki, a 28 plików z formularzami używa tych samych
 schematów przez `zodResolver`.
 
 *NestJS* zamiast gołego Express lub Fastify: wymagania przekrojowe
 projektu (uprawnienia, własność danych przewoźnika, audyt, walidacja) mapują się
 wprost na dekoratory, guardy, interceptory i pipe'y. Kontroler deklaruje
 `@RequirePermission(...)` i `@Audit(...)`, a reguły działają jednolicie
-dla 194 endpointów.
+dla 188 endpointów.
 
 *Prisma + PostgreSQL*: Prisma daje typowany klient i migracje
-w repozytorium (86 migracji). PostgreSQL daje transakcje interaktywne,
+w repozytorium (87 migracji). PostgreSQL daje transakcje interaktywne,
 typ `Decimal` dla kwot (pieniądze nigdy nie są liczbą
 zmiennoprzecinkową), `JSONB` dla rozbicia obliczeń i wpisów audytu oraz
 ograniczenia w bazie (jeden wniosek na wyjazd, jedna stawka na tydzień).
@@ -201,12 +201,12 @@ Aplikacja jest monorepo npm workspaces z czterema pakietami; kontrakt API żyje 
 
 ```
 magguarantee-app/
-├── apps/api            NestJS: 55 modułów, 37 kontrolerów, 194 endpointy REST
-├── apps/web            Next.js: 58 stron w grupach tras (public, carrier, employee,
+├── apps/api            NestJS: 53 moduły, 35 kontrolerów, 188 endpointów REST
+├── apps/web            Next.js: 57 stron w grupach tras (public, carrier, employee,
 │                       weryfikator, planista, dyspozytor, eksport)
 ├── packages/shared     schematy Zod (DTO), logika domenowa: km-calc, kalendarz UE,
 │                       reguły wniosku i reklamacji
-└── packages/database   Prisma: schema (29 modeli), 86 migracji, seed
+└── packages/database   Prisma: schema (28 modeli), 87 migracji, seed
 ```
 
 ![Rys. 1. Architektura systemu: cztery pakiety monorepo i usługi zewnętrzne. Pakiet `shared` jest importowany zarówno przez przeglądarkę, jak i przez API.](img/rys-architektura.png){width=16cm}
@@ -255,7 +255,7 @@ Po stronie web ten sam schemat trafia do `useForm({ resolver: zodResolver(Submit
 
 ## 2.2. Model danych
 
-Schemat Prisma ma 29 modeli; kwoty i kilometry są typu `Decimal`, a kluczowe reguły biznesowe egzekwuje baza danych, nie tylko kod.
+Schemat Prisma ma 28 modeli; kwoty i kilometry są typu `Decimal`, a kluczowe reguły biznesowe egzekwuje baza danych, nie tylko kod.
 
 Główne encje: `User` (rola z enum o 8 wartościach), `Carrier` i jego flota (`Vehicle`, `Driver`, `Trailer`, każde z załącznikami w S3), `Delegation` (wyjazd), `Claim` (wniosek), `VehicleDailyKm` (dzienny przebieg), `WeeklyLimit` (limit i stawka na tydzień ISO), `GpsDevice` (rejestr urządzeń GPS), `VehiclePlannerTransfer` (wniosek o przekazanie pojazdu między planistami), `AuditLog`, `RefreshToken`, `ClaimSequence` (numeracja `GWA/NNN/MM/RR`), `EmailThread`, `AppConfig`, `Team`.
 
@@ -291,7 +291,7 @@ enum ClaimStatus {
 }
 ```
 
-Schemat ewoluuje wyłącznie przez migracje (86 w repozytorium, tylko w przód). Przy wdrożeniu kontener API uruchamia `prisma migrate deploy`; środowisko deweloperskie startuje z pustej bazy i seeda.
+Schemat ewoluuje wyłącznie przez migracje (87 w repozytorium, tylko w przód). Przy wdrożeniu kontener API uruchamia `prisma migrate deploy`; środowisko deweloperskie startuje z pustej bazy i seeda.
 
 ## 2.3. Silnik obliczania gwarancji kilometrowej
 
@@ -352,7 +352,7 @@ Wynik zawiera `totalDays`, `kmGuaranteed`, `ratePerKmEffective` oraz `breakdown[
 - `single weekday 08:00–20:00 ⇒ (20 − 8) / 24 = 0.5 day`
 - `kmPerDay 0 is a deliberate switch-off, NOT the fallback`
 
-Cały pakiet współdzielony ma 2389 przypadków testowych w 58 plikach (Vitest); API ma osobne testy jednostkowe i e2e w Jest (wyniki w rozdziale 4).
+Cały pakiet współdzielony ma 2379 przypadków testowych w 58 plikach (Vitest); API ma osobne testy jednostkowe i e2e w Jest (wyniki w rozdziale 4).
 
 ## 2.4. Uwierzytelnianie i kontrola dostępu
 
@@ -362,7 +362,7 @@ Logowanie hasłem jest dwuetapowe, pracownicy mogą też użyć konta Google, se
 2. `POST /auth/verify-code`: po 5 błędnych próbach sesja jest blokowana na 300 s (HTTP 423). Poprawny kod zwraca krótki access token i refresh token zapisany w tabeli `refresh_tokens` (oba w ciasteczkach `httpOnly`).
 3. `POST /auth/refresh`: rotacja w transakcji. Ponowne użycie zużytego tokenu jest traktowane jako kradzież i unieważnia wszystkie sesje użytkownika.
 
-4. `POST /auth/google`: logowanie kontem Google (tylko pracownicy, bez kodu e-mail). API sprawdza podpis i odbiorcę tokenu ID, potwierdzony adres oraz, jeśli jest skonfigurowana, domenę firmy. Konto musi wcześniej założyć administrator z tym samym adresem e-mail; opcjonalnie konta i role może dostarczać zewnętrzny katalog pracowników. Dla przewoźników ta droga jest zamknięta.
+4. `POST /auth/google`: logowanie kontem Google (tylko pracownicy, bez kodu e-mail). API sprawdza podpis i odbiorcę tokenu ID, potwierdzony adres oraz, jeśli jest skonfigurowana, domenę firmy. Konto musi wcześniej założyć administrator z tym samym adresem e-mail, a rola pochodzi z tego konta. Dla przewoźników ta droga jest zamknięta.
 
 ```
 2fa:code:{sessionToken}      -> kod (TTL 600 s)
@@ -374,7 +374,7 @@ Logowanie hasłem jest dwuetapowe, pracownicy mogą też użyć konta Google, se
 
 Guardy: `JwtAuthGuard` i `PermissionsGuard` są globalne (wyjątki oznacza `@Public()`), a `CarrierOwnershipGuard` z dekoratorem `@CarrierOwns(...)` i jego odpowiednik dla opiekuna pilnują, by przewoźnik widział tylko swoje dane, a opiekun tylko swoich przewoźników.
 
-Rola nie jest sprawdzana bezpośrednio: wyznacza zbiór uprawnień z katalogu 57 pozycji (np. `claims.submit`, `km.verify`) w pakiecie współdzielonym. Administrator może dodać lub odebrać wybrane uprawnienia pojedynczemu użytkownikowi; w ten sposób przewoźnik otrzymuje na przykład zakładkę „Dokumenty”. Endpoint bez zadeklarowanego uprawnienia jest niedostępny dla wszystkich.
+Rola nie jest sprawdzana bezpośrednio: wyznacza zbiór uprawnień z katalogu 55 pozycji (np. `claims.submit`, `km.verify`) w pakiecie współdzielonym. Administrator może dodać lub odebrać wybrane uprawnienia pojedynczemu użytkownikowi; w ten sposób przewoźnik otrzymuje na przykład zakładkę „Dokumenty”. Endpoint bez zadeklarowanego uprawnienia jest niedostępny dla wszystkich.
 
 ```ts
 // apps/api/src/modules/auth/guards/permissions.guard.ts (fragment)
@@ -475,7 +475,7 @@ Formuła żyje w jednym miejscu (`getReklamacjaEligibility` w pakiecie współdz
 
 Cała komunikacja wychodząca przechodzi przez kolejkę BullMQ, a szablony wiadomości są komponentami React.
 
-- 28 szablonów React Email (kod logowania, złożenie i decyzja wniosku, prośba o autoryzację, reklamacja, digest SLA, raport tygodniowy, zdarzenia konta) ze wspólnym `MailLayout` i motywem kolorów zależnym od statusu.
+- 26 szablonów React Email (kod logowania, złożenie i decyzja wniosku, prośba o autoryzację, reklamacja, digest SLA, raport tygodniowy, zdarzenia konta) ze wspólnym `MailLayout` i motywem kolorów zależnym od statusu.
 - Wysyłka przez Gmail API (Nodemailer) z wątkowaniem: wiadomości o jednym wniosku trafiają do jednego wątku (`EmailThread`, nagłówek `In-Reply-To`). W środowisku deweloperskim odbiorcą jest Mailhog (SMTP).
 - `email-send.processor.ts` to worker BullMQ z ponawianiem; wysyłka nie blokuje odpowiedzi HTTP.
 - Osiem zadań cyklicznych (`@Cron`): digest SLA weryfikacji, raport tygodniowy, watchdog gwarancji (pojazdy bez wyjazdu), alert o usunięciu pojazdu, alert o wygasających dokumentach, alert o niskim przebiegu, anulowanie niezrealizowanych zgłoszeń wyjazdu i czyszczenie wygasłych tokenów.
@@ -528,9 +528,9 @@ Cel projektu został zrealizowany w zakresie funkcjonalnym: wersja z 12.12.2026 
 
 | Zestaw | Narzędzie | Pliki | Testy | Wynik |
 |---|---|---|---|---|
-| api, testy jednostkowe i bazodanowe | Jest 29 | 256 | 6131 | 6131 zaliczonych |
-| shared (logika domenowa, schematy) | Vitest 2 | 58 | 2389 | 2389 zaliczonych |
-| web (komponenty, reguły formularzy) | Vitest 2 | 214 | 5014 | 5014 zaliczonych |
+| api, testy jednostkowe i bazodanowe | Jest 29 | 247 | 5806 | 5806 zaliczonych |
+| shared (logika domenowa, schematy) | Vitest 2 | 58 | 2379 | 2379 zaliczonych |
+| web (komponenty, reguły formularzy) | Vitest 2 | 213 | 4866 | 4866 zaliczonych |
 | api, e2e na prawdziwym Postgresie i Redisie | Jest 29 | 2 | 11 | 11 zaliczonych |
 
 **Ograniczenia:** brak wdrożenia produkcyjnego; w środowisku deweloperskim poczta działa przez SMTP (Mailhog); przebiegi GPS trafiają do systemu przez plik z systemu Frame, a nie przez bezpośrednie połączenie; nie ma importu zleceń z systemu TMS (SpedTrans), więc przebieg wniosku deklaruje przewoźnik, a weryfikator porównuje go z tablicą km.

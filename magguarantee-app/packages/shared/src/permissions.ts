@@ -86,12 +86,10 @@ export const PERMISSIONS = [
   'lookups.staff',
   'lookups.carriers',
   'integrations.external',
-  'bugbot.submit_idea',
   'live.subscribe',
   'push.subscribe',
   // administration
   'users.manage',
-  'sso.manage',
   'teams.manage',
   'trailer_types.manage',
   'limits.manage',
@@ -174,10 +172,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
     'lookups.staff',
     'lookups.carriers',
     'integrations.external',
-    'bugbot.submit_idea',
     'live.subscribe',
     'users.manage',
-    'sso.manage',
     'teams.manage',
     'trailer_types.manage',
     'limits.manage',
@@ -611,7 +607,7 @@ export interface PrunedOverrides {
  * `GRANTABLE_EXTRA[role]`, denials outside {@link revocablePermissionsFor}
  * (every denial on `admin`), anything outside the catalog, and an extra that
  * is denied as well (denial wins, so it never took effect). Applied by the api
- * whenever `role` or `lider` changes — by an admin or by the directory — in
+ * whenever `role` or `lider` changes, in
  * the same UPDATE (docs/25 §3 B6 «Смена роли»).
  *
  * Never changes what the row grants under `(role, lider)`: for every role but

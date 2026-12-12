@@ -14,7 +14,6 @@ import { AuditWriterModule } from './modules/audit/audit.module';
 import { validateEnv } from './config/env.schema';
 import { HealthModule } from './health/health.module';
 import { AuthModule } from './modules/auth/auth.module';
-import { DirectoryModule } from './modules/directory/directory.module';
 import { CarrierFleetAttachmentsModule } from './modules/carriers/carrier-fleet-attachments.module';
 import { CarriersModule } from './modules/carriers/carriers.module';
 import { ClaimsModule } from './modules/claims/claims.module';
@@ -26,7 +25,6 @@ import { DocumentExpiryAlertModule } from './modules/document-expiry-alert/docum
 import { DocumentVerificationModule } from './modules/document-verification/document-verification.module';
 import { DriversModule } from './modules/drivers/drivers.module';
 import { FleetModule } from './modules/fleet/fleet.module';
-import { BugbotModule } from './modules/integrations/bugbot/bugbot.module';
 import { GpsModule } from './modules/integrations/gps/gps.module';
 import { GpsDevicesModule } from './modules/gps-devices/gps-devices.module';
 import { GuaranteeWatchdogModule } from './modules/guarantee-watchdog/guarantee-watchdog.module';
@@ -97,10 +95,6 @@ import { WeeklyReportModule } from './modules/weekly-report/weekly-report.module
     LiveModule,
     PasswordModule,
     UsersModule,
-    // Google SSO — MAGSpace employee directory + the stanowisko → role admin
-    // screen. Imported by AuthModule too; listed here so the feature is visible
-    // in the app's module inventory alongside every other one.
-    DirectoryModule,
     AuthModule,
     CarriersModule,
     VehiclesModule,
@@ -122,8 +116,6 @@ import { WeeklyReportModule } from './modules/weekly-report/weekly-report.module
     ViesModule,
     WhiteListModule,
     GpsModule,
-    // BugBot handoff — signed one-time sign-in URL into the bug/idea intake.
-    BugbotModule,
     // Phase 4.5 — admin ops surface (dashboard + audit read + diagnostics).
     LimitsModule,
     DiagnosticsModule,

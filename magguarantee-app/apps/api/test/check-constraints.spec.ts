@@ -223,7 +223,6 @@ describeIfDb('phase3_blocks CHECK constraints', () => {
 describeIfDb('docs/28 lider CHECK constraints', () => {
   const stamp = `${Date.now()}`;
   const userIds: string[] = [];
-  const mappingCodes: string[] = [];
 
   async function createUser(role: 'planista' | 'weryfikator' | 'admin', lider: boolean): Promise<string> {
     const n = userIds.length;
@@ -252,7 +251,6 @@ describeIfDb('docs/28 lider CHECK constraints', () => {
 
   afterAll(async () => {
     await prisma.user.deleteMany({ where: { id: { in: userIds } } });
-    await prisma.stanowiskoRoleMapping.deleteMany({ where: { stanowiskoCode: { in: mappingCodes } } });
     await prisma.$disconnect();
   });
 
@@ -293,27 +291,6 @@ describeIfDb('docs/28 lider CHECK constraints', () => {
       data: { role: 'weryfikator', lider: false },
     });
     expect(updated).toMatchObject({ role: 'weryfikator', lider: false });
-  });
-
-  it('stanowisko_role_mapping_lider_requires_lider_role accepts planista + lider', async () => {
-    const code = `CHK_LIDER_OK_${stamp}`;
-    mappingCodes.push(code);
-    const row = await prisma.stanowiskoRoleMapping.create({
-      data: { stanowiskoCode: code, stanowiskoName: 'Check', role: 'planista', lider: true },
-    });
-    expect(row.lider).toBe(true);
-  });
-
-  it('stanowisko_role_mapping_lider_requires_lider_role rejects weryfikator + lider', async () => {
-    const code = `CHK_LIDER_BAD_${stamp}`;
-    mappingCodes.push(code);
-    await expect(
-      violation(
-        prisma.stanowiskoRoleMapping.create({
-          data: { stanowiskoCode: code, stanowiskoName: 'Check', role: 'weryfikator', lider: true },
-        }),
-      ),
-    ).resolves.toBe(true);
   });
 });
 

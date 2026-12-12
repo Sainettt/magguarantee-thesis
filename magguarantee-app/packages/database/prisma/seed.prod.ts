@@ -1,8 +1,7 @@
 // Production bootstrap — run ONCE manually via `npm run seed:prod`.
 //
 // Seeds ONLY the reference data a fresh production database needs to boot
-// (AppConfig keys, TrailerType catalog, WeeklyLimit placeholders, the
-// stanowisko → role mapping the Google SSO reads) plus the first admin account.
+// (AppConfig keys, TrailerType catalog, WeeklyLimit placeholders) plus the first admin account.
 // NO fake users, NO demo carrier/vehicle/teams.
 //
 // Idempotent: every write is an upsert, so an accidental re-run is a no-op. In
@@ -19,7 +18,7 @@
 import bcrypt from 'bcryptjs';
 
 import { PrismaClient, Role } from '../src/generated';
-import { seedAppConfig, seedStanowiskoRoles, seedTrailerTypes, seedWeeklyLimits } from './seed-data';
+import { seedAppConfig, seedTrailerTypes, seedWeeklyLimits } from './seed-data';
 
 const prisma = new PrismaClient();
 
@@ -51,9 +50,6 @@ async function seedFirstAdmin(prismaClient: PrismaClient, adminPassword: string)
       passwordHash,
       active: true,
       mustChangePassword: true,
-      // Explicit, though it is also the column default: the break-glass admin
-      // must stay out of the directory reconcile's reach (docs/24 decision #4).
-      managedBy: 'local',
     },
     // Never overwrite an existing admin — don't reset the password or re-flip
     // mustChangePassword on a re-run.
@@ -68,7 +64,6 @@ async function main(): Promise<void> {
   const configCount = await seedAppConfig(prisma);
   const trailerTypeCount = await seedTrailerTypes(prisma);
   const weeklyLimitCount = await seedWeeklyLimits(prisma);
-  const stanowiskoRoleCount = await seedStanowiskoRoles(prisma);
   const adminEmail = await seedFirstAdmin(prisma, adminPassword);
 
   console.log('');
@@ -76,7 +71,6 @@ async function main(): Promise<void> {
   console.log(`Seeded AppConfig:    ${configCount} keys`);
   console.log(`Seeded TrailerType:  ${trailerTypeCount} entries`);
   console.log(`Seeded WeeklyLimit:  ${weeklyLimitCount} rows`);
-  console.log(`Seeded stanowiska:   ${stanowiskoRoleCount} role mappings`);
   console.log(`Seeded admin:        ${adminEmail} (password change forced on first login)`);
   console.log('');
 }

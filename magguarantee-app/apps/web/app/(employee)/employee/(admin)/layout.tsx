@@ -11,7 +11,6 @@
 //   - trailer-types  `trailer_types.manage` (docs/03-roles.md — catalogs)
 //   - teams          `teams.manage`
 //   - users          `users.manage`
-//   - sso            `sso.manage`
 //   - limits         `limits.manage`
 //   - settings       `limits.manage` (docs/31 §3 п. 27 — the Kontrola thresholds)
 //   - audit          `audit.read`

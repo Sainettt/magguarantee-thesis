@@ -288,8 +288,6 @@ describeIfDb('soft-delete extension — INCLUDE_SOFT_DELETED on reads (real Post
     });
 
     it('UsersRepository probes see a soft-deleted user', async () => {
-      expect(await users.existsLogin(n('gone'))).toBe(true);
-      expect((await users.findByEmailIncludingDeleted(`${n('gone')}@EXAMPLE.com`))?.id).toBe(ids.deletedUser);
       expect((await users.findByIdIncludingDeleted(ids.deletedUser))?.id).toBe(ids.deletedUser);
       const minis = await users.findLiderMinis([ids.deletedUser]);
       expect(minis.get(ids.deletedUser)).toMatchObject({ id: ids.deletedUser, active: false });

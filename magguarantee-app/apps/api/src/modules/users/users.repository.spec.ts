@@ -35,14 +35,14 @@ describe('UsersRepository — Web Push subscriptions (docs/35 decision 31)', () 
   it('updateAndDropPushSubscriptions: one UPDATE carrying the data and a nested deleteMany of every subscription', async () => {
     const h = harness();
 
-    await h.repo.updateAndDropPushSubscriptions('u-1', { active: false, directorySyncedAt: new Date(0) });
+    await h.repo.updateAndDropPushSubscriptions('u-1', { active: false, name: 'Jan' });
 
     expect(h.calls).toEqual([
       [
         'root.user.update',
         {
           where: { id: 'u-1' },
-          data: { active: false, directorySyncedAt: new Date(0), pushSubscriptions: { deleteMany: {} } },
+          data: { active: false, name: 'Jan', pushSubscriptions: { deleteMany: {} } },
         },
       ],
     ]);

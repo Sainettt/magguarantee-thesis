@@ -16,7 +16,7 @@ To repozytorium zawiera **stan projektu z 12.12.2026**, przygotowany jako projek
 | `magguarantee-app/apps/api` | Backend: NestJS + Prisma |
 | `magguarantee-app/apps/web` | Frontend: Next.js 15 (App Router) + Tailwind |
 | `magguarantee-app/packages/shared` | Schematy Zod (kontrakt API) i logika domenowa, m.in. silnik `km-calc` |
-| `magguarantee-app/packages/database` | Schemat Prisma, 86 migracji, seed |
+| `magguarantee-app/packages/database` | Schemat Prisma, 87 migracji, seed |
 | `infra/` | Docker Compose, Caddy, skrypty kopii zapasowych |
 
 Repozytorium jest kopią bez historii zmian. Nazwy hostów, adresy i hasła

@@ -3,7 +3,7 @@
 // One list for both sides: the web's `i18n/config.ts` drives the UI, and the
 // api uses this one wherever it stores or renders text in the user's language
 // — the Web Push subscription `locale` and its texts (docs/35 decisions 18,
-// 34, 35) and the BugBot handoff query. Keep the two lists equal.
+// 34, 35). Keep the two lists equal.
 //
 // Runtime-dependency-free on purpose (no zod, no imports): the web bundle and
 // the api both import it.

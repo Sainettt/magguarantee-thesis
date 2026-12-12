@@ -10,12 +10,11 @@
 //   ./trailers.ts      — trailers (Wave 3)
 //   ./trailer-types.ts — trailer-type lookup CRUD (Wave 3)
 //   ./lookups.ts       — read-only people pickers (Wave 3)
-//   ./integrations/    — VIES / Biała Lista / GPS / BugBot (Wave 4)
+//   ./integrations/    — VIES / Biała Lista / GPS (Wave 4)
 //   ./claims.ts        — Phase 3 — claims (wnioski) submit/preview/reklamacja
 //   ./delegations.ts   — Phase 3 — delegations submit/cancel
 //   ./planner-transfers.ts — docs/29 — vehicle planner transfer + history
 //   ./fleet.ts         — Phase 3 — fleet aggregates (GET /fleet/my)
-//   ./sso.ts           — Google SSO stanowisko → role mapping (docs/24)
 //
 // Convention: per-file we export the request schema, the response schema,
 // and inferred types alongside (DTOs). Both api and web import from
@@ -42,8 +41,6 @@ export * from './delegations';
 // docs/29 — vehicle planner transfer (request → approval) + planista history.
 export * from './planner-transfers';
 export * from './fleet';
-// Google SSO — admin mapping of MAGSpace stanowiska onto MAGGuarantee roles.
-export * from './sso';
 // Guarantee Watchdog — compliance board + episode archive (plan §5).
 export * from './guarantee-watchdog';
 // Phase 5 — opiekun-scoped surface (carriers sidebar).

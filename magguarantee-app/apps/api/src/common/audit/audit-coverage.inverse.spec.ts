@@ -58,7 +58,7 @@ const UNAUDITED_MUTATING_ROUTES: Readonly<Record<string, string>> = {
   'POST /auth/verify-code':
     '@Public. AuthService audits passwordLogin, lockTwoFactorSession and system.rejectOrphanedVerificationCode.',
   'POST /auth/google':
-    '@Public. AuthService audits googleLogin; DirectoryService audits provisioning/linking and system.* refusals.',
+    '@Public. AuthService audits googleLogin and linkGoogleAccount, refusals go to the auth security log.',
   'POST /auth/resend-code':
     '@Public. Re-sends the pending 2FA code (Redis + mail queue only, no DB change); opaque response by design (anti-enumeration).',
   'POST /auth/forgot-password':

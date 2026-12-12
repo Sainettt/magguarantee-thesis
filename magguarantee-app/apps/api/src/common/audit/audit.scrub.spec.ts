@@ -91,7 +91,6 @@ describe('scrubForAudit', () => {
       'countryCode',
       'trailerTypeCode',
       'shortCode',
-      'stanowiskoCode',
       'statusCode',
       'httpStatusCode',
       'currencyCode',
@@ -113,7 +112,7 @@ describe('scrubForAudit', () => {
       expect(out[key]).toBe('value');
     });
 
-    it('keeps team names / stanowisko codes readable in realistic audit payloads', () => {
+    it('keeps team names and bare codes readable in realistic audit payloads', () => {
       const team = {
         id: 't-1',
         name: '1.1.13',
@@ -125,7 +124,7 @@ describe('scrubForAudit', () => {
         fuelCardPin: '4321',
         dispatchTeam: { id: 't-1', name: '1.1.13' },
       };
-      const mapping = { code: 'PLANISTA', name: 'Planista', role: 'planista' };
+      const mapping = { code: 'FIRANKA', name: 'Firanka' };
 
       expect(scrubForAudit(team)).toEqual(team);
       expect(scrubForAudit(mapping)).toEqual(mapping);

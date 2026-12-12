@@ -28,8 +28,6 @@ import type { DelegationAnnouncedProps } from './templates/delegation-announced'
 import type { DelegationReadyProps } from './templates/delegation-ready';
 import type { GuaranteeReminderCarrierProps } from './templates/guarantee-reminder-carrier';
 import type { GuaranteeOpiekunDigestProps } from './templates/guarantee-opiekun-digest';
-import type { DirectoryReconcileReportProps } from './templates/directory-reconcile-report';
-import type { SsoAccessRequestedProps } from './templates/sso-access-requested';
 import type { VehicleRemovalAdminProps } from './templates/vehicle-removal-admin';
 import type { DocumentRejectedCarrierProps } from './templates/document-rejected-carrier';
 import type { DocumentExpiryCarrierDigestProps } from './templates/document-expiry-carrier-digest';
@@ -230,20 +228,6 @@ export interface VehicleRemovalAdminEmailJob extends EmailJobBase {
 }
 
 /**
- * "This employee has no role yet" notice to one admin (Google SSO, docs/24 §4).
- */
-export interface SsoAccessRequestedEmailJob extends EmailJobBase {
-  template: 'sso-access-requested';
-  props: SsoAccessRequestedProps;
-}
-
-/** Directory reconcile outcome for one admin (Google SSO, docs/24 §A4). */
-export interface DirectoryReconcileReportEmailJob extends EmailJobBase {
-  template: 'directory-reconcile-report';
-  props: DirectoryReconcileReportProps;
-}
-
-/**
  * A verifier rejected a file the carrier uploaded (docs/30 §3 decision A) →
  * the carrier's login mailbox. A notification only: no compensation, the
  * rejection stands whether or not the mail arrives. Target (`meta`) = the
@@ -325,8 +309,6 @@ export type EmailSendJobData =
   | GuaranteeReminderCarrierEmailJob
   | GuaranteeOpiekunDigestEmailJob
   | VehicleRemovalAdminEmailJob
-  | SsoAccessRequestedEmailJob
-  | DirectoryReconcileReportEmailJob
   | DocumentRejectedCarrierEmailJob
   | DocumentExpiryCarrierDigestEmailJob
   | DocumentExpiryOpiekunDigestEmailJob

@@ -123,15 +123,11 @@ function makeService(opts: FakeRepoOpts = {}): DiagnosticsService {
   const mailJobs = {} as never;
   const mail = {} as never;
   const redis = {} as never;
-  const magspace = {} as never;
-  const directoryState = {} as never;
   return new DiagnosticsService(
     repo as never,
     mailJobs,
     mail,
     redis,
-    magspace,
-    directoryState,
   );
 }
 

@@ -1,6 +1,6 @@
 // Storage of every rate-limit bucket of the api (docs/13-api-design.md#rate-limiting,
 // docs/35 §6 and §7 stage 1b). Shared by UserOrIpThrottlerGuard,
-// AuthRateLimitGuard and BugbotHandoffThrottlerGuard through the `ThrottlerStorage`
+// AuthRateLimitGuard through the `ThrottlerStorage`
 // token of the global ThrottlerModule (throttler-module.options.ts).
 //
 // Replaces @nestjs/throttler's ThrottlerStorageService (6.5.0). That one keeps

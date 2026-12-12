@@ -30,11 +30,7 @@ function makeRow(overrides: Partial<UserRow> = {}): UserRow {
     lastLoginAt: null,
     // SSO defaults — a hand-created, locally managed account (docs/24).
     authProvider: 'local',
-    managedBy: 'local',
     googleSub: null,
-    magspaceEmployeeId: null,
-    directorySyncedAt: null,
-    roleOverride: null,
     // docs/25 B6 — no per-user overrides.
     extraPermissions: [],
     deniedPermissions: [],
@@ -384,150 +380,12 @@ describe('UsersService', () => {
     ).rejects.toThrow();
   });
 
-  // ── MAGSpace-managed accounts (docs/24 §A2) ─────────────
-
-  describe('directory-managed users', () => {
-    const managed = (over: Partial<UserRow> = {}): UserRow =>
-      makeRow({
-        id: 'u-mag',
-        login: 'jan.kowalski',
-        email: 'jan.kowalski@example.com',
-        role: 'planista',
-        managedBy: 'magspace',
-        authProvider: 'google',
-        magspaceEmployeeId: 'emp-1',
-        ...over,
-      });
-
-    it('refuses a role change — the directory would revert it anyway', async () => {
-      const { svc } = makeService([managed()]);
-
-      await expect(svc.update('u-mag', { role: 'opiekun' })).rejects.toMatchObject({
-        response: { extensions: { code: 'USER_MANAGED_BY_MAGSPACE', fields: ['role'] } },
-      });
-    });
-
-    it('refuses an active change', async () => {
-      const { svc } = makeService([managed()]);
-
-      await expect(svc.update('u-mag', { active: false })).rejects.toMatchObject({
-        response: { extensions: { code: 'USER_MANAGED_BY_MAGSPACE' } },
-      });
-    });
-
-    it('accepts a no-op patch that merely restates the current values', async () => {
-      // The admin form submits every field; only an actual CHANGE is refused.
-      const { svc } = makeService([managed()]);
-
-      await expect(
-        svc.update('u-mag', { role: 'planista', active: true, name: 'Jan K.' }),
-      ).resolves.toMatchObject({ name: 'Jan K.' });
-    });
-
-    it('allows setting roleOverride — that is the way to grant a role by hand', async () => {
-      const { svc } = makeService([managed()]);
-
-      const out = await svc.update('u-mag', { roleOverride: 'weryfikator' });
-
-      expect(out.roleOverride).toBe('weryfikator');
-    });
-
-    it('allows taking the account back into local management, role change included', async () => {
-      // Switching to `local` in the same patch is the documented escape hatch,
-      // so the role edit that accompanies it must go through.
-      const { svc } = makeService([managed()]);
-
-      const out = await svc.update('u-mag', { managedBy: 'local', role: 'opiekun' });
-
-      expect(out.managedBy).toBe('local');
-      expect(out.role).toBe('opiekun');
-    });
-
-    it('handing the account back to local clears roleOverride and keeps the role', async () => {
-      // Once local, nothing consults the override; leaving it would let it win
-      // again the day someone flips the account back to `magspace`.
-      const { svc, repo } = makeService([
-        managed({ role: 'weryfikator', roleOverride: 'weryfikator' }),
-      ]);
-
-      const out = await svc.update('u-mag', { managedBy: 'local' });
-
-      expect(out.managedBy).toBe('local');
-      expect(out.roleOverride).toBeNull();
-      expect(out.role).toBe('weryfikator');
-      expect(repo.update).toHaveBeenCalledWith(
-        'u-mag',
-        expect.objectContaining({ managedBy: 'local', roleOverride: null }),
-      );
-    });
-
-    it('the hand-back wins over a roleOverride sent in the same body', async () => {
-      const { svc } = makeService([managed({ roleOverride: 'weryfikator' })]);
-
-      const out = await svc.update('u-mag', { managedBy: 'local', roleOverride: 'eksport' });
-
-      expect(out.roleOverride).toBeNull();
-    });
-
-    it('leaves roleOverride alone when managedBy does not actually flip', async () => {
-      // `managedBy: 'local'` restated on an already-local row is not a hand-back.
-      const { svc, repo } = makeService([
-        makeRow({ id: 'u-loc', managedBy: 'local', role: 'pracownik' }),
-      ]);
-
-      await svc.update('u-loc', { managedBy: 'local', name: 'Nowa Nazwa' });
-
-      expect(repo.update).toHaveBeenCalledWith(
-        'u-loc',
-        expect.not.objectContaining({ roleOverride: expect.anything() }),
-      );
-    });
-
-    it('leaves locally-managed users completely unaffected', async () => {
-      const { svc } = makeService([makeRow({ id: 'u-loc', managedBy: 'local' })]);
-
-      await expect(svc.update('u-loc', { role: 'opiekun', active: false })).resolves.toMatchObject({
-        role: 'opiekun',
-        active: false,
-      });
-    });
-
-    it('toDto surfaces the directory fields', () => {
-      const { svc } = makeService();
-      const dto = svc.toDto(
-        managed({
-          roleOverride: 'weryfikator',
-          directorySyncedAt: new Date('2026-09-01T10:00:00.000Z'),
-        }),
-      );
-      expect(dto.managedBy).toBe('magspace');
-      expect(dto.authProvider).toBe('google');
-      expect(dto.roleOverride).toBe('weryfikator');
-      expect(dto.directorySyncedAt).toBe('2026-09-01T10:00:00.000Z');
-    });
-  });
-
   // ── Leader flag (docs/28) ────────────────────────────────
 
   describe('leader flag', () => {
     const LIDER = { response: { extensions: { code: 'USER_LIDER_REQUIRES_LIDER_ROLE' } } };
-    const MANAGED = (fields: string[]) => ({
-      response: { extensions: { code: 'USER_MANAGED_BY_MAGSPACE', fields } },
-    });
-
-    const managed = (over: Partial<UserRow> = {}): UserRow =>
-      makeRow({
-        id: 'u-mag',
-        login: 'jan.kowalski',
-        email: 'jan.kowalski@example.com',
-        role: 'planista',
-        managedBy: 'magspace',
-        authProvider: 'google',
-        magspaceEmployeeId: 'emp-1',
-        ...over,
-      });
     const local = (over: Partial<UserRow> = {}): UserRow =>
-      makeRow({ id: 'u-loc', login: 'anna', role: 'planista', managedBy: 'local', ...over });
+      makeRow({ id: 'u-loc', login: 'anna', role: 'planista', ...over });
 
     // ── create ──
 
@@ -585,7 +443,7 @@ describe('UsersService', () => {
 
     // ── update: the (role, lider) pair on the merged row (rule D.2 / D.4) ──
 
-    it('a locally-managed leader role can be made a leader', async () => {
+    it('a leader role can be made a leader', async () => {
       const { svc, repo } = makeService([local()]);
       await expect(svc.update('u-loc', { lider: true })).resolves.toMatchObject({ lider: true });
       expect(repo.update).toHaveBeenCalledWith('u-loc', { lider: true });
@@ -594,7 +452,7 @@ describe('UsersService', () => {
     it('partial PATCH { role: weryfikator } on a leader is 422 — never a CHECK-violation 500', async () => {
       const { svc, repo } = makeService([local({ lider: true })]);
       await expect(svc.update('u-loc', { role: 'weryfikator' })).rejects.toMatchObject({
-        response: { extensions: { code: 'USER_LIDER_REQUIRES_LIDER_ROLE', field: 'role' } },
+        response: { extensions: { code: 'USER_LIDER_REQUIRES_LIDER_ROLE' } },
       });
       expect(repo.update).not.toHaveBeenCalled();
     });
@@ -627,98 +485,6 @@ describe('UsersService', () => {
     it('a no-op PATCH on a leader passes (the stored pair is valid by CHECK)', async () => {
       const { svc } = makeService([local({ lider: true })]);
       await expect(svc.update('u-loc', { name: 'Nowa' })).resolves.toMatchObject({ lider: true });
-    });
-
-    it('a roleOverride the next sync would pair with the flag is checked too (R2)', async () => {
-      // role stays planista (valid), but the sync would write weryfikator + lider.
-      const { svc, repo } = makeService([managed({ lider: true })]);
-      await expect(svc.update('u-mag', { roleOverride: 'weryfikator' })).rejects.toMatchObject({
-        response: { extensions: { code: 'USER_LIDER_REQUIRES_LIDER_ROLE', field: 'roleOverride' } },
-      });
-      expect(repo.update).not.toHaveBeenCalled();
-    });
-
-    it('…and passes when the same body drops the flag', async () => {
-      const { svc, repo } = makeService([managed({ lider: true })]);
-      await expect(
-        svc.update('u-mag', { roleOverride: 'weryfikator', lider: false }),
-      ).resolves.toMatchObject({ roleOverride: 'weryfikator', lider: false });
-      expect(repo.update).toHaveBeenCalledWith('u-mag', { roleOverride: 'weryfikator', lider: false });
-    });
-
-    it('variant A: { roleOverride: planista, lider: true } on a magspace weryfikator is 422 — role is not rewritten', async () => {
-      const { svc, repo } = makeService([managed({ role: 'weryfikator' })]);
-      await expect(
-        svc.update('u-mag', { roleOverride: 'planista', lider: true }),
-      ).rejects.toMatchObject({
-        response: { extensions: { code: 'USER_LIDER_REQUIRES_LIDER_ROLE', field: 'role' } },
-      });
-      expect(repo.update).not.toHaveBeenCalled();
-    });
-
-    it('{ roleOverride, lider } is fine when the stored role already is that leader role', async () => {
-      const { svc, repo } = makeService([managed({ role: 'planista' })]);
-      await expect(
-        svc.update('u-mag', { roleOverride: 'planista', lider: true }),
-      ).resolves.toMatchObject({ role: 'planista', roleOverride: 'planista', lider: true });
-      // `role` is left to the next sign-in, as for every override (docs/24).
-      expect(repo.update).toHaveBeenCalledWith('u-mag', { roleOverride: 'planista', lider: true });
-    });
-
-    // ── update: who owns the flag on a magspace account (rule D.3) ──
-
-    it('magspace without an override: the flag belongs to the mapping — 422 USER_MANAGED_BY_MAGSPACE [lider]', async () => {
-      const { svc, repo } = makeService([managed()]);
-      await expect(svc.update('u-mag', { lider: true })).rejects.toMatchObject(MANAGED(['lider']));
-      expect(repo.update).not.toHaveBeenCalled();
-    });
-
-    it('lists lider next to role when both are refused', async () => {
-      const { svc } = makeService([managed()]);
-      await expect(
-        svc.update('u-mag', { role: 'opiekun', lider: true }),
-      ).rejects.toMatchObject(MANAGED(['role', 'lider']));
-    });
-
-    it('restating the current flag is not a change', async () => {
-      const { svc } = makeService([managed({ lider: true })]);
-      await expect(svc.update('u-mag', { lider: true, name: 'Jan K.' })).resolves.toMatchObject({
-        name: 'Jan K.',
-      });
-    });
-
-    it('magspace with a stored override: the admin owns the flag', async () => {
-      // A DAF leader — MAGSpace has no DAF_LIDER.
-      const { svc, repo } = makeService([managed({ role: 'opiekun', roleOverride: 'opiekun' })]);
-      await expect(svc.update('u-mag', { lider: true })).resolves.toMatchObject({ lider: true });
-      expect(repo.update).toHaveBeenCalledWith('u-mag', { lider: true });
-    });
-
-    it('clearing the override in the same body gives the flag back to the mapping → 422', async () => {
-      const { svc } = makeService([managed({ role: 'opiekun', roleOverride: 'opiekun' })]);
-      await expect(
-        svc.update('u-mag', { roleOverride: null, lider: true }),
-      ).rejects.toMatchObject(MANAGED(['lider']));
-    });
-
-    it('hand-back to local allows the flag change', async () => {
-      const { svc, repo } = makeService([managed()]);
-      await expect(
-        svc.update('u-mag', { managedBy: 'local', lider: true }),
-      ).resolves.toMatchObject({ managedBy: 'local', lider: true, roleOverride: null });
-      expect(repo.update).toHaveBeenCalledWith(
-        'u-mag',
-        expect.objectContaining({ managedBy: 'local', lider: true, roleOverride: null }),
-      );
-    });
-
-    it('hand-back clears roleOverride BEFORE the pair check (rule D.1)', async () => {
-      // The stale override (weryfikator) would fail the (roleOverride, lider)
-      // pair — but the hand-back discards it, so only (planista, lider) counts.
-      const { svc } = makeService([managed({ role: 'planista', roleOverride: 'weryfikator' })]);
-      await expect(
-        svc.update('u-mag', { managedBy: 'local', lider: true }),
-      ).resolves.toMatchObject({ role: 'planista', roleOverride: null, lider: true });
     });
 
     // ── audit ──
@@ -853,29 +619,11 @@ describe('UsersService', () => {
       expect(repo.update).toHaveBeenCalledWith('u-plan', { role: 'opiekun', liderId: null });
     });
 
-    it('a roleOverride away from planista on a MAGSpace account clears the link too', async () => {
-      const { svc, repo } = makeService([
-        plan({ liderId: 'u-lead', managedBy: 'magspace', authProvider: 'google' }),
-        lead(),
-      ]);
-      await svc.update('u-plan', { roleOverride: 'opiekun' });
-      expect(repo.update).toHaveBeenCalledWith('u-plan', { roleOverride: 'opiekun', liderId: null });
-    });
-
     it('an explicit leader next to a role change away from planista is refused', async () => {
       const { svc } = makeService([plan(), lead()]);
       await expect(
         svc.update('u-plan', { role: 'opiekun', liderId: 'u-lead' }),
       ).rejects.toMatchObject(INVALID('role_not_planista'));
-    });
-
-    it('stays editable on a MAGSpace-managed planista (the directory never owns it)', async () => {
-      const { svc, repo } = makeService([
-        plan({ managedBy: 'magspace', authProvider: 'google', magspaceEmployeeId: 'e-1' }),
-        lead(),
-      ]);
-      await svc.update('u-plan', { liderId: 'u-lead' });
-      expect(repo.update).toHaveBeenCalledWith('u-plan', { liderId: 'u-lead' });
     });
 
     it("removing a leader's flag does NOT clear his planisci's links (U10)", async () => {
@@ -922,18 +670,6 @@ describe('UsersService', () => {
       });
       expect(store.metadata).toEqual({ plannerTeamLeft: { id: 't-1', name: '1.1.13' } });
       await expect(repo.findPlannerTeam('u-plan')).resolves.toBeNull();
-    });
-
-    it('a roleOverride away from planista on a MAGSpace account drops it too (effective role)', async () => {
-      const { svc, repo } = makeService(
-        [plan({ managedBy: 'magspace', authProvider: 'google' })],
-        { 'u-plan': TEAM },
-      );
-      await svc.update('u-plan', { roleOverride: 'opiekun' });
-      expect(repo.update).toHaveBeenCalledWith('u-plan', {
-        roleOverride: 'opiekun',
-        dropPlannerTeamMembership: true,
-      });
     });
 
     it('the same move with active=false drops both the push subscriptions and the team row', async () => {
@@ -1021,41 +757,6 @@ describe('UsersService', () => {
       expect(store.metadata).toEqual({ dispatcherTeamsLeft: TEAMS });
       await expect(repo.findDispatcherTeams('u-dys')).resolves.toEqual([]);
       expect(repo.findPlannerTeam).not.toHaveBeenCalled();
-    });
-
-    it('a roleOverride away from dyspozytor on a MAGSpace account drops them too (effective role)', async () => {
-      const { svc, repo } = makeService(
-        [dys({ managedBy: 'magspace', authProvider: 'google' })],
-        {},
-        { 'u-dys': TEAMS },
-      );
-      await svc.update('u-dys', { roleOverride: 'opiekun' });
-      expect(repo.update).toHaveBeenCalledWith('u-dys', {
-        roleOverride: 'opiekun',
-        dropDispatcherTeamMemberships: true,
-      });
-    });
-
-    it('a pending planista override + a role change drops BOTH rosters in one update', async () => {
-      const { svc, repo } = makeService(
-        [dys({ roleOverride: 'planista' })],
-        { 'u-dys': { id: 't-9', name: '9.9.9' } },
-        { 'u-dys': TEAMS },
-      );
-      const store = adminStore();
-      await AuditContext.run(store, () =>
-        svc.update('u-dys', { role: 'opiekun', roleOverride: 'opiekun' }),
-      );
-      expect(repo.update).toHaveBeenCalledWith('u-dys', {
-        role: 'opiekun',
-        roleOverride: 'opiekun',
-        dropPlannerTeamMembership: true,
-        dropDispatcherTeamMemberships: true,
-      });
-      expect(store.metadata).toEqual({
-        plannerTeamLeft: { id: 't-9', name: '9.9.9' },
-        dispatcherTeamsLeft: TEAMS,
-      });
     });
 
     it('a dyspozytor in no team: the role change writes nothing extra', async () => {
@@ -1286,19 +987,6 @@ describe('UsersService', () => {
       expect(out).toMatchObject({ role: 'planista', deniedPermissions: [] });
     });
 
-    // ── directory-managed accounts ──
-
-    it('both lists are editable on a managedBy = magspace account', async () => {
-      const { svc, repo } = makeService([
-        planista({ managedBy: 'magspace', authProvider: 'google', magspaceEmployeeId: 'e-1' }),
-      ]);
-
-      await expect(svc.update('u-pl', { deniedPermissions: ['gps.read'] })).resolves.toMatchObject({
-        deniedPermissions: ['gps.read'],
-      });
-      expect(repo.update).toHaveBeenCalledWith('u-pl', { deniedPermissions: ['gps.read'] });
-    });
-
     // ── decision Q5: a carrier keeps its role ──
 
     it('422 USER_CARRIER_ROLE_LOCKED: a role in the body of a przewoznik row (bug fix Q5)', async () => {
@@ -1424,15 +1112,6 @@ describe('UsersService — a carrier account is not switched off here (docs/39 �
     });
     expect(repo.update).not.toHaveBeenCalled();
     expect(repo.updateAndDropPushSubscriptions).not.toHaveBeenCalled();
-  });
-
-  it('PATCH `managedBy: magspace` on a carrier → 422 with `fields: [managedBy]` (the reconcile would deactivate it)', async () => {
-    const { svc } = makeService([carrierUser()]);
-
-    await expect(svc.update('u-car', { managedBy: 'magspace' })).rejects.toMatchObject({
-      status: 422,
-      response: { extensions: { code: 'USER_CARRIER_ARCHIVE_ONLY', fields: ['managedBy'] } },
-    });
   });
 
   it('the form re-sending the stored `active` passes — on an active and on a (legacy) inactive carrier', async () => {

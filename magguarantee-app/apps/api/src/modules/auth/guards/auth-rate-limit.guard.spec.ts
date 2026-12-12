@@ -1,8 +1,7 @@
 // Two-bucket rate limit of the public auth routes (docs/13-api-design.md#rate-limiting,
 // docs/35 §3.3 п. 26): bucket A per (IP + identifier) at the route limit,
 // bucket B per IP at 10× it. The real guard against the app's in-memory
-// storage (InMemoryThrottlerStorage), no HTTP stack — same style as the BugBot
-// guard spec.
+// storage (InMemoryThrottlerStorage), no HTTP stack.
 //
 // A fixture controller carries the production numbers (5 / 10 / 60 / google 5)
 // explicitly: under NODE_ENV=test the real AuthController routes run at 1 000.

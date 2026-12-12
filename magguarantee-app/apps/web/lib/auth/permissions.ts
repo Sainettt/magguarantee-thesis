@@ -92,7 +92,6 @@ export function canAny(
  */
 export const ADMIN_SECTION_PERMISSIONS: readonly Permission[] = [
   'users.manage',
-  'sso.manage',
   'teams.manage',
   'trailer_types.manage',
   'limits.manage',

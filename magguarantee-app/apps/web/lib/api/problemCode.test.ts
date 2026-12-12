@@ -38,7 +38,6 @@ import {
   isVehiclePlannerAssignedMeanwhile,
   problemCode,
   problemExtensions,
-  problemFields,
   restoreAssignmentGaps,
   restoreDelegationErrorKind,
 } from './problemCode';
@@ -47,27 +46,24 @@ function apiErr(data?: Record<string, unknown>, status = 422): ApiResponseError 
   return new ApiResponseError(status, 'detail', data);
 }
 
-describe('problemCode / problemFields', () => {
-  it('reads extensions.code and extensions.fields', () => {
+describe('problemCode / problemExtensions', () => {
+  it('reads extensions.code', () => {
     const err = apiErr({
       detail: 'x',
-      extensions: { code: 'USER_MANAGED_BY_MAGSPACE', fields: ['role', 'lider'] },
+      extensions: { code: 'USER_CARRIER_ARCHIVE_ONLY' },
     });
-    expect(problemCode(err)).toBe('USER_MANAGED_BY_MAGSPACE');
-    expect(problemFields(err)).toEqual(['role', 'lider']);
+    expect(problemCode(err)).toBe('USER_CARRIER_ARCHIVE_ONLY');
   });
 
-  it('ignores non-string codes and non-string field entries', () => {
-    const err = apiErr({ extensions: { code: 42, fields: ['lider', 7, null] } });
+  it('ignores non-string codes', () => {
+    const err = apiErr({ extensions: { code: 42 } });
     expect(problemCode(err)).toBeUndefined();
-    expect(problemFields(err)).toEqual(['lider']);
   });
 
   it('returns nothing for an envelope without extensions', () => {
     const err = apiErr({ detail: 'x' });
     expect(problemExtensions(err)).toBeUndefined();
     expect(problemCode(err)).toBeUndefined();
-    expect(problemFields(err)).toEqual([]);
   });
 
   it('returns nothing for extensions that are not an object', () => {
@@ -79,7 +75,6 @@ describe('problemCode / problemFields', () => {
   it('returns nothing for errors that are not api errors', () => {
     expect(problemCode(new Error('boom'))).toBeUndefined();
     expect(problemCode(null)).toBeUndefined();
-    expect(problemFields('USER_MANAGED_BY_MAGSPACE')).toEqual([]);
   });
 });
 

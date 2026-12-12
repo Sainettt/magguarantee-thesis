@@ -23,18 +23,18 @@ export const AUDIT_METADATA_KEY = 'audit';
  *     a qualifier in front of it (`resetCode`, `otpCode`, `verificationCode`,
  *     `login_code`) is a secret, UNLESS the word right before `code` is one of
  *     {@link AUDIT_BUSINESS_CODE_QUALIFIERS} (`postalCode`, `countryCode`,
- *     `trailerTypeCode`, `stanowiskoCode`, …). Fail-closed on purpose: a new
+ *     `trailerTypeCode`, …). Fail-closed on purpose: a new
  *     `somethingCode` field shows up as `***` in the audit view (visible,
  *     fixable by adding the qualifier) rather than leaking silently.
  *
  * A BARE `code` key is NOT redacted. In audited payloads it is always a
- * business identifier — team code (`1.1.13`), stanowisko code, trailer-type
+ * business identifier — team code (`1.1.13`), trailer-type
  * code — and those rows are exactly what the audit trail must show. The 2FA /
  * password-reset `code` only ever travels in request bodies of `@Public` auth
  * routes, which are not `@Audit`-decorated (and the pino logger redacts nested
  * `code` independently, see `common/logging/http-logger.options.ts`).
- * (Until 2026-09-14 the rule was `/\bcode\b/i`, which redacted team and
- * stanowisko codes but let `resetCode` / `otpCode` through.)
+ * (Until 2026-09-14 the rule was `/\bcode\b/i`, which redacted team
+ * codes but let `resetCode` / `otpCode` through.)
  */
 export const AUDIT_SENSITIVE_KEY_PATTERNS: readonly RegExp[] = [
   /password/,
@@ -78,7 +78,7 @@ export const AUDIT_BUSINESS_CODE_QUALIFIERS: ReadonlySet<string> = new Set([
   // banking identifiers (not credentials)
   'bank', 'swift', 'bic', 'sort', 'branch',
   // MAGGuarantee domain entities
-  'stanowisko', 'team', 'trailer', 'vehicle', 'carrier', 'driver', 'claim',
+  'team', 'trailer', 'vehicle', 'carrier', 'driver', 'claim',
   'delegation', 'department', 'position',
 ]);
 

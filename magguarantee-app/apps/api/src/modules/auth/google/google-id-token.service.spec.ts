@@ -62,7 +62,7 @@ describe('GoogleIdTokenService', () => {
 
     await expect(svc.verifyIdToken('a.b.c')).resolves.toEqual({
       sub: 'google-sub-1',
-      // MAGSpace stores addresses lower-cased and matches on them exactly.
+      // Lower-cased — accounts are matched on the address.
       email: 'jan.kowalski@example.com',
       name: 'Jan Kowalski',
     });

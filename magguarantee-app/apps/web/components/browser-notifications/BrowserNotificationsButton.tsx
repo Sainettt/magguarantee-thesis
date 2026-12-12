@@ -9,7 +9,7 @@
 // From `sm` up the pill is the trigger; below `sm` the same panel opens from
 // the <UserMenu> item (<BrowserNotificationsMenuItem>, N4). The panel lives
 // here either way — absolutely positioned against the header's right-hand
-// block, like the BugBot error — so it renders for both triggers.
+// block — so it renders for both triggers.
 
 import { BellOff, BellPlus, BellRing, type LucideIcon } from 'lucide-react';
 import { useTranslations } from 'next-intl';

@@ -151,41 +151,21 @@ export const RoleSchema = z.enum([
 ]);
 export type RoleSchema = z.infer<typeof RoleSchema>;
 
-/**
- * The roles that may be handed out automatically — everything except `admin`
- * and `przewoznik`.
- *
- * `admin` is deliberately local-only: the Google SSO derives a role from the
- * employee's stanowisko, and management must not be able to grant full access
- * by editing a job title in MAGSpace (docs/24 decision #4). `przewoznik` is not
- * an employee role at all — carriers are created through `POST /carriers`.
- *
- * Mirrored by two database CHECK constraints
- * (`stanowisko_role_mapping_role_not_privileged`,
- * `user_role_override_not_privileged`), so this is the same rule spelled in
- * three places on purpose: Zod for the message, the constraint for the
- * guarantee.
- */
-export const AssignableRoleSchema = RoleSchema.exclude(['admin', 'przewoznik']);
-export type AssignableRoleSchema = z.infer<typeof AssignableRoleSchema>;
-
 // ─── Leaders (docs/28) ────────────────────────────────────
 
 /**
- * The base roles that may carry the leader flag (`User.lider`,
- * `StanowiskoRoleMapping.lider`). A leader keeps the user type, scope, panel
+ * The base roles that may carry the leader flag (`User.lider`).
+ * A leader keeps the user type, scope, panel
  * and every `@Roles` of the base role; the flag only adds permissions on top
  * (docs/28 §1).
  *
  * `admin` does not need it (it can do everything), `przewoznik` is not an
  * employee, `weryfikator` was not requested — adding one is this line plus the
- * two CHECK constraints below.
+ * CHECK constraint below.
  *
- * The invariant `lider ⇒ role ∈ LIDER_ROLES` is spelled in three places, like
- * `AssignableRoleSchema`: the Zod refine ({@link refineLiderPair}, for the
+ * The invariant `lider ⇒ role ∈ LIDER_ROLES` is spelled in three places: the Zod refine ({@link refineLiderPair}, for the
  * message), the api services (partial PATCH, merged rows) and the database
- * CHECKs `user_lider_requires_lider_role` /
- * `stanowisko_role_mapping_lider_requires_lider_role` (the guarantee).
+ * CHECK `user_lider_requires_lider_role` (the guarantee).
  */
 export const LIDER_ROLES = [
   'planista',
@@ -223,12 +203,10 @@ export const PermissionSchema = z.enum(PERMISSIONS);
  * 422 — the pair `(role, lider)` breaks `lider ⇒ role ∈ LIDER_ROLES`. Carried
  * as `extensions.code` of the RFC 7807 envelope, whether the Zod refine caught
  * it (explicit pair in one body) or a service did (merged row: partial
- * `PATCH /users/:id`, `roleOverride`, `PUT /sso/stanowisko-roles/:code` that
- * keeps the stored flag).
+ * `PATCH /users/:id`).
  *
- * Defined here rather than in `./auth` (next to `USER_MANAGED_BY_MAGSPACE`,
- * where it is re-exported) because `./users` and `./sso` need it for the
- * refine and `./users` must not import `./auth` — that would close an import
+ * Defined here rather than in `./auth` (where it is re-exported) because `./users`
+ * needs it for the refine and must not import `./auth` — that would close an import
  * cycle (`./auth` imports `PasswordSchema` from `./users`).
  */
 export const USER_LIDER_REQUIRES_LIDER_ROLE = 'USER_LIDER_REQUIRES_LIDER_ROLE' as const;

@@ -11,7 +11,6 @@
 import { z } from 'zod';
 
 import {
-  AssignableRoleSchema,
   BooleanQueryParamSchema,
   IsoDateTimeSchema,
   PermissionSchema,
@@ -43,8 +42,7 @@ const EmailSchema = z.string().email().max(160);
 // ─── Planista → lider link (docs/29 R8, U9) ─────────────
 
 /**
- * 422 — `liderId` breaks U9: it may be set only on a `planista` (the effective
- * role — `roleOverride ?? role`), and must point at an ACTIVE `planista` with
+ * 422 — `liderId` breaks U9: it may be set only on a `planista`, and must point at an ACTIVE `planista` with
  * `lider = true` other than the user himself. `extensions.reason` says which
  * part failed (`role_not_planista` | `self` | `not_found` | `not_planista` |
  * `inactive` | `not_lider`); the web shows one message for all of them.
@@ -133,11 +131,9 @@ export const USER_CARRIER_ROLE_LOCKED_MESSAGE =
 /**
  * 422 — the Users module does not switch a `przewoznik` account off (docs/39
  * §4.8): `POST /users/:id/deactivate`, `DELETE /users/:id`, `PATCH /users/:id`
- * turning `active` from `true` to `false`, or handing the account to the
- * directory (`managedBy: 'magspace'` — the MAGSpace reconcile would deactivate
- * it). A carrier's login closes only with its carrier: «Archiwizuj» in
+ * turning `active` from `true` to `false`. A carrier's login closes only with its carrier: «Archiwizuj» in
  * Przewoźnicy (`POST /carriers/:id/archive`). `extensions.fields` names the
- * refused PATCH keys (`active`, `managedBy`); absent on the two POST / DELETE
+ * refused PATCH keys (`active`); absent on the two POST / DELETE
  * routes.
  */
 export const USER_CARRIER_ARCHIVE_ONLY = 'USER_CARRIER_ARCHIVE_ONLY' as const;
@@ -246,45 +242,20 @@ export const UpdateUserSchema = z
     role: RoleSchema.exclude(['przewoznik']).optional(),
     /**
      * The planista's leader (docs/29 U9). `null` / `''` clears it, omitted
-     * leaves it alone. Checked by the service on the MERGED row: only on an
-     * effective `planista` (`roleOverride ?? role`), target = an active
+     * leaves it alone. Checked by the service on the MERGED row: only on a
+     * `planista`, target = an active
      * planista with `lider = true`, not the user himself → else 422
      * {@link USER_LIDER_ID_INVALID}. Re-sending the stored value is a no-op
-     * even when its target lost the flag since (U10). When the effective role
-     * stops being `planista` the service clears it. Editable on
-     * `managedBy = magspace` accounts too — the directory never touches it.
+     * even when its target lost the flag since (U10). When the role stops
+     * being `planista` the service clears it.
      */
     liderId: LiderIdFieldSchema,
     active: z.boolean().optional(),
     /**
-     * Hand the account over to (or take it back from) the MAGSpace directory.
-     *
-     * `magspace` means the reconcile owns `role` and `active` from now on and
-     * revokes access when the person is terminated there; `local` means this
-     * app owns them and the directory never touches the row. Admins stay
-     * `local` — that is the break-glass path.
-     */
-    managedBy: z.enum(['local', 'magspace']).optional(),
-    /**
-     * Role granted BY HAND, for stanowiska the mapping deliberately leaves
-     * unmapped (docs/24 §4). Setting it is how an admin approves one of the
-     * mixed-position employees; `null` clears it and hands the role decision
-     * back to the stanowisko mapping.
-     *
-     * This is the ONLY access field editable on a `managedBy = magspace` user:
-     * `role` and `active` are re-synced on every login and every reconcile
-     * run, so editing them here would be silently reverted.
-     */
-    roleOverride: AssignableRoleSchema.nullable().optional(),
-    /**
-     * Leader flag over `role` (docs/28). Owned like `role`: on a
-     * `managedBy = magspace` account it may change only together with a
-     * `roleOverride` (already set, or set in this body) or a hand-back to
-     * `local` — otherwise 422 `USER_MANAGED_BY_MAGSPACE`.
+     * Leader flag over `role` (docs/28).
      *
      * No refine here: PATCH is partial, so the pair is checked by the service
-     * on the MERGED row — both `(role, lider)` and `(roleOverride, lider)` —
-     * and refused with 422 `USER_LIDER_REQUIRES_LIDER_ROLE`.
+     * on the MERGED row and refused with 422 `USER_LIDER_REQUIRES_LIDER_ROLE`.
      */
     lider: z.boolean().optional(),
     /**
@@ -293,9 +264,6 @@ export const UpdateUserSchema = z
      * every id must be in `GRANTABLE_EXTRA[role]` — else 422
      * {@link USER_PERMISSION_NOT_GRANTABLE}. Today only `przewoznik` may be
      * granted anything (`carrier_documents.read` / `.add`).
-     *
-     * Editable on `managedBy = magspace` accounts too: the directory never
-     * sets it, it only prunes entries a role / leader change no longer admits.
      */
     extraPermissions: PermissionListSchema.optional(),
     /**
@@ -304,8 +272,7 @@ export const UpdateUserSchema = z
      * `role`, `lider`): every id must be in `permissionsFor(role, lider)` —
      * else 422 {@link USER_PERMISSION_NOT_REVOCABLE}; any id on a final role
      * `admin` → 422 {@link USER_ADMIN_CANNOT_BE_DENIED}. Denial wins over a
-     * grant. Editable on `managedBy = magspace` accounts, like
-     * `extraPermissions`.
+     * grant.
      */
     deniedPermissions: PermissionListSchema.optional(),
   })
@@ -367,21 +334,10 @@ export const UserDtoSchema = z.object({
    */
   mustChangePassword: z.boolean(),
   lastLoginAt: IsoDateTimeSchema.nullable(),
-  // ── Google SSO / MAGSpace (docs/24) ──────────────────
-  /** `local` = managed here; `magspace` = role + active owned by the directory. */
-  managedBy: z.enum(['local', 'magspace']),
   /** `google` once the account has signed in with Google at least once. */
   authProvider: z.enum(['local', 'google']),
-  /** Hand-granted role that overrides the stanowisko mapping; null = mapped. */
-  roleOverride: AssignableRoleSchema.nullable(),
-  /**
-   * Leader flag over `role` (docs/28); never `true` outside `LIDER_ROLES`.
-   * Synced from the stanowisko mapping on `magspace` accounts without a
-   * `roleOverride`, set by an admin otherwise.
-   */
+  /** Leader flag over `role` (docs/28), set by an admin; never `true` outside `LIDER_ROLES`. */
   lider: z.boolean(),
-  /** Last time the directory refreshed this row. Null for local accounts. */
-  directorySyncedAt: IsoDateTimeSchema.nullable(),
   /**
    * Rights granted to this user on top of his role (docs/25 §3 B6) — the
    * stored list with ids outside the catalog removed, in catalog order. Only

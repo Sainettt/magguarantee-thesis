@@ -7,7 +7,7 @@
 //
 // For every `page.tsx` under `app/(employee)/employee/**` the gate must sit in
 // the page itself or in a `layout.tsx` of the SAME directory (the pattern of
-// the `(admin)` client pages: sso, teams, trailer-types), and whichever file
+// the `(admin)` client pages: teams, trailer-types), and whichever file
 // carries it must not be a `'use client'` module — a client component cannot
 // run the server check. Comments are stripped first, so a commented-out call
 // does not count. A parent layout does not count either: `(admin)/layout.tsx`

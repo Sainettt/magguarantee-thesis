@@ -111,8 +111,7 @@ export class DriversRepository {
    * drivers too: `loginSlug` is UNIQUE at the database level regardless of
    * `deletedAt`, and a soft delete keeps the slug — so a slug held by a deleted
    * driver is genuinely taken (else re-adding «Jan Kowalski» after deleting the
-   * old one picked `jan.kowalski` and the insert hit P2002). Same rule as
-   * `UsersRepository.existsLogin`.
+   * old one picked `jan.kowalski` and the insert hit P2002).
    */
   async existsLoginSlug(slug: string): Promise<boolean> {
     const row = await this.prisma.tx.driver.findFirst({

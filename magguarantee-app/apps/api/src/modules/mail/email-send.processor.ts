@@ -150,10 +150,6 @@ export class EmailSendProcessor extends WorkerHost implements OnModuleInit {
         return this.mail.sendGuaranteeOpiekunDigest(data.email, data.props);
       case 'vehicle-removal-admin':
         return this.mail.sendVehicleRemovalAdmin(data.email, data.props);
-      case 'sso-access-requested':
-        return this.mail.sendSsoAccessRequested(data.email, data.props);
-      case 'directory-reconcile-report':
-        return this.mail.sendDirectoryReconcileReport(data.email, data.props);
       case 'document-rejected-carrier':
         return this.mail.sendDocumentRejectedCarrier(data.email, data.props);
       case 'document-expiry-carrier-digest':

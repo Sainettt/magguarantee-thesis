@@ -1,16 +1,13 @@
 // Per-user permission overrides on the write side (docs/25 §3 B6).
 //
-// Two jobs, one module, so the four places that change a user's `(role,
+// Two jobs, one module, so the places that change a user's `(role,
 // lider)` cannot drift apart:
 //   - `assertOverridesFit` — the 422s of an admin write (`PATCH /users/:id`),
 //     judged on the MERGED row;
 //   - `overridePruneFor` — what a `(role, lider)` change must drop from the
-//     STORED lists, in the same UPDATE. Called by `UsersService.update`,
-//     `DirectoryService._syncExisting` (sign-in), `DirectoryService.grantAccess`
-//     and `DirectoryReconcileService.run`. The directory paths never SET the
-//     lists from MAGSpace data and never seed them — they only prune, and
-//     record it with `pruneAuditEntry` (decision Q3). An admin edit is recorded
-//     by its own `updateUser` before/after (`UserDtoFull` carries both lists).
+//     STORED lists, in the same UPDATE. Called by `UsersService.update` and
+//     recorded by its own `updateUser` before/after (`UserDtoFull` carries
+//     both lists).
 //
 // The read side — what the lists grant — is `common/authz/effective-permissions.ts`.
 
@@ -30,14 +27,7 @@ import {
   type Role,
 } from '@magguarantee/shared';
 
-import type { AuditEntryInput } from '../audit/audit.types';
 import type { UserRow } from './users.repository';
-
-/** Audit action of a directory-side prune (actor `system`). */
-export const PRUNE_USER_PERMISSIONS_AUDIT_ACTION = 'system.pruneUserPermissions';
-
-/** Which directory path pruned — `metadata.trigger` of the audit row. */
-export type OverridePruneTrigger = 'signIn' | 'grantAccess' | 'reconcile';
 
 /** The columns a prune rewrites, ready to spread into `UsersRepository.update`. */
 export interface OverridePrune {
@@ -72,32 +62,6 @@ export function overridePruneFor(user: OverrideRow, next: AccessPair): OverrideP
   return {
     data: { extraPermissions: pruned.extra, deniedPermissions: pruned.denied },
     removed: pruned.removed,
-  };
-}
-
-/**
- * The `system.pruneUserPermissions` row of a directory-side prune: `before` /
- * `after` carry the pair and both lists, `metadata` what was removed and why.
- */
-export function pruneAuditEntry(
-  user: OverrideRow,
-  next: AccessPair,
-  prune: OverridePrune,
-  trigger: OverridePruneTrigger,
-): AuditEntryInput {
-  return {
-    action: PRUNE_USER_PERMISSIONS_AUDIT_ACTION,
-    targetType: 'User',
-    targetKey: user.login,
-    before: {
-      role: user.role,
-      lider: user.lider,
-      extraPermissions: user.extraPermissions,
-      deniedPermissions: user.deniedPermissions,
-    },
-    after: { role: next.role, lider: next.lider, ...prune.data },
-    metadata: { trigger, removed: prune.removed },
-    actor: 'system',
   };
 }
 

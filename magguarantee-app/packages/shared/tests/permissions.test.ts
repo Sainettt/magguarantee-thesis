@@ -176,8 +176,6 @@ describe('decided assignments without a route of their own', () => {
     // przewoznik) + delegations.service `_scrubVehicleRates` (modal: everyone
     // but dyspozytor, docs/14 §6.4.1) — eksport/weryfikator only reach the modal.
     ['vehicles.rates.read', ['admin', 'opiekun', 'planista', 'przewoznik', 'eksport', 'weryfikator']],
-    // bugbot-handoff.service `_assertKindAllowed` — kind=idea
-    ['bugbot.submit_idea', ['admin']],
   ])('%s → %j', (permission, roles) => {
     expect(grantedTo(permission)).toEqual(roles);
   });
@@ -504,8 +502,8 @@ describe('decided assignments without a route of their own', () => {
     expect(PERMISSIONS.indexOf('carriers.read_own')).toBe(PERMISSIONS.indexOf('carriers.read') + 1);
   });
 
-  it('the catalog holds 57 permissions (45 + carrier_documents.verify, docs/30 stage 4; + .edit_expiry, 2026-11-03; + km.explain, docs/31 2026-11-04; + gps_devices.read / .manage, docs/31 stage 10; + delegations.restore, docs/33 stage 2; + gps_devices.rename, 2026-11-06; + live.subscribe, docs/35 stage 2; + push.subscribe, docs/35 stage 5; + fleet.carrier_fields.write, docs/38 stage 2; + carriers.archive, docs/39 stage 1; + carriers.read_own, docs/42 stage 2)', () => {
-    expect(PERMISSIONS).toHaveLength(57);
+  it('the catalog holds 55 permissions (43 + carrier_documents.verify, docs/30 stage 4; + .edit_expiry, 2026-11-03; + km.explain, docs/31 2026-11-04; + gps_devices.read / .manage, docs/31 stage 10; + delegations.restore, docs/33 stage 2; + gps_devices.rename, 2026-11-06; + live.subscribe, docs/35 stage 2; + push.subscribe, docs/35 stage 5; + fleet.carrier_fields.write, docs/38 stage 2; + carriers.archive, docs/39 stage 1; + carriers.read_own, docs/42 stage 2)', () => {
+    expect(PERMISSIONS).toHaveLength(55);
   });
 
   it('claims.read has no opiekun (2026-10-22)', () => {

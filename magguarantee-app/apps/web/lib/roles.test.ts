@@ -309,7 +309,6 @@ describe('isAllowedForRole ≡ the pre-B4 role lists', () => {
     '/employee/trailer-types',
     '/employee/teams',
     '/employee/users',
-    '/employee/sso',
     '/employee/limits',
     '/employee/audit',
     '/employee/diagnostics',

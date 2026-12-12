@@ -2,8 +2,8 @@
 // of the EMPLOYEE forms and modals on `<SearchSelect>`: the transfer request
 // («Ciągnik», «Nowy planista»), the carrier form (VAT prefix, MF account,
 // «Opiekun»), the registry / EU / phone countries, the user sheet (role,
-// «Przełożony», management, hand-granted role), «Zespół», the vehicle /
-// trailer types, the nationality, the SSO grant role, the claim decision, the
+// «Przełożony»), «Zespół», the vehicle /
+// trailer types, the nationality, the claim decision, the
 // document upload entity and the bulk limits actions.
 //
 // No DOM in the web tests (vitest.config.ts): the option builders are tested
@@ -37,7 +37,6 @@ const FILES = {
   vehicle: '../../app/(employee)/employee/vehicles/VehicleFormDialog.tsx',
   trailer: '../../app/(employee)/employee/trailers/TrailerFormDialog.tsx',
   driver: '../../app/(employee)/employee/drivers/DriverFormDialog.tsx',
-  grant: '../../app/(employee)/employee/(admin)/sso/GrantAccessDialog.tsx',
   claim: '../../components/claims/ClaimModal.tsx',
   uploadFooter: '../../components/documents/DocumentUploadFooter.tsx',
   bulkWeeks: '../../components/limits/BulkWeeksForm.tsx',
@@ -180,16 +179,14 @@ describe('countries — <CountrySelect>, <RegistryCountrySelect> (§26.9)', () =
   });
 });
 
-describe('UserSheet — role, «Przełożony (lider)», management, hand-granted role', () => {
+describe('UserSheet — role, «Przełożony (lider)»', () => {
   const src = code(FILES.user);
   const one = flat(FILES.user);
 
-  it('four Controllers, no register of the four fields', () => {
+  it('two Controllers, no register of the two fields', () => {
     for (const [name, id] of [
       ['role', 'user-role'],
       ['liderId', 'user-liderId'],
-      ['managedBy', 'user-managedBy'],
-      ['roleOverride', 'user-roleOverride'],
     ] as const) {
       expect(one).toContain(`<Controller control={form.control} name="${name}" render={({ field }) => ( <SearchSelect ref={field.ref} id="${id}"`);
       expect(src).not.toContain(`form.register('${name}'`);
@@ -199,22 +196,12 @@ describe('UserSheet — role, «Przełożony (lider)», management, hand-granted
 
   it('a picked role drops the leader flag and, off planista, the leader link', () => {
     expect(one).toContain(
-      "onChange={(next) => { field.onChange(next); form.setValue('lider', false); clearLiderIdUnlessPlanista(next as Role, form.getValues('roleOverride')); }}",
-    );
-  });
-
-  it('management and hand-granted role keep their side effects, after the value is set', () => {
-    expect(one).toContain(
-      "onChange={(next) => { field.onChange(next); clearLiderIdUnlessPlanista( form.getValues('role'), form.getValues('roleOverride'), ); }}",
-    );
-    expect(one).toContain(
-      "onChange={(next) => { field.onChange(next); form.setValue( 'lider', liderAfterRoleOverrideChange(next, user?.lider ?? false), ); clearLiderIdUnlessPlanista(form.getValues('role'), next as Role | ''); }}",
+      "onChange={(next) => { field.onChange(next); form.setValue('lider', false); clearLiderIdUnlessPlanista(next as Role); }}",
     );
   });
 
   it('the optional fields keep their empty row pinned; the stale leader keeps its suffix (§17.7)', () => {
     expect(one).toContain("{ value: '', label: t('fields.liderIdNone'), pinned: true },");
-    expect(one).toContain("{ value: '', label: t('fields.roleOverrideNone'), pinned: true },");
     expect(one).toContain("t('fields.liderIdStaleInactive', { name: o.name })");
     expect(one).toContain("t('fields.liderIdStaleNotLider', { name: o.name })");
     expect(one).toContain(
@@ -294,13 +281,6 @@ describe('data-fill marked fields — type, trailer type, nationality (§19.10�
 });
 
 describe('the short pickers of the other modals', () => {
-  it('SSO «Nadaj dostęp»: no role preselected — «Wybierz rolę» is the empty trigger; a pick drops «Lider»', () => {
-    const one = flat(FILES.grant);
-    expect(one).toContain('<SearchSelect id="grant-role" value={role}');
-    expect(one).toContain('onChange={(next) => { setRole(next as AssignableRole); setLider(false); }}');
-    expect(one).toContain("placeholder={t('grantRolePlaceholder')}");
-  });
-
   it('the claim decision: a Controller, required — «Wybierz decyzję» the empty trigger', () => {
     const one = flat(FILES.claim);
     expect(one).toContain('<SearchSelect ref={field.ref} id="claim-targetStatus" value={field.value} disabled={decisionGated}');

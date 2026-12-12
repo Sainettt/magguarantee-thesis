@@ -1,7 +1,7 @@
 # MAGGuarantee site block for the shared STAGING / pre-prod Caddy.
 #
 # Not a full Caddyfile: the server's /opt/caddy/Caddyfile (global options +
-# other projects' sites, e.g. magspace.example.com) pulls it in with
+# other projects' sites) pulls it in with
 #
 #   import /etc/caddy/sites/magguarantee.caddy
 #

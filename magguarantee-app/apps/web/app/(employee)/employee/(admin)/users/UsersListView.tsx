@@ -282,19 +282,10 @@ export function UsersListView() {
               <Badge variant={ROLE_VARIANT[row.role]}>{tRoles(row.role)}</Badge>
               {/* Leader flag over the role (docs/28): the role chip stays the
                   base role — lider is not a role — and a neutral chip marks the
-                  flag, its tooltip spelling the full label («Lider planistów»).
-                  Not `info`: that is the «ręcznie» chip right next to it. */}
+                  flag, its tooltip spelling the full label («Lider planistów»). */}
               {row.lider && (
                 <span title={tAll(roleLabelKey(row.role, true))}>
                   <Badge variant="muted">{t('fields.lider')}</Badge>
-                </span>
-              )}
-              {/* A hand-granted role is worth flagging: it is the one thing the
-                  directory will NOT re-derive, so an admin looking for "why does
-                  this person have this role" needs to see it here. */}
-              {row.roleOverride !== null && (
-                <span title={t('fields.roleOverrideHintShort')}>
-                  <Badge variant="info">{t('fields.roleOverrideShort')}</Badge>
                 </span>
               )}
               {marker && (
@@ -320,24 +311,6 @@ export function UsersListView() {
             <Badge variant="success">{tCommon('active')}</Badge>
           ) : (
             <Badge variant="muted">{tCommon('inactive')}</Badge>
-          ),
-      },
-      {
-        id: 'managedBy',
-        header: t('fields.managedBy'),
-        width: 'tight',
-        cell: (row) =>
-          row.managedBy === 'magspace' ? (
-            <div className="flex flex-col gap-0.5">
-              <Badge variant="info">{t('fields.magspace')}</Badge>
-              <span className="text-[11px] text-text-sub tabular-nums">
-                {row.directorySyncedAt
-                  ? formatDateShort(row.directorySyncedAt)
-                  : '—'}
-              </span>
-            </div>
-          ) : (
-            <Badge variant="muted">{t('fields.local')}</Badge>
           ),
       },
       {

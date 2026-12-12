@@ -46,8 +46,8 @@ describe('permission domains (A.5)', () => {
   // 55 since 2026-11-20: `fleet.carrier_fields.write` (docs/38 stage 2, trailer mats by the carrier).
   // 56 since 2026-11-24: `carriers.archive` (docs/39 stage 1, carrier archive / restore).
   // 57 since 2026-12-10: `carriers.read_own` (docs/42 stage 2, «Moja firma» of the carrier).
-  it('the catalog has 57 permissions', () => {
-    expect(PERMISSIONS).toHaveLength(57);
+  it('the catalog has 55 permissions', () => {
+    expect(PERMISSIONS).toHaveLength(55);
   });
 
   it('live.subscribe and push.subscribe form the «notifications» domain', () => {

@@ -37,7 +37,6 @@ import {
   WEEKLY_LIMIT_KM_PER_SATURDAY,
   WEEKLY_LIMIT_RATE_PER_KM,
   seedAppConfig,
-  seedStanowiskoRoles,
   seedTrailerTypes,
   seedWeeklyLimits,
 } from './seed-data';
@@ -1155,7 +1154,6 @@ function printBanner(
   teamCount: number,
   transferDemo: { vehicles: number; transfers: number; delegations: number },
   weeklyLimitCount: number,
-  stanowiskoRoleCount: number,
   gpsDemo: GpsDemoResult,
 ): void {
   const vehicleCount = 1 + transferDemo.vehicles;
@@ -1203,10 +1201,6 @@ function printBanner(
       `kmPerSaturday=${WEEKLY_LIMIT_KM_PER_SATURDAY} on odd Saturdays of the month, else 0)`,
   );
   console.log(
-    `Seeded StanowiskoRoleMapping: ${stanowiskoRoleCount} rows ` +
-      '(pozostałe stanowiska bez mapowania — admin uzupełnia w /employee/sso)',
-  );
-  console.log(
     `Seeded GpsDevice:   ${gpsDemo.created} created, ${gpsDemo.existing} already in the registry ` +
       `(uzywany / wolny / serwis; mounted: ${gpsDemo.mountedOn ?? 'none'})` +
       (gpsDemo.skipped.length ? ` — skipped (vehicle missing or already has a device): ${gpsDemo.skipped.join(', ')}` : '') +
@@ -1236,7 +1230,6 @@ async function main(): Promise<void> {
   // the users it names as actors.
   const gpsDemo = await seedGpsDevices(fleet);
   const weeklyLimitCount = await seedWeeklyLimits(prisma);
-  const stanowiskoRoleCount = await seedStanowiskoRoles(prisma);
   printBanner(
     userCount,
     configCount,
@@ -1244,7 +1237,6 @@ async function main(): Promise<void> {
     teamCount,
     transferDemo,
     weeklyLimitCount,
-    stanowiskoRoleCount,
     gpsDemo,
   );
 }

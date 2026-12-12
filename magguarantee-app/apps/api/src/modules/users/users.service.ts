@@ -15,7 +15,6 @@ import {
   USER_CARRIER_ROLE_LOCKED_MESSAGE,
   USER_LIDER_ID_INVALID,
   USER_LIDER_ID_INVALID_MESSAGE,
-  USER_MANAGED_BY_MAGSPACE,
   type CreateUserDto,
   type Permission,
   type ResetPasswordModeDto,
@@ -61,14 +60,6 @@ type LiderIdRefusal =
   | 'not_planista'
   | 'inactive'
   | 'not_lider';
-
-/** The role a user will effectively act as once the directory syncs (`roleOverride ?? role`). */
-function effectiveRole(
-  role: UserRow['role'],
-  roleOverride: UserRow['roleOverride'],
-): UserRow['role'] {
-  return roleOverride ?? role;
-}
 
 /**
  * Phase 2 admin-CRUD service for `User`. The auth slice (login + 2FA) keeps
@@ -226,20 +217,10 @@ export class UsersService {
     }
     this._assertCarrierRoleKept(existing, dto);
     this._assertCarrierAccountNotSwitchedOff(existing, dto);
-    // Hand-back: once the account is `local`, `role` is owned here and nothing
-    // consults `roleOverride` any more. Leaving it set would be a trap — it
-    // silently wins again the day someone flips the account back to
-    // `magspace`, resurrecting a decision nobody remembers making. So the
-    // hand-back clears it, and wins over any `roleOverride` in the same body;
-    // the current `role` stays as it is (docs/24 §9). Resolved BEFORE the
-    // checks below, which must judge the override the row will really carry.
-    const handingBack = existing.managedBy === 'magspace' && dto.managedBy === 'local';
-    const roleOverride = handingBack ? null : dto.roleOverride;
-    this._assertDirectoryOwnedFields(existing, dto, roleOverride);
-    this._assertLiderPairs(existing, dto, roleOverride);
+    this._assertLiderPair(existing, dto);
     const overrides = this._resolveOverrides(existing, dto);
-    const liderId = await this._resolveLiderId(existing, dto, roleOverride);
-    const teamsLeft = await this._teamsToLeave(existing, dto, roleOverride);
+    const liderId = await this._resolveLiderId(existing, dto);
+    const teamsLeft = await this._teamsToLeave(existing, dto);
     const carrierPendingFields = await this._carrierPendingAfterEmail(existing, dto);
     // Full pre-image; the interceptor trims it to the response's key-set, so
     // a leadership change lands in the `updateUser` row as before → after.
@@ -255,10 +236,6 @@ export class UsersService {
       ...(dto.lider !== undefined ? { lider: dto.lider } : {}),
       ...(liderId !== undefined ? { liderId } : {}),
       ...(dto.active !== undefined ? { active: dto.active } : {}),
-      ...(dto.managedBy !== undefined ? { managedBy: dto.managedBy } : {}),
-      // Clearing the override hands the role decision back to the stanowisko
-      // mapping; the change takes effect on the next sign-in or reconcile.
-      ...(roleOverride !== undefined ? { roleOverride } : {}),
       // docs/25 B6 — the lists in the body, or the stored ones pruned by a
       // `(role, lider)` change; same UPDATE as the pair they are judged on.
       ...overrides,
@@ -287,72 +264,13 @@ export class UsersService {
   }
 
   /**
-   * A directory-managed account has its `role`, `active` and — unless an admin
-   * granted the role by hand — `lider` re-synced on every sign-in and every
-   * reconcile run, so accepting an edit here would be a lie: the value would
-   * be reverted within minutes and nobody would know why. Refuse instead, and
-   * name the two ways out — hand the account back to local management, or
-   * grant the role through `roleOverride`, which the reconcile respects
-   * (docs/24 §4, docs/28 §2).
-   *
-   * Deliberately allowed on a managed account: `managedBy` itself (that IS the
-   * way out), `roleOverride`, `lider` next to a `roleOverride` (stored, or set
-   * in this body — the sync then keeps the stored flag), the cosmetic
-   * `name` / `email` fields, which the next sync overwrites, `liderId` —
-   * MAGSpace has no hierarchy, the directory never touches it, so only an
-   * admin sets it (docs/29 U9) — and `extraPermissions` / `deniedPermissions`
-   * (docs/25 §3 B6): the directory never sets them either, it only prunes the
-   * entries a role / leader change it applies no longer admits.
-   *
-   * `roleOverride` is the value this UPDATE will write (`undefined` = keep).
+   * `lider ⇒ role ∈ LIDER_ROLES`, judged on the MERGED row (PATCH is partial)
+   * — else the CHECK `user_lider_requires_lider_role` turns the request into a
+   * 500.
    */
-  private _assertDirectoryOwnedFields(
-    existing: UserRow,
-    dto: UpdateUserDto,
-    roleOverride: UserRow['roleOverride'] | undefined,
-  ): void {
-    if (existing.managedBy !== 'magspace' || dto.managedBy === 'local') return;
-    const finalOverride = roleOverride !== undefined ? roleOverride : existing.roleOverride;
-    const blocked: string[] = [];
-    if (dto.role !== undefined && dto.role !== existing.role) blocked.push('role');
-    if (dto.active !== undefined && dto.active !== existing.active) blocked.push('active');
-    if (dto.lider !== undefined && dto.lider !== existing.lider && finalOverride === null) {
-      blocked.push('lider');
-    }
-    if (blocked.length === 0) return;
-    throw new UnprocessableEntityException({
-      message:
-        'Rola, aktywność i flaga lidera tego użytkownika są zarządzane w MAGSpace. ' +
-        'Ustaw „rolę przyznaną ręcznie” albo przełącz konto na zarządzanie lokalne.',
-      extensions: { code: USER_MANAGED_BY_MAGSPACE, fields: blocked },
-    });
-  }
-
-  /**
-   * `lider ⇒ role ∈ LIDER_ROLES`, judged on the MERGED row (PATCH is partial),
-   * for two pairs (docs/28 §7 R2):
-   *  - the `role` this UPDATE leaves in the row — else the CHECK
-   *    `user_lider_requires_lider_role` turns the request into a 500;
-   *  - the `roleOverride` it leaves (when set) — the next sync copies it into
-   *    `role` next to the stored flag, and would hit the same CHECK there,
-   *    failing a sign-in or the reconcile.
-   *
-   * Consequence (docs/28 variant A): `{ roleOverride: 'planista', lider: true }`
-   * on a `magspace` weryfikator is refused — `role` is not rewritten here (the
-   * override applies at the next sign-in, docs/24), so the stored pair would be
-   * weryfikator + lider. Grant leadership after that sign-in, or through
-   * «Nadaj dostęp», which writes `role`, `roleOverride` and `lider` together.
-   */
-  private _assertLiderPairs(
-    existing: UserRow,
-    dto: UpdateUserDto,
-    roleOverride: UserRow['roleOverride'] | undefined,
-  ): void {
+  private _assertLiderPair(existing: UserRow, dto: UpdateUserDto): void {
     const lider = dto.lider ?? existing.lider;
-    if (!lider) return;
-    assertLiderPair(dto.role ?? existing.role, lider, 'role');
-    const finalOverride = roleOverride !== undefined ? roleOverride : existing.roleOverride;
-    if (finalOverride !== null) assertLiderPair(finalOverride, lider, 'roleOverride');
+    assertLiderPair(dto.role ?? existing.role, lider);
   }
 
   /**
@@ -400,18 +318,12 @@ export class UsersService {
    * «Aktywny» checkbox, a live carrier never has `active = false`. Refused
    * (422 `USER_CARRIER_ARCHIVE_ONLY`, `extensions.fields`) on a `przewoznik`
    * row: `active` turned from `true` to `false` (re-sending the stored value
-   * — the user form sends `active` on every save — passes), and
-   * `managedBy: 'magspace'` (the directory reconcile would deactivate an
-   * account MAGSpace does not know). Role-keyed on purpose — the account
-   * TYPE, not a permission.
+   * — the user form sends `active` on every save — passes). Role-keyed on
+   * purpose — the account TYPE, not a permission.
    */
   private _assertCarrierAccountNotSwitchedOff(existing: UserRow, dto: UpdateUserDto): void {
     if (existing.role !== 'przewoznik') return;
-    const fields: string[] = [];
-    if (dto.active === false && existing.active) fields.push('active');
-    if (dto.managedBy === 'magspace' && existing.managedBy !== 'magspace') fields.push('managedBy');
-    if (fields.length === 0) return;
-    throw carrierArchiveOnly(fields);
+    if (dto.active === false && existing.active) throw carrierArchiveOnly(['active']);
   }
 
   /**
@@ -422,9 +334,6 @@ export class UsersService {
    *    `USER_ADMIN_CANNOT_BE_DENIED`), and is written in catalog order;
    *  - a stored list NOT in the body is pruned when `(role, lider)` changes
    *    (`overridePruneFor`), otherwise left alone.
-   * Judged against `role`, not `roleOverride`: `role` is what the permissions
-   * are computed from today; a pending override reaches `role` at the next
-   * sign-in, and that sync prunes again.
    * Recorded by the `updateUser` row — `UserDtoFull` carries both lists, so
    * a prune shows up in its before → after.
    */
@@ -462,8 +371,8 @@ export class UsersService {
    *    re-validated: the link may be stale on purpose (its target lost the
    *    flag, U10) and re-saving the form must not fail on it;
    *  - `null` → cleared;
-   *  - omitted, but the effective role (`roleOverride ?? role`) stops being
-   *    `planista` → cleared, so no non-planista keeps a leader link.
+   *  - omitted, but the role stops being `planista` → cleared, so no
+   *    non-planista keeps a leader link.
    * Only the account's OWN link is touched: a leader who loses his `lider`
    * flag or his planista role keeps his subordinates linked (U10) — the
    * decision rule checks the flag at decision time instead.
@@ -471,10 +380,8 @@ export class UsersService {
   private async _resolveLiderId(
     existing: UserRow,
     dto: UpdateUserDto,
-    roleOverride: UserRow['roleOverride'] | undefined,
   ): Promise<string | null | undefined> {
-    const finalOverride = roleOverride !== undefined ? roleOverride : existing.roleOverride;
-    const role = effectiveRole(dto.role ?? existing.role, finalOverride);
+    const role = dto.role ?? existing.role;
     if (dto.liderId === null) return existing.liderId === null ? undefined : null;
     if (dto.liderId !== undefined) {
       if (dto.liderId === existing.liderId && role === 'planista') return undefined;
@@ -488,8 +395,8 @@ export class UsersService {
   /**
    * The team memberships this PATCH takes the account out of, or `null`
    * (`role-change-team-memberships.ts`): the planista team (2026-11-12) and /
-   * or every dispatcher team (T3, 2026-11-13). Judged on the effective role
-   * (`roleOverride ?? role`) of the MERGED row — the rule that clears
+   * or every dispatcher team (T3, 2026-11-13). Judged on the role of the
+   * MERGED row — the rule that clears
    * `liderId`: when it stops being `planista` / `dyspozytor`, that roster's
    * `team_members` rows go in the same UPDATE. `active` plays no part —
    * deactivation keeps the membership.
@@ -497,11 +404,8 @@ export class UsersService {
   private async _teamsToLeave(
     existing: UserRow,
     dto: UpdateUserDto,
-    roleOverride: UserRow['roleOverride'] | undefined,
   ): Promise<TeamsLeft | null> {
-    const finalOverride = roleOverride !== undefined ? roleOverride : existing.roleOverride;
-    const role = effectiveRole(dto.role ?? existing.role, finalOverride);
-    return teamsLeftOnRoleChange(this.repo, existing, role);
+    return teamsLeftOnRoleChange(this.repo, existing, dto.role ?? existing.role);
   }
 
   /**
@@ -517,12 +421,11 @@ export class UsersService {
       plannerTeamId: left.plannerTeam?.id ?? null,
       dispatcherTeamIds: left.dispatcherTeams.map((t) => t.id),
       role: user.role,
-      roleOverride: user.roleOverride,
     });
   }
 
   /**
-   * U9 — a leader link is legal only on an (effective) `planista`, and only
+   * U9 — a leader link is legal only on a `planista`, and only
    * to ANOTHER active planista who carries `lider = true`. 422
    * `USER_LIDER_ID_INVALID` with `extensions.reason` otherwise — checked
    * here, not by the database (a cross-row rule, like `TeamMember.kind`).
@@ -683,13 +586,8 @@ export class UsersService {
         : null,
       mustChangePassword: row.mustChangePassword,
       lastLoginAt: row.lastLoginAt ? row.lastLoginAt.toISOString() : null,
-      managedBy: row.managedBy,
       authProvider: row.authProvider,
-      roleOverride: row.roleOverride,
       lider: row.lider,
-      directorySyncedAt: row.directorySyncedAt
-        ? row.directorySyncedAt.toISOString()
-        : null,
       // docs/25 B6 — what is stored, minus ids that left the catalog.
       extraPermissions: storedOverrideList(row.extraPermissions),
       deniedPermissions: storedOverrideList(row.deniedPermissions),
@@ -706,6 +604,11 @@ export class UsersService {
 
   findById(id: string): Promise<UserRow | null> {
     return this.repo.findById(id);
+  }
+
+  /** First Google sign-in of an existing account (`AuthService.loginWithGoogle`). */
+  linkGoogle(id: string, googleSub: string): Promise<UserRow> {
+    return this.repo.update(id, { googleSub, authProvider: 'google' });
   }
 
   /** `UserDto.carrierId` — the user's live Carrier row (docs/25 B6, Q2). */

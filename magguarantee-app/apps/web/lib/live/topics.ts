@@ -62,7 +62,6 @@ import { CARRIERS_LOOKUP_KEY, LOOKUPS_KEY, PLANISCI_LOOKUP_KEY } from '@/lib/hoo
 import { OPIEKUN_KEY } from '@/lib/hooks/useOpiekunFleet';
 import { PLANISTA_FLEET_KEY } from '@/lib/hooks/usePlanistaFleet';
 import { DATA_FILL_MODE_SETTINGS_KEY, KONTROLA_SETTINGS_KEY } from '@/lib/hooks/useSettings';
-import { SSO_KEY } from '@/lib/hooks/useSso';
 import { TEAMS_KEY } from '@/lib/hooks/useTeams';
 import { TRAILER_TYPES_KEY } from '@/lib/hooks/useTrailerTypes';
 import { TRAILERS_KEY } from '@/lib/hooks/useTrailers';
@@ -145,7 +144,7 @@ export const LIVE_TOPIC_KEYS: { readonly [T in LiveTopic]: readonly QueryKey[] }
   // `DELEGATIONS_KEY`: a team save changes which outings a dyspozytor sees —
   // his roster (T3) or the team of a planista's vehicles (T2) — and it
   // publishes `user` (+ `vehicle`, which does not cover the outings lists).
-  user: [USERS_KEY, TEAMS_KEY, SSO_KEY, LOOKUPS_KEY, ME_QUERY_KEY, DELEGATIONS_KEY],
+  user: [USERS_KEY, TEAMS_KEY, LOOKUPS_KEY, ME_QUERY_KEY, DELEGATIONS_KEY],
   // docs/37 — `PUT /settings/data-fill-mode` publishes `settings`: every open
   // tab re-reads the mode (banner, create forms) and the admin's section.
   settings: [

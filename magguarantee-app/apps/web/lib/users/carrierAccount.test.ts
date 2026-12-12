@@ -10,7 +10,7 @@ describe('carrier account in the user form (A.8)', () => {
     expect(isCarrierAccount(null)).toBe(false);
   });
 
-  it('never sends role / lider / liderId / managedBy / roleOverride', () => {
+  it('never sends role / lider / liderId', () => {
     const body = {
       email: 'a@b.pl',
       name: 'Jan',
@@ -18,8 +18,6 @@ describe('carrier account in the user form (A.8)', () => {
       role: 'pracownik',
       lider: false,
       liderId: null,
-      managedBy: 'local',
-      roleOverride: null,
       extraPermissions: ['carrier_documents.read'],
     };
     expect(omitCarrierLockedFields(body)).toEqual({

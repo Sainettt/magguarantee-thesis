@@ -25,23 +25,14 @@ enum Role {
   weryfikator
 }
 
-// ─── SSO / MAGSpace (docs/24, трек A) ───────────────────
+// ─── Google sign-in (docs/24) ───────────────────────────
 
-// How the account authenticates. `google` accounts are provisioned on first
-// successful Google sign-in and keep `passwordHash = null` until the owner sets
-// one through the ordinary "Zapomniałem hasła" flow.
+// How the account authenticates. an admin creates every account as `local`;
+// its first successful Google sign-in links it (`googleSub`) and turns it into
+// `google`.
 enum AuthProvider {
   local
   google
-}
-
-// Who owns the account's role and active flag. `magspace` rows are driven by
-// the employee directory (JIT provisioning at login + reconcile every N min);
-// their `role`/`active` are read-only in the admin UI. `local` rows — including
-// every admin — are managed here and never touched by the reconcile.
-enum UserManagedBy {
-  local
-  magspace
 }
 
 // The manual request-authorization flow and the parallel "kwota przełożonego"
@@ -463,27 +454,13 @@ model User {
   lockedUntil        DateTime?
   lastLoginAt        DateTime?
 
-  // ── SSO / MAGSpace (docs/24 трек A) ──────────────────────
-  // How this account signs in. `local` covers everyone created through
-  // `POST /users`; `google` is set when the account is provisioned from the
-  // directory on first Google sign-in.
-  authProvider       AuthProvider  @default(local)
-  // Who owns `role` and `active`. `magspace` rows are synced from the employee
-  // directory; the admin UI renders those two fields read-only. Admin accounts
-  // are always `local` — the role `admin` is never derived from a stanowisko.
-  managedBy          UserManagedBy @default(local)
+  // ── Google SSO ──────────────────────────────────────────
+  // How this account signs in. Every account starts as `local` (an admin
+  // creates it); the first Google sign-in links it and sets `google`.
+  authProvider AuthProvider @default(local)
   // Google `sub` — stable across a Workspace e-mail rename, which `email` is
   // not. First link happens by e-mail, every later login matches on this.
-  googleSub          String?       @unique
-  // MAGSpace `Employee.id`. A cuid, NOT a uuid — do not add `@db.Uuid`.
-  magspaceEmployeeId String?       @unique
-  directorySyncedAt  DateTime?
-  // Role granted BY HAND by an admin, for stanowiska the mapping deliberately
-  // leaves unmapped (HANDEL_*, CONTROLLING — see docs/24 §4). When set, the
-  // reconcile neither changes the role nor deprovisions for "stanowisko has no
-  // mapping"; it still syncs `active`/`name` and still revokes access when the
-  // person is terminated in MAGSpace. NULL = role comes from the mapping.
-  roleOverride       Role?
+  googleSub    String?      @unique
   // Leader flag (docs/28) — an add-on OVER the base role, allowed only for the
   // roles in `LIDER_ROLES` (planista, dyspozytor, opiekun, pracownik, eksport).
   // "lider_planista" = `role: planista` + `lider: true`: user type, scope,
@@ -491,12 +468,9 @@ model User {
   // permissions on top. A leader is NOT a value of `enum Role` — never add
   // `lider_*` members to the enum (docs/28 §7 R1). Not to be confused with
   // `liderId` below, which says WHOSE lider this user is (a planista's link to
-  // his leader). Owned like `role`: on `magspace` rows without `roleOverride` it is
-  // synced from `StanowiskoRoleMapping.lider`, otherwise an admin sets it.
-  // The pair (role, lider) is guarded by CHECK `user_lider_requires_lider_role`;
-  // the pair (roleOverride, lider) is validated by the api service (L2), not
-  // the DB — see docs/28 §7 R2.
-  lider              Boolean       @default(false)
+  // his leader). Set by an admin.
+  // The pair (role, lider) is guarded by CHECK `user_lider_requires_lider_role`.
+  lider        Boolean      @default(false)
 
   // Per-user permission overrides (docs/25 §3 B6). The api computes the
   // effective rights on every request (JwtAccessStrategy) as
@@ -512,11 +486,9 @@ model User {
   //   deniedPermissions — rights REMOVED from the role's base set. A value
   //                       outside `permissionsFor(role, lider)` is inert. Admin
   //                       rows never carry any (api 422).
-  // Owned by an admin only (UserSheet / `PATCH /users/:id`) — editable on
-  // `managedBy = magspace` rows too. The directory reconcile, sign-in sync and
-  // grantAccess never SET them; but whenever `role` or `lider` changes (by an
-  // admin or by the directory) the entries that no longer fit are pruned, with
-  // an audit row. Empty array = no override (the default for every row).
+  // Owned by an admin only (UserSheet / `PATCH /users/:id`);
+  // whenever `role` or `lider` changes the entries that no longer fit are
+  // pruned in the same write. Empty array = no override (the default for every row).
   extraPermissions  String[] @default([])
   deniedPermissions String[] @default([])
 
@@ -528,7 +500,7 @@ model User {
   // active planista with lider=true, and not the user himself" cannot be a
   // CHECK: the api service enforces it on write (same pattern as
   // `TeamMember.kind` ↔ role).
-  // Set only by an admin — the directory reconcile never touches it (U9), and
+  // Set only by an admin, and
   // removing the target's `lider` flag does NOT clear it (U10: the api checks
   // `lider = true` on the leader at decision time instead).
   // ON DELETE SET NULL; indexed (the lider's inbox looks up his planisci).
@@ -574,7 +546,7 @@ model User {
   restoredDelegations        Delegation[]        @relation("DelegationRestorer") // docs/33 §4.2 — «Przywróć» (admin)
   authoredClaims             Claim[]             @relation("ClaimDecidedBy")
   verifiedClaims             Claim[]             @relation("ClaimVerifiedBy")
-  approverGateClearedClaims    Claim[]             @relation("ClaimApproverGateClearedBy")
+  approverGateClearedClaims  Claim[]             @relation("ClaimApproverGateClearedBy")
   reklamacjaDecidedClaims    Claim[]             @relation("ClaimReklamacjaDecidedBy")
   uploadedVehicleAttachments VehicleAttachment[]
   uploadedDriverAttachments  DriverAttachment[]
@@ -600,46 +572,7 @@ model User {
   @@index([role])
   @@index([deletedAt])
   @@index([liderId])
-  // The directory reconcile scans every magspace-managed row each run.
-  @@index([managedBy])
   @@map("users")
-}
-
-// stanowisko (MAGSpace) → rola (MAGGuarantee). Maintained by an admin through
-// `/employee/sso`; MAGSpace itself stores no MAGGuarantee roles (docs/24 §1.3).
-//
-// A stanowisko with NO row here means "no access": the sign-in fails with
-// `SSO_NO_ROLE` and the admins get an e-mail. That is the normal onboarding path
-// for the mixed stanowiska (HANDEL_*, CONTROLLING) whose members need a role
-// picked per person — see `User.roleOverride` and docs/24 §4.
-model StanowiskoRoleMapping {
-  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-
-  // Value of the MAGSpace `Stanowisko` enum (UPPER_SNAKE). Stable forever by
-  // contract — a renamed position is a new code, never a redefined one.
-  stanowiskoCode String @unique
-  // Display name as MAGSpace served it, snapshotted so the admin table still
-  // reads sensibly when the directory is unreachable.
-  stanowiskoName String
-  // Never `admin` or `przewoznik` — enforced in the Zod schema AND in the DB by
-  // CHECK `stanowisko_role_mapping_role_not_privileged` (migration
-  // 20260909120000_sso_google_and_magspace; a CHECK because Prisma enums cannot
-  // be narrowed per column).
-  role           Role
-
-  // Leader flag handed out together with `role` to everyone on this stanowisko
-  // (docs/28 §2) — e.g. PLANISTA_LIDER → planista + lider. Same meaning as
-  // `User.lider`: an add-on over the base role, allowed only for the roles in
-  // `LIDER_ROLES` (planista, dyspozytor, opiekun, pracownik, eksport); NOT a
-  // value of `enum Role` (docs/28 §7 R1) and unrelated to `User.liderId`.
-  // The pair (role, lider) is guarded by CHECK
-  // `stanowisko_role_mapping_lider_requires_lider_role`.
-  lider Boolean @default(false)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@map("stanowisko_role_mappings")
 }
 
 // ─── CARRIERS (UZYTKOWNICY extension fields) ────────────

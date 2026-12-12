@@ -12,8 +12,6 @@ export const CARRIER_LOCKED_FIELDS = [
   'role',
   'lider',
   'liderId',
-  'managedBy',
-  'roleOverride',
 ] as const;
 
 export type CarrierLockedField = (typeof CARRIER_LOCKED_FIELDS)[number];

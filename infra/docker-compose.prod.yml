@@ -32,7 +32,6 @@
 #
 # Required pre-step (one-time per VPS):
 #   docker network create proxy-net
-#   docker network create myfloat-internal   # Google SSO ↔ MAGSpace (docs/24)
 #
 # ── How this differs from docker-compose.staging.yml ─────────────────────────
 #   1. No mailhog — production sends through the Gmail API.
@@ -239,8 +238,6 @@ services:
     networks:
       - internal
       - proxy-net
-      # Google SSO — the MAGSpace employee directory (docs/24 §A6).
-      - myfloat-internal
     # Healthcheck is defined in apps/api/Dockerfile and inherited here.
     logging:
       driver: json-file
@@ -251,8 +248,8 @@ services:
 
   web:
     # Prebuilt PER environment in GitHub Actions: NEXT_PUBLIC_API_URL,
-    # NEXT_PUBLIC_ALLOW_PAST_DEPARTURE, NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID and
-    # NEXT_PUBLIC_BUGBOT_ENABLED are baked into the CLIENT bundle at build time from
+    # NEXT_PUBLIC_ALLOW_PAST_DEPARTURE and NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID
+    # are baked into the CLIENT bundle at build time from
     # the variables of the GitHub Environment (staging / prod). Changing one of them
     # means changing the variable AND running the deploy workflow — a restart keeps
     # the stale value. Keep them equal to the runtime values below, or server-rendered
@@ -278,9 +275,6 @@ services:
       # Server-rendered code must see the same client id the bundle was built
       # with, or a server/client mismatch shows up as a hydration warning.
       NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID:-}
-      # Same value the bundle was built with, so server-rendered markup agrees
-      # with the client about whether the BugBot buttons exist.
-      NEXT_PUBLIC_BUGBOT_ENABLED: ${NEXT_PUBLIC_BUGBOT_ENABLED:-}
     depends_on:
       - api
     # No published ports — Caddy reaches web over `proxy-net`
@@ -301,13 +295,4 @@ networks:
   # Shared with Caddy and every other app on the VPS. Created once:
   #   docker network create proxy-net
   proxy-net:
-    external: true
-  # Shared with the MAGSpace stack — this is how `magguarantee-api` reaches the
-  # employee directory at `http://magspace-api:3001/internal/v1` (docs/24 §A6).
-  # Deliberately NOT `proxy-net`: that one exists for Caddy, and the directory
-  # API is never published. Created once per VPS, by hand:
-  #   docker network create myfloat-internal
-  # MAGSpace joins it from its own staging overlay.
-  myfloat-internal:
-    name: ${INTERNAL_NETWORK:-myfloat-internal}
     external: true

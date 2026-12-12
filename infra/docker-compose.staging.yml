@@ -201,8 +201,6 @@ services:
     networks:
       - internal
       - proxy-net
-      # Google SSO — the MAGSpace employee directory (docs/24 §A6).
-      - myfloat-internal
     logging:
       driver: json-file
       options:
@@ -229,10 +227,6 @@ services:
         # a restart keeps the stale value. Empty = the Google button is not
         # rendered at all and only the password form is shown.
         NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID:-}
-        # BugBot header buttons. Baked at BUILD time like the keys above —
-        # changing it requires `docker compose build web`. Only `true` shows
-        # them; the api also needs its BUGBOT_* keys or the handoff is a 404.
-        NEXT_PUBLIC_BUGBOT_ENABLED: ${NEXT_PUBLIC_BUGBOT_ENABLED:-}
     container_name: magguarantee-web
     restart: unless-stopped
     env_file: .env
@@ -259,13 +253,4 @@ networks:
   internal:
     driver: bridge
   proxy-net:
-    external: true
-  # Shared with the MAGSpace stack — this is how `magguarantee-api` reaches the
-  # employee directory at `http://magspace-api:3001/internal/v1` (docs/24 §A6).
-  # Deliberately NOT `proxy-net`: that one exists for Caddy, and the directory
-  # API is never published. Created once per VPS, by hand:
-  #   docker network create myfloat-internal
-  # MAGSpace joins it from its own staging overlay.
-  myfloat-internal:
-    name: ${INTERNAL_NETWORK:-myfloat-internal}
     external: true

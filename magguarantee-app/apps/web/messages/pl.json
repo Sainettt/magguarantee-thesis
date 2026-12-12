@@ -110,21 +110,10 @@
       "role": "Rola",
       "lider": "Lider",
       "liderHint": "Panel i zakres danych pozostają te same co dla roli — flaga dodaje tylko uprawnienia lidera.",
-      "liderPendingSyncHint": "Flagę lidera będzie można ustawić po następnym logowaniu lub synchronizacji — wtedy rola przyznana ręcznie zastąpi obecną rolę konta.",
       "password": "Hasło tymczasowe",
       "passwordHint": "≥10 znaków, ≥1 litera, ≥1 cyfra. Zostaw puste, aby wygenerować automatycznie.",
       "active": "Aktywny",
       "createdAt": "Utworzono",
-      "managedBy": "Zarządzanie",
-      "managedByHint": "MAGSpace — rola i aktywność są synchronizowane ze zwolnieniami i zmianami stanowisk. Lokalne — zarządzasz kontem tutaj (tak działają konta administratorów).",
-      "local": "Lokalne",
-      "magspace": "MAGSpace",
-      "managedHint": "Zarządzane w MAGSpace — zmiana zostałaby nadpisana przy następnej synchronizacji.",
-      "roleOverride": "Rola przyznana ręcznie",
-      "roleOverrideHint": "Dla stanowisk bez mapowania (np. Controlling, Handel). Ustawiona rola nie zostanie zmieniona przez synchronizację, ale konto nadal wyłączy się w dniu zwolnienia.",
-      "roleOverrideNone": "Brak — rola ze stanowiska",
-      "roleOverrideShort": "ręcznie",
-      "roleOverrideHintShort": "Rola przyznana ręcznie przez administratora",
       "liderId": "Przełożony (lider)",
       "liderIdHint": "Zatwierdza przekazania ciągników tego planisty i dostaje kopię (CC) decyzji w wnioskach jego ciągników.",
       "liderIdNone": "— brak (decyduje administrator) —",
@@ -132,7 +121,7 @@
       "liderIdStaleNotLider": "{name} (nie jest już liderem)",
       "liderIdStaleInactive": "{name} (nieaktywny)",
       "liderIdStaleHint": "Wybrany przełożony nie jest aktywnym liderem — wnioski tego planisty rozpatruje administrator. Wybierz innego lidera.",
-      "carrierLocked": "Zablokowane — konto przewoźnika ma stałą rolę i jest zarządzane lokalnie."
+      "carrierLocked": "Zablokowane — konto przewoźnika ma stałą rolę."
     },
     "actions": {
       "resetPassword": "Zresetuj hasło…",
@@ -166,15 +155,12 @@
     "reactivatedToast": "Użytkownik aktywowany",
     "errors": {
       "liderRequiresLiderRole": "Flagę lidera można nadać tylko rolom: {roles}.",
-      "liderManagedByMagspace": "Flaga lidera tego konta pochodzi z mapowania stanowiska w MAGSpace. Ustaw „Rolę przyznaną ręcznie” albo przełącz konto na zarządzanie lokalne.",
       "liderIdInvalid": "Przełożonym może być tylko aktywny planista z flagą „Lider”, inny niż ten użytkownik.",
       "carrierRoleLocked": "Roli przewoźnika nie można zmienić — konto jest powiązane z firmą przewoźnika. Odśwież formularz i spróbuj ponownie."
     },
     "permissions": {
       "title": "Uprawnienia indywidualne",
       "description": "Wyjątki od roli dla tego konta. Rola nadal decyduje o panelu i zakresie danych.",
-      "magspaceHint": "Synchronizacja z MAGSpace nie zmienia tych ustawień. Jeśli zmieni rolę konta, niepasujące wyjątki zostaną usunięte.",
-      "roleOverridePendingHint": "Po następnym logowaniu rola zmieni się na {role} — uprawnienia niepasujące do niej zostaną usunięte.",
       "empty": "Brak wyjątków — konto ma dokładnie uprawnienia roli {role}.",
       "extra": {
         "title": "Dodatkowe",
@@ -257,11 +243,6 @@
     "toggle": "Zmień język",
     "pl": "Polski",
     "en": "Angielski"
-  },
-  "bugbot": {
-    "report": "Zgłoś problem",
-    "idea": "Zgłoś pomysł",
-    "error": "Nie udało się otworzyć formularza. Spróbuj ponownie."
   },
   "browserNotifications": {
     "title": "Powiadomienia w przeglądarce",
@@ -360,11 +341,8 @@
       "divider": "lub zaloguj się hasłem",
       "errorDomain": "To konto Google nie może się tu logować. Użyj konta firmowego.",
       "errorNoAccount": "Nie ma konta z tym adresem e-mail. Poproś administratora o jego założenie.",
-      "errorNotEmployee": "Nie znaleziono Cię w MAGSpace. Skontaktuj się z przełożonym.",
-      "errorInactive": "Twoje konto pracownika jest nieaktywne.",
-      "errorNoRole": "Twoje stanowisko nie ma jeszcze dostępu do MAGGuarantee. Administrator został powiadomiony.",
       "errorCarrier": "Przewoźnicy logują się loginem i hasłem.",
-      "errorUnavailable": "MAGSpace chwilowo niedostępny. Spróbuj za chwilę lub zaloguj się hasłem.",
+      "errorUnavailable": "Logowanie przez Google jest niedostępne. Zaloguj się hasłem.",
       "errorScript": "Nie udało się załadować logowania Google. Zaloguj się hasłem.",
       "errorNetwork": "Logowanie przez Google nie powiodło się. Spróbuj ponownie lub zaloguj się hasłem."
     }
@@ -543,9 +521,6 @@
       "integrations": {
         "external": "Sprawdzanie w rejestrach VIES i Biała Lista"
       },
-      "bugbot": {
-        "submit_idea": "Zgłaszanie pomysłów"
-      },
       "live": {
         "subscribe": "Odświeżanie danych na żywo"
       },
@@ -554,9 +529,6 @@
       },
       "users": {
         "manage": "Zarządzanie użytkownikami"
-      },
-      "sso": {
-        "manage": "Zarządzanie logowaniem Google"
       },
       "teams": {
         "manage": "Zarządzanie zespołami"
@@ -597,7 +569,6 @@
     "delegations": "Wyjazdy",
     "limits": "Limity",
     "users": "Użytkownicy",
-    "sso": "Logowanie Google",
     "audit": "Audyt",
     "diagnostics": "Diagnostyka",
     "openMenu": "Otwórz menu",
@@ -1853,11 +1824,6 @@
     "db": {
       "postgres": "PostgreSQL",
       "redis": "Redis",
-      "magspace": "MAGSpace",
-      "magspaceNotConfigured": "nie skonfigurowano",
-      "magspaceDown": "niedostępny",
-      "magspaceNeverSynced": "brak synchronizacji",
-      "magspaceLastSync": "sync {at}",
       "tablesTitle": "Rozmiar tabel",
       "tableName": "Nazwa",
       "tableSize": "Rozmiar",
@@ -3928,57 +3894,6 @@
     "error": {
       "title": "Nie udało się wczytać alertów",
       "message": "Spróbuj odświeżyć stronę."
-    }
-  },
-  "sso": {
-    "title": "Logowanie Google",
-    "subtitle": "Stanowisko z MAGSpace decyduje o roli w MAGGuarantee. Stanowiska bez przypisanej roli nie dają dostępu — pracownikom na takich stanowiskach rolę nadaje się ręcznie, z listy odrzuconych logowań poniżej.",
-    "noAccess": "Brak dostępu",
-    "mapped": "Przypisane",
-    "unmapped": "Bez roli",
-    "unknownToMagspace": "Brak w MAGSpace",
-    "magspaceOk": "MAGSpace dostępny",
-    "magspaceDown": "MAGSpace niedostępny",
-    "noDirectorySubtitle": "Pracownicy logują się kontem Google bez hasła i kodu z e-maila. Przewoźnicy nadal używają loginu i hasła.",
-    "noDirectoryTitle": "Katalog pracowników nie jest podłączony",
-    "noDirectoryHint": "Przez Google logują się osoby, którym administrator założył konto w zakładce „Użytkownicy” z tym samym adresem e-mail. Rolę ustawia się na koncie.",
-    "magspaceDownHint": "Nie udało się pobrać listy stanowisk z MAGSpace — poniżej widać wyłącznie zapisane mapowania, lista może być niepełna.",
-    "lastSync": "Ostatnia synchronizacja: {at}",
-    "neverSynced": "Brak synchronizacji",
-    "emptyTitle": "Brak stanowisk",
-    "emptyMessage": "MAGSpace nie zwrócił żadnych stanowisk.",
-    "lider": "Lider",
-    "liderAria": "Lider — {stanowisko}",
-    "roleAria": "Rola — {stanowisko}",
-    "liderHint": "Panel i zakres danych pozostają te same co dla roli — flaga dodaje tylko uprawnienia lidera.",
-    "liderUnavailableHint": "Flaga lidera jest dostępna tylko dla ról: {roles}.",
-    "fields": {
-      "stanowisko": "Stanowisko",
-      "role": "Rola",
-      "state": "Status",
-      "updatedAt": "Zmieniono"
-    },
-    "denials": {
-      "title": "Odrzucone logowania",
-      "subtitle": "Pracownicy, którzy próbowali się zalogować, a ich stanowisko nie ma przypisanej roli. „Nadaj dostęp” od razu zakłada konto zarządzane przez MAGSpace — zwolnienie tam odbierze dostęp tutaj.",
-      "emptyTitle": "Brak odrzuconych logowań",
-      "emptyMessage": "Nikt nie czeka na przyznanie roli.",
-      "noStanowisko": "brak stanowiska",
-      "grant": "Nadaj dostęp",
-      "granted": "Dostęp nadany",
-      "grantTitle": "Nadaj dostęp",
-      "grantDescription": "{email} · {stanowisko}",
-      "grantRole": "Rola w MAGGuarantee",
-      "grantRolePlaceholder": "Wybierz rolę…",
-      "grantNote": "Konto będzie zarządzane przez MAGSpace: imię i nazwisko pobierzemy stamtąd, a zwolnienie w MAGSpace odbierze dostęp. Pracownik loguje się przez Google — hasło nie jest potrzebne.",
-      "grantAction": "Nadaj dostęp",
-      "createdToast": "Dostęp nadany: {login} ({role})",
-      "reactivatedToast": "Konto {login} przywrócone z rolą {role}",
-      "updatedToast": "Rola konta {login} zmieniona na {role}",
-      "errorToast": "Nie udało się nadać dostępu."
-    },
-    "errors": {
-      "liderRequiresLiderRole": "Flagę lidera można nadać tylko rolom: {roles}."
     }
   },
   "errors": {

@@ -26,7 +26,7 @@ export const AUTH_RATE_LIMITS_PER_MINUTE = {
    * `/auth/google` — no bucket A (no identifier before verification); the 5
    * only sets the ceiling: 50 / min / IP. Same budget as the password form: a
    * Google sign-in is one round-trip, and a stricter limit would punish
-   * someone bouncing off SSO_NO_ROLE.
+   * someone bouncing off SSO_NO_ACCOUNT.
    */
   google: 5,
   /** `/auth/verify-code` — 10 / min / (IP + sessionToken); ceiling 100. */

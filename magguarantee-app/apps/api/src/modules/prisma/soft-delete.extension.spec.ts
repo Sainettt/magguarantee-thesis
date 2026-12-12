@@ -320,7 +320,6 @@ describe('softDeleteExtension internals', () => {
       const expected = SOFT_DELETE_MODELS.map((m) => m.charAt(0).toLowerCase() + m.slice(1));
       expect(Object.keys(_softDeleteModelOverrides).sort()).toEqual([...expected].sort());
       expect(_softDeleteModelOverrides).not.toHaveProperty('pushSubscription');
-      expect(_softDeleteModelOverrides).not.toHaveProperty('stanowiskoRoleMapping');
       expect(_softDeleteModelOverrides).not.toHaveProperty('trailerType');
     });
 

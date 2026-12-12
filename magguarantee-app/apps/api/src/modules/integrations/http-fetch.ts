@@ -5,9 +5,7 @@
 //   - 3 attempts on 5xx / network failure with exponential backoff (1 s, 2 s).
 //   - 4xx responses propagate without retry — they're the upstream's verdict.
 //
-// Both knobs are overridable per call: the MAGSpace directory client uses a 3 s
-// timeout and `attempts: 1` on the sign-in path (a login must fail fast, not
-// hold the user for 3 retries), plus an `Authorization` header.
+// Both knobs are overridable per call.
 //
 // What this helper does NOT do (2026-09-14 logging audit, item 2):
 //   - log the URL. Upstream URLs carry personal data in the path or query
@@ -15,7 +13,7 @@
 //     `?email=…`). Log lines name the upstream by `tag` and host only.
 //   - read, log or forward the upstream response body on failure. It used to
 //     become the exception message and so the client-facing `detail`; an
-//     upstream is free to echo the request (our NIP, the employee e-mail) or
+//     upstream is free to echo the request (our NIP) or
 //     its own internals there. Errors now carry a generic message plus a
 //     machine-readable `extensions.code`.
 //
@@ -40,14 +38,6 @@ export interface FetchWithRetryOptions {
   timeoutMs?: number;
   /** Identifier baked into the log lines so failures are grep-able. */
   tag?: string;
-  /**
-   * Extra request headers, merged over the default `Accept: application/json`.
-   *
-   * Added for the MAGSpace employee directory (docs/24 §A0.2), which is
-   * server-to-server and needs `Authorization: Bearer …`. Never logged — the
-   * failure paths below log tag, host and status only.
-   */
-  headers?: Record<string, string>;
 }
 
 /**
@@ -97,7 +87,7 @@ export async function fetchJsonWithRetry(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const tag = options.tag ?? 'integration';
   const host = hostOf(url);
-  const headers = { Accept: 'application/json', ...options.headers };
+  const headers = { Accept: 'application/json' };
 
   let lastStatus: number | null = null;
   for (let i = 0; i < attempts; i++) {

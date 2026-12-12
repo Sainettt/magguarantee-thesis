@@ -45,9 +45,6 @@ describe('request-path', () => {
       expect(sanitizePath('/api/v1/claims/GWA%2F001%2F05%2F26')).toBe(
         '/api/v1/claims/GWA%2F001%2F05%2F26',
       );
-      expect(sanitizePath('/api/v1/sso/stanowisko-roles/PLANISTA')).toBe(
-        '/api/v1/sso/stanowisko-roles/PLANISTA',
-      );
     });
 
     it('survives malformed percent-encoding', () => {

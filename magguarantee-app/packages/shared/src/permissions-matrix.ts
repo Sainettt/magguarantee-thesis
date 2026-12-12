@@ -94,14 +94,11 @@ export const PERMISSION_DESCRIPTIONS: Readonly<Record<Permission, string>> = {
   'lookups.carriers': '`GET /lookups/carriers`',
   'integrations.external':
     '`POST /integrations/vies/check`, `POST /integrations/whitelist/{check,search}` (info-car удалён 2026-10-22)',
-  'bugbot.submit_idea':
-    'сервис: `GET /integrations/bugbot/handoff?kind=idea`. Сам эндпоинт — любой залогиненный (`kind=bug` открыт всем)',
   'live.subscribe':
     '`GET /live/stream` — живые обновления (SSE, docs/35 §4.1): все роли сотрудников. Перевозчику не выдаётся ни по роли, ни точечно',
   'push.subscribe':
     '`GET /push/config`, `POST /push/subscriptions`, `POST /push/test` — Web Push (docs/35 §4.4): eksport — новый выезд, weryfikator — выезд `gotowy`; отправитель перепроверяет право получателя при отправке. `DELETE /push/subscriptions` — любой залогиненный. Точечно не выдаётся',
   'users.manage': '`/users*`, `GET /lookups/users`, `GET /lookups/planisci/liders`',
-  'sso.manage': '`/sso/*`',
   'teams.manage': '`/teams*`',
   'trailer_types.manage':
     'запись `/trailer-types*` (create, patch, deactivate, hard); `GET /trailer-types` — любой залогиненный',

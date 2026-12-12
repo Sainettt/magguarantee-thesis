@@ -37,28 +37,6 @@ export interface StoredOverrides {
   deniedPermissions: readonly Permission[];
 }
 
-// Which role the block is computed for (A.3, corrected 2026-10-27): the
-// `role` COLUMN the PATCH leaves — the form's role select, which is locked to
-// the stored role on a MAGSpace account and on a carrier row — never the
-// hand-granted `roleOverride`. That column is what `effectivePermissionsFor`
-// reads at runtime and what `PATCH /users/:id` validates the lists against; a
-// pending override becomes the role only at the next sign-in sync, which then
-// prunes the lists itself (`pendingRoleOverride` drives the hint about it).
-
-/**
- * The hand-granted role still waiting for the next sign-in sync: set on a
- * MAGSpace account and different from `role`; `null` otherwise. The block
- * shows `users.permissions.roleOverridePendingHint` for it.
- */
-export function pendingRoleOverride(input: {
-  role: Role;
-  managedBy: 'local' | 'magspace';
-  roleOverride: Role | '' | null;
-}): Role | null {
-  if (input.managedBy !== 'magspace' || !input.roleOverride) return null;
-  return input.roleOverride === input.role ? null : input.roleOverride;
-}
-
 /** «Dodatkowe» checkboxes (A.3): `GRANTABLE_EXTRA[role]` minus what `(role, lider)` already holds. */
 export function extraOptions(role: Role, lider: boolean): Permission[] {
   const base = new Set<Permission>(permissionsFor(role, lider));

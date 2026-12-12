@@ -5,18 +5,13 @@ import {
   type HttpException,
   Injectable,
   Logger,
-  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
-  SSO_DIRECTORY_UNAVAILABLE,
-  SSO_INACTIVE,
-  SSO_NOT_EMPLOYEE,
   SSO_NO_ACCOUNT,
   SSO_NOT_FOR_CARRIER,
-  SSO_NO_ROLE,
   type Role,
   type UserDto,
 } from '@magguarantee/shared';
@@ -43,7 +38,6 @@ import {
   VerificationCodeOrphanedException,
 } from './verification-code.errors';
 import { MailService } from '../mail/mail.service';
-import { DirectoryService } from '../directory/directory.service';
 import { GoogleIdTokenService } from './google/google-id-token.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsersService } from '../users/users.service';
@@ -89,14 +83,6 @@ interface IssueOptions {
 class RefreshReuseError extends Error {}
 
 /**
- * Which branch of `loginWithGoogle` admitted the user. Recorded on the
- * `googleLogin` audit row so an operator can tell a break-glass admin sign-in
- * (`local`) and an admission on a cached role while MAGSpace was down
- * (`directory_unavailable`) apart from the normal path.
- */
-type GoogleLoginPath = 'local' | 'directory' | 'directory_unavailable';
-
-/**
  * Outcome of the password check. The reason never reaches the client — every
  * failure gets the same decoy response — it only feeds the WARN log line.
  */
@@ -121,7 +107,7 @@ const CODE_LOCKOUT_ACTION: Record<CodeFlow, string> = {
  * Responsibilities:
  *  - login: validate creds → issue 2FA code (or decoy on failure)
  *  - verifyCode: consume code → mint JWT pair + persist refresh hash
- *  - loginWithGoogle: verify id_token → resolve against MAGSpace → mint pair
+ *  - loginWithGoogle: verify id_token → match an existing account → mint pair
  *  - resendCode: throttled second code email
  *  - refresh: rotate token; revoke-all on reuse
  *  - logout: revoke a single refresh token row
@@ -147,7 +133,6 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService<Env, true>,
     private readonly googleIdToken: GoogleIdTokenService,
-    private readonly directory: DirectoryService,
     private readonly audit: AuditWriter,
   ) {}
 
@@ -241,24 +226,16 @@ export class AuthService {
    * returned. No 2FA code is sent — Google already proved the account belongs
    * to this person and Workspace applied its own second factor (decision #6).
    *
-   * The order of the checks below is the whole design, so it is worth being
-   * explicit about why each one is where it is:
+   * Google only proves WHO is asking. The account and its role are created by an
+   * admin («Użytkownicy»), so a sign-in never creates an account or changes a
+   * role:
    *
-   *   1. **Carriers first.** A carrier who happens to hold a `@example.com`
+   *   1. **Carriers are refused.** A carrier who happens to hold a company
    *      address must be told to use their password, not silently handed an
    *      employee session.
-   *   2. **Locally-managed users skip MAGSpace entirely.** Admins are the
-   *      break-glass path: they must be able to sign in while the directory is
-   *      down, and their role must never be derivable from a stanowisko.
-   *   3. **Directory unreachable ≠ not an employee.** An existing active
-   *      managed user is let in on their last synced role; only someone we have
-   *      no record of is turned away. The reconcile bounds how stale that role
-   *      can be.
-   *   4. **Anything the directory refuses deprovisions an existing account.**
-   *      Terminated, unknown, or holding a stanowisko with no mapping — all
-   *      three mean "no access from now on", and leaving the account live until
-   *      the next cron run would be a strictly worse answer than revoking it
-   *      here, where we already know.
+   *   2. **No account → refused** with `SSO_NO_ACCOUNT`.
+   *   3. **Inactive or deleted account → refused.**
+   *   4. The first sign-in links the Google account to ours (`googleSub`).
    */
   async loginWithGoogle(
     idToken: string,
@@ -283,26 +260,7 @@ export class AuthService {
       );
     }
 
-    // ── Locally-managed accounts (admins and anyone an admin took back) ──
-    if (local && local.managedBy === 'local') {
-      if (!local.active || local.deletedAt) {
-        this._refuseGoogleLogin(
-          'account_inactive',
-          ctx,
-          local.id,
-          new UnauthorizedException('Account is no longer active'),
-        );
-      }
-      const linked = local.googleSub
-        ? local
-        : await this.directory.linkGoogleAccount(local, identity.sub);
-      return this._finishGoogleLogin(linked, ctx, 'local');
-    }
-
-    // ── No directory, no account ────────────────────────
-    // Without MAGSpace nobody can be provisioned from a sign-in: the admin
-    // creates the account first, Google only proves who is asking.
-    if (!local && !this.directory.isConfigured) {
+    if (!local) {
       this._refuseGoogleLogin(
         'no_account',
         ctx,
@@ -314,86 +272,35 @@ export class AuthService {
       );
     }
 
-    // ── Directory-managed accounts ──────────────────────
-    const lookup = await this.directory.resolveEmployee(identity.email);
-
-    if (lookup.kind === 'unavailable') {
-      if (local && local.active && !local.deletedAt) {
-        this.logger.warn({
-          msg: 'MAGSpace unavailable — admitting an existing managed user on the cached role',
-          userId: local.id,
-          role: local.role,
-        });
-        return this._finishGoogleLogin(local, ctx, 'directory_unavailable');
-      }
+    if (!local.active || local.deletedAt) {
       this._refuseGoogleLogin(
-        'directory_unavailable',
+        'account_inactive',
         ctx,
-        local?.id ?? null,
-        new ServiceUnavailableException({
-          message: 'MAGSpace chwilowo niedostępny. Spróbuj za chwilę lub zaloguj się hasłem.',
-          extensions: { code: SSO_DIRECTORY_UNAVAILABLE },
-        }),
+        local.id,
+        new UnauthorizedException('Account is no longer active'),
       );
     }
 
-    if (lookup.kind === 'not_found') {
-      if (local) await this.directory.deprovision(local, 'not_found');
-      this._refuseGoogleLogin(
-        'not_in_directory',
-        ctx,
-        local?.id ?? null,
-        new ForbiddenException({
-          message: 'Nie znaleziono Cię w MAGSpace. Skontaktuj się z przełożonym.',
-          extensions: { code: SSO_NOT_EMPLOYEE },
-        }),
-      );
-    }
+    const linked = local.googleSub
+      ? local
+      : await this._linkGoogleAccount(local, identity.sub, ctx);
+    return this._finishGoogleLogin(linked, ctx);
+  }
 
-    const employee = lookup.employee;
-    if (!employee.active) {
-      if (local) await this.directory.deprovision(local, 'inactive');
-      this._refuseGoogleLogin(
-        'employee_inactive',
-        ctx,
-        local?.id ?? null,
-        new ForbiddenException({
-          message: 'Twoje konto pracownika jest nieaktywne.',
-          extensions: { code: SSO_INACTIVE },
-        }),
-      );
-    }
-
-    // An admin-granted role bypasses the mapping — that is what it is for.
-    const mapped = await this.directory.accessFor(employee.stanowisko);
-    const role = local?.roleOverride ?? mapped?.role ?? null;
-    if (!role) {
-      // Not an error condition so much as an onboarding step for the mixed
-      // stanowiska: tell the admins who is waiting, then refuse (docs/24 §4).
-      await this.directory.notifyAccessRequested(employee);
-      if (local) await this.directory.deprovision(local, 'unmapped');
-      this._refuseGoogleLogin(
-        'no_role_for_stanowisko',
-        ctx,
-        local?.id ?? null,
-        new ForbiddenException({
-          message:
-            'Twoje stanowisko nie ma jeszcze dostępu do MAGGuarantee. Administrator został powiadomiony.',
-          extensions: { code: SSO_NO_ROLE },
-        }),
-      );
-    }
-
-    const user = await this.directory.provisionOrSync({
-      existing: local,
-      employee,
-      role,
-      // The mapping's flag. `provisionOrSync` ignores it for a hand-granted
-      // role (the stored flag stays) — same ownership rule as `role`, docs/28 §2.
-      lider: mapped?.lider ?? false,
-      googleSub: identity.sub,
+  /** First Google sign-in of an existing account: stores the durable `sub`. */
+  private async _linkGoogleAccount(
+    user: UserRow,
+    googleSub: string,
+    ctx: AuthRequestContext,
+  ): Promise<UserRow> {
+    const linked = await this.users.linkGoogle(user.id, googleSub);
+    await this.audit.log({
+      action: 'linkGoogleAccount',
+      targetType: 'User',
+      targetKey: user.login,
+      actor: this._actorFor(user, ctx),
     });
-    return this._finishGoogleLogin(user, ctx, 'directory');
+    return linked;
   }
 
   /**
@@ -412,19 +319,18 @@ export class AuthService {
   private async _finishGoogleLogin(
     user: UserRow,
     ctx: AuthRequestContext,
-    via: GoogleLoginPath,
   ): Promise<{ user: UserDto; tokens: TokenPair }> {
     await this.audit.log({
       action: 'googleLogin',
       targetType: 'User',
       targetKey: user.login,
-      metadata: { via, userAgent: ctx.userAgent ?? null },
+      metadata: { userAgent: ctx.userAgent ?? null },
       actor: this._actorFor(user, ctx),
     });
     await this.users.resetFailedAttempts(user.id);
     await this.users.updateLastLogin(user.id, new Date());
     const tokens = await this.issuePair(user, ctx);
-    this.logger.log({ msg: 'google login', userId: user.id, role: user.role, via });
+    this.logger.log({ msg: 'google login', userId: user.id, role: user.role });
     return { user: await this.toUserDto(user), tokens };
   }
 

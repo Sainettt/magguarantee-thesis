@@ -6,7 +6,6 @@ import { permissionsFor } from '@magguarantee/shared';
 
 import type { Env } from '../../config/env.schema';
 import type { AuditWriter } from '../audit/audit.service';
-import { DirectoryService } from '../directory/directory.service';
 import { MailService } from '../mail/mail.service';
 import { GoogleIdTokenService } from './google/google-id-token.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -41,11 +40,7 @@ function makeUser(overrides: Partial<UserRow> = {}): UserRow {
     lastLoginAt: null,
     // SSO defaults — a hand-created, locally managed account (docs/24).
     authProvider: 'local',
-    managedBy: 'local',
     googleSub: null,
-    magspaceEmployeeId: null,
-    directorySyncedAt: null,
-    roleOverride: null,
     // docs/25 B6 — no per-user overrides.
     extraPermissions: [],
     deniedPermissions: [],
@@ -169,7 +164,6 @@ function makeHarness(seed: UserRow | null = makeUser()): Harness {
     config,
     // Google SSO collaborators — neither path under test touches them.
     {} as unknown as GoogleIdTokenService,
-    {} as unknown as DirectoryService,
     audit as unknown as AuditWriter,
   );
 

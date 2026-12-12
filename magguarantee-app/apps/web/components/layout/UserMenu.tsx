@@ -8,8 +8,7 @@
 // (decision 2026-07-30) — it is the only password action a non-admin user can
 // perform on their own account while logged in.
 //
-// Below `lg` the menu also carries the BugBot actions (<BugbotMenuItems>) —
-// the header bar has no reliable room for them there. Below `sm` it carries
+// Below `sm` the menu also carries
 // «Powiadomienia w przeglądarce» (<BrowserNotificationsMenuItem>, docs/14
 // §24.2 N4), which opens the header's notifications panel.
 //
@@ -30,23 +29,18 @@ import { logout } from '@/lib/api/auth';
 import { displayEmail } from '@/lib/format/email';
 import { ME_QUERY_KEY } from '@/lib/hooks/useAuth';
 import type { UseBrowserNotificationsResult } from '@/lib/hooks/useBrowserNotifications';
-import type { UseBugbotHandoffResult } from '@/lib/hooks/useBugbotHandoff';
 import { stopLiveUpdates } from '@/lib/live/registry';
 import { clearPushOnLogout } from '@/lib/push/logout';
 import { roleLabelKey } from '@/lib/roles';
 import { cn } from '@/lib/utils';
 
-import { BugbotMenuItems } from './BugbotMenuItems';
-
 interface UserMenuProps {
   user: UserDto;
-  /** BugBot handoff owned by <Header>; its items show only below `lg`. */
-  bugbot?: UseBugbotHandoffResult;
   /** «Powiadomienia w przeglądarce» owned by <Header>; its item shows only below `sm`. */
   notifications?: UseBrowserNotificationsResult;
 }
 
-export function UserMenu({ user, bugbot, notifications }: UserMenuProps) {
+export function UserMenu({ user, notifications }: UserMenuProps) {
   const t = useTranslations();
   const router = useRouter();
   const qc = useQueryClient();
@@ -163,9 +157,6 @@ export function UserMenu({ user, bugbot, notifications }: UserMenuProps) {
               onSelect={() => setOpen(false)}
               menuButtonRef={buttonRef}
             />
-          )}
-          {bugbot && (
-            <BugbotMenuItems handoff={bugbot} onSelect={() => setOpen(false)} />
           )}
           <button
             type="button"

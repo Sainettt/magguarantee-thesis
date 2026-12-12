@@ -256,13 +256,6 @@ export const EMPLOYEE_NAV: readonly NavLink[] = [
     permission: 'users.manage',
   },
   {
-    key: 'sso',
-    href: '/employee/sso',
-    labelKey: 'nav.sso',
-    iconName: 'KeyRound',
-    permission: 'sso.manage',
-  },
-  {
     key: 'audit',
     href: '/employee/audit',
     labelKey: 'nav.audit',

@@ -47,7 +47,6 @@ const GOLDEN: Readonly<Record<Role, readonly string[]>> = {
     'limits',
     'settings',
     'users',
-    'sso',
     'audit',
     'diagnostics',
   ],

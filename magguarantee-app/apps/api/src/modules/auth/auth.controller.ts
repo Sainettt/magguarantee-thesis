@@ -119,15 +119,12 @@ export class AuthController {
    * that way (`auth.controller.audit.spec.ts`). The interceptor attributes the
    * row to `req.user`; a public route has none, so it falls back to
    * `actor: 'system'`, which `AuditWriter` refuses for a non-`system.` action:
-   * every successful sign-in ended in a 500. Its ambient transaction also
-   * rolled back the `system.*` refusal rows (deprovision, access denied)
-   * whenever the handler then threw a 403. `AuthService` and
-   * `DirectoryService` write their rows themselves, on the root client,
-   * attributed to the person who signed in.
+   * every successful sign-in ended in a 500. `AuthService` writes its rows
+   * itself, on the root client, attributed to the person who signed in.
    */
   @Public()
   @Post('google')
-  @LiveTopic('user') // provisions / syncs the account: name, role, lider, «Synchronizacja» on the Użytkownicy list
+  @LiveTopic('user') // «Ostatnie logowanie» and the Google link on the Użytkownicy list
   @HttpCode(HttpStatus.OK)
   @AuthRateLimit(RL.google, 'none')
   async google(

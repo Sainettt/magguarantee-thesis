@@ -1,8 +1,7 @@
 'use client';
 
 // `useBrowserNotifications` — «Powiadomienia w przeglądarce» in the header
-// (docs/14 §24, docs/35 stage 6). ONE instance per header (<Header> owns it,
-// like `useBugbotHandoff`, R2): the bell pill (sm+) and the <UserMenu> item
+// (docs/14 §24, docs/35 stage 6). ONE instance per header (<Header> owns it, R2): the bell pill (sm+) and the <UserMenu> item
 // (below sm) are two triggers for the same panel and state.
 //
 // The rules live in the framework-free `lib/push/pushController.ts`; this hook
@@ -111,12 +110,7 @@ export interface UseBrowserNotificationsResult {
   reconnect: () => void;
 }
 
-interface Options {
-  /** R11 — the panel and the BugBot error hang in the same spot: opening one dismisses the other. */
-  onPanelOpen?: () => void;
-}
-
-export function useBrowserNotifications({ onPanelOpen }: Options = {}): UseBrowserNotificationsResult {
+export function useBrowserNotifications(): UseBrowserNotificationsResult {
   const qc = useQueryClient();
   const { user } = useAuth();
   const canSubscribe = useCan('push.subscribe');
@@ -178,17 +172,12 @@ export function useBrowserNotifications({ onPanelOpen }: Options = {}): UseBrows
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const panelId = useId();
   const titleId = useId();
-  const onPanelOpenRef = useRef(onPanelOpen);
-  useEffect(() => {
-    onPanelOpenRef.current = onPanelOpen;
-  }, [onPanelOpen]);
 
   const open = useCallback(
     (from: PanelOpener, returnFocusTo: HTMLElement | null) => {
       returnFocusRef.current = returnFocusTo;
       setOpenedFrom(from);
       setPanelOpen(true);
-      onPanelOpenRef.current?.();
       controller?.panelOpened();
     },
     [controller],

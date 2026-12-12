@@ -2,7 +2,6 @@ import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 
-import { DirectoryModule } from '../directory/directory.module';
 import { MailModule } from '../mail/mail.module';
 import { PasswordModule } from '../password/password.module';
 import { UsersModule } from '../users/users.module';
@@ -25,8 +24,6 @@ import { TwoFactorService } from './two-factor.service';
     RefreshTokenModule,
     UsersModule,
     MailModule,
-    // Google SSO — the employee directory behind `POST /auth/google`.
-    DirectoryModule,
   ],
   controllers: [AuthController],
   providers: [

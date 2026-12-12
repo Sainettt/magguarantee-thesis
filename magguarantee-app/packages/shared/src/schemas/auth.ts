@@ -8,7 +8,7 @@
 
 import { z } from 'zod';
 
-import { AssignableRoleSchema, PermissionSchema } from './common';
+import { PermissionSchema } from './common';
 import { TeamRefSchema } from './teams';
 import { PasswordSchema } from './users';
 
@@ -269,31 +269,14 @@ export type GoogleLoginResponse = z.infer<typeof GoogleLoginResponse>;
 /** The Google account fails the `SSO_ALLOWED_HD` domain gate. */
 export const SSO_DOMAIN_NOT_ALLOWED = 'SSO_DOMAIN_NOT_ALLOWED' as const;
 /**
- * No employee directory is configured and no account here has this address.
+ * No account here has this address.
  * The admin creates the account first (Użytkownicy); Google only proves identity.
  */
 export const SSO_NO_ACCOUNT = 'SSO_NO_ACCOUNT' as const;
-/** The address is not on any employee card in MAGSpace. */
-export const SSO_NOT_EMPLOYEE = 'SSO_NOT_EMPLOYEE' as const;
-/** Found in MAGSpace, but the employment has ended. */
-export const SSO_INACTIVE = 'SSO_INACTIVE' as const;
-/**
- * The stanowisko has no row in the mapping table and the user has no
- * `roleOverride`. Fail-closed *and* the normal onboarding path for the
- * deliberately-unmapped positions — the admins get an e-mail naming the person
- * so they can grant a role by hand (docs/24 §4).
- */
-export const SSO_NO_ROLE = 'SSO_NO_ROLE' as const;
 /** Carriers are not employees; they sign in with login + password + 2FA. */
 export const SSO_NOT_FOR_CARRIER = 'SSO_NOT_FOR_CARRIER' as const;
 /**
- * MAGSpace did not answer. Existing active managed users are still let in on
- * their last synced role; this code is only ever returned for someone we have
- * no local record of.
- */
-export const SSO_DIRECTORY_UNAVAILABLE = 'SSO_DIRECTORY_UNAVAILABLE' as const;
-/**
- * This deployment has no Google client id (or no MAGSpace token) configured, so
+ * This deployment has no Google client id configured, so
  * the Google path is off entirely. Expected in dev/test, a misconfiguration
  * anywhere else — the web hides the button when the id is absent, so seeing
  * this means the api and the bundle disagree.
@@ -303,80 +286,15 @@ export const SSO_NOT_CONFIGURED = 'SSO_NOT_CONFIGURED' as const;
 export const SSO_ERROR_CODES = [
   SSO_DOMAIN_NOT_ALLOWED,
   SSO_NO_ACCOUNT,
-  SSO_NOT_EMPLOYEE,
-  SSO_INACTIVE,
-  SSO_NO_ROLE,
   SSO_NOT_FOR_CARRIER,
-  SSO_DIRECTORY_UNAVAILABLE,
   SSO_NOT_CONFIGURED,
 ] as const;
 export type SsoErrorCode = (typeof SSO_ERROR_CODES)[number];
 
 /**
- * `PATCH /users/:id` tried to change `role` or `active` on a user the directory
- * owns. Those two fields are re-synced on every login and every reconcile run,
- * so a local edit would be silently reverted — better a 422 than a lie. The
- * admin's options are to flip `managedBy` back to `local`, or to set
- * `roleOverride`, which the reconcile respects.
- *
- * `lider` follows `role` (docs/28 §2): on a `magspace` account without a
- * `roleOverride` (and none set in the same body) it belongs to the mapping, so
- * changing it is refused the same way. `extensions.fields` names what was
- * refused (`role` / `active` / `lider`).
- */
-export const USER_MANAGED_BY_MAGSPACE = 'USER_MANAGED_BY_MAGSPACE' as const;
-
-/**
  * 422 — `lider: true` on a role outside `LIDER_ROLES` (docs/28 §1). Lives in
- * `./common` (the users/sso refines need it and `./users` cannot import this
- * file); re-exported here next to its sibling above.
+ * `./common` (the users refine needs it and `./users` cannot import this
+ * file); re-exported here next to the other auth contracts.
  */
 export { USER_LIDER_REQUIRES_LIDER_ROLE } from './common';
 
-// ─── POST /sso/access-grants refusals (docs/24 §10) ───────
-//
-// Kept apart from `SSO_ERROR_CODES` on purpose: those describe why a person's
-// own sign-in was refused, these describe why an ADMIN's grant was refused.
-// Different screen, different wording. A MAGSpace outage on this route reuses
-// `SSO_DIRECTORY_UNAVAILABLE` (503) — same fact, same code.
-
-/** 422 — MAGSpace answered 404: no employee card with that address. */
-export const SSO_GRANT_NOT_EMPLOYEE = 'SSO_GRANT_NOT_EMPLOYEE' as const;
-/** 422 — the employee exists in MAGSpace but the employment has ended. */
-export const SSO_GRANT_EMPLOYEE_INACTIVE = 'SSO_GRANT_EMPLOYEE_INACTIVE' as const;
-/**
- * 409 — an account with that e-mail exists and must not be taken over by the
- * directory from this screen: it is `admin`/`przewoznik`, it is managed
- * locally, or it is soft-deleted (the e-mail index covers deleted rows, so a
- * new account cannot be created next to it). `extensions.reason` says which —
- * see {@link SsoGrantConflictReason}.
- */
-export const SSO_GRANT_ACCOUNT_CONFLICT = 'SSO_GRANT_ACCOUNT_CONFLICT' as const;
-
-export const SSO_GRANT_ERROR_CODES = [
-  SSO_GRANT_NOT_EMPLOYEE,
-  SSO_GRANT_EMPLOYEE_INACTIVE,
-  SSO_GRANT_ACCOUNT_CONFLICT,
-] as const;
-export type SsoGrantErrorCode = (typeof SSO_GRANT_ERROR_CODES)[number];
-
-/**
- * `extensions.reason` on a 409 `SSO_GRANT_ACCOUNT_CONFLICT`:
- *  - `privileged` — the holder is `admin` or `przewoznik`;
- *  - `local`      — `managedBy = 'local'`, edit it under Użytkownicy instead;
- *  - `deleted`    — a soft-deleted row still owns the e-mail, so no new
- *                   account can be created next to it;
- *  - `unique`     — lost a race on a UNIQUE column (login / MAGSpace id held
- *                   by another row); refresh and retry.
- */
-export const SsoGrantConflictReason = z.enum(['privileged', 'local', 'deleted', 'unique']);
-export type SsoGrantConflictReason = z.infer<typeof SsoGrantConflictReason>;
-
-/**
- * Roles a stanowisko may map to, and the only values `User.roleOverride`
- * accepts. Defined in `./common` alongside `RoleSchema` so `./users` can use it
- * without importing this file (which would close an import cycle); re-exported
- * here because the SSO code reaches for it next to the other auth contracts.
- */
-export const AssignableRole = AssignableRoleSchema;
-export type AssignableRole = z.infer<typeof AssignableRole>;

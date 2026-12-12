@@ -32,13 +32,13 @@ export const PERMISSION_GROUPS: readonly {
   { id: 'fleet', prefixes: ['vehicles', 'drivers', 'trailers', 'fleet', 'gps', 'gps_devices'] },
   { id: 'delegations', prefixes: ['delegations', 'km'] },
   { id: 'panels', prefixes: ['panel'] },
-  { id: 'integrations', prefixes: ['lookups', 'integrations', 'bugbot'] },
+  { id: 'integrations', prefixes: ['lookups', 'integrations'] },
   // docs/35: `live.subscribe` (SSE live updates, stage 2) and `push.subscribe`
   // (browser push, stage 5) — the catalog keeps them adjacent.
   { id: 'notifications', prefixes: ['live', 'push'] },
   {
     id: 'administration',
-    prefixes: ['users', 'sso', 'teams', 'trailer_types', 'limits', 'audit', 'diagnostics'],
+    prefixes: ['users', 'teams', 'trailer_types', 'limits', 'audit', 'diagnostics'],
   },
 ];
 

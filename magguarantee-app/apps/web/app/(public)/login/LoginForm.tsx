@@ -8,7 +8,7 @@
 //
 // Above the form sits the Google button (docs/24 §A3). The password path stays
 // for everyone: carriers have no Workspace account at all, and employees need a
-// way in when Google or MAGSpace is down. The SSO errors ARE shown verbatim,
+// way in when Google is down. The SSO errors ARE shown verbatim,
 // unlike the password ones — they are a fixed set of localised strings picked
 // from `extensions.code`, not free-form text from the api.
 

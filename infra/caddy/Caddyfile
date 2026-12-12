@@ -3,7 +3,7 @@
 #
 # The VPS runs one Caddy for several projects, so the server file is NOT a
 # copy of this one: it holds the global options below, other projects' site
-# blocks (e.g. magspace.example.com) and the import line for MAGGuarantee. The
+# blocks and the import line for MAGGuarantee. The
 # MAGGuarantee site itself lives in sites/magguarantee.caddy and is read
 # straight from the app checkout through the `sites` volume
 # (docker-compose.yml) — edit it there, never in /opt/caddy.

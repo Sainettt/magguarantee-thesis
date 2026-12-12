@@ -192,21 +192,6 @@ export const DiagnosticsDbHealthSchema = z.object({
     ok: z.boolean(),
     latencyMs: z.number().nonnegative(),
   }),
-  /**
-   * MAGSpace — the employee directory behind the Google SSO (docs/24).
-   *
-   * `configured: false` means this deployment has no directory token, so the
-   * Google path is off and `ok` is meaningless; the UI should say "not
-   * configured" rather than "down". `lastReconcileAt` answers the question an
-   * admin actually has during an incident: how stale can the roles be right
-   * now?
-   */
-  magspace: z.object({
-    configured: z.boolean(),
-    ok: z.boolean(),
-    latencyMs: z.number().nonnegative(),
-    lastReconcileAt: IsoDateTimeSchema.nullable(),
-  }),
 });
 export type DiagnosticsDbHealthDto = z.infer<
   typeof DiagnosticsDbHealthSchema

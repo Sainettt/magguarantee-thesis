@@ -45,7 +45,7 @@ interface RawAuthRequest extends RequestWithIp {
  *    limit: leaving the field out can't dodge bucket A.
  *  - `identifier: 'none'` (`/auth/google`) → bucket B only.
  *
- * Built like BugbotHandoffThrottlerGuard (@nestjs/throttler 6.x): `canActivate`
+ * Built for @nestjs/throttler 6.x: `canActivate`
  * is overridden so limits and trackers come from the route metadata only,
  * never from `@Throttle` / `ThrottlerModule`; `handleRequest` does the
  * counting, the headers and the 429 (ThrottlerException → ProblemDetails).

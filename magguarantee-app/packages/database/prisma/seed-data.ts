@@ -2,18 +2,17 @@
 // production one-shot bootstrap (prisma/seed.prod.ts).
 //
 // This module holds ONLY the reference-data the two seeds have in common:
-// AppConfig keys, the TrailerType catalog, the WeeklyLimit placeholders and the
-// stanowisko → role mapping the Google SSO reads.
+// AppConfig keys, the TrailerType catalog and the WeeklyLimit placeholders.
 // It deliberately does NOT instantiate a PrismaClient — each seed entrypoint
 // owns its own client and passes it into these functions, so a single run never
 // opens two clients.
 //
-// All four functions are idempotent: they upsert on a unique business field
-// (config-key / trailer-type-name / (isoYear, isoWeek) / stanowisko-code).
+// All three functions are idempotent: they upsert on a unique business field
+// (config-key / trailer-type-name / (isoYear, isoWeek)).
 // None of them overwrites an operator-tuned value on a re-run (AppConfig and
-// WeeklyLimit are create-only; StanowiskoRoleMapping refreshes only its name).
+// WeeklyLimit are create-only).
 
-import { PrismaClient, Role } from '../src/generated';
+import type { PrismaClient } from '../src/generated';
 
 // ─── App config ─────────────────────────────────────────
 
@@ -215,60 +214,6 @@ function seededKmPerSaturday(mondayMs: number): string | null {
   return ordinal % 2 === 1 ? WEEKLY_LIMIT_KM_PER_SATURDAY : '0';
 }
 
-// ─── stanowisko → rola (Google SSO, docs/24 §4) ─────────
-
-export type SeedStanowiskoRole = {
-  code: string;
-  name: string;
-  role: Role;
-  // Leader flag handed out with `role` (docs/28 §2). Only for roles in
-  // `LIDER_ROLES` — CHECK `stanowisko_role_mapping_lider_requires_lider_role`.
-  lider: boolean;
-};
-
-/**
- * Seed content of `StanowiskoRoleMapping` — 6 of the 17 stanowiska MAGSpace
- * publishes. Only positions whose access is unambiguous are mapped; an admin
- * edits the rest through `/employee/sso`.
- *
- * `lider` is an add-on over the role, not a role of its own (docs/28 §0, §2):
- * `PLANISTA_LIDER` → `planista` + lider, `DYSPOZYTOR_KIEROWNIK` → `dyspozytor`
- * + lider (docs/28 §8 open question 1); every other row is `lider: false`.
- * The DAF (`opiekun`), `pracownik` and `eksport` leaders are granted per person
- * by an admin (`roleOverride` + lider): MAGSpace has no `DAF_LIDER`, and
- * `pracownik` / `eksport` are never derived from a stanowisko at all (below).
- *
- * The eleven codes deliberately left out fall into two groups:
- *
- *   - **Manual approval** — `HANDEL_SPEDYTOR`, `HANDEL_LIDER`,
- *     `HANDEL_KIEROWNIK`, `CONTROLLING`. These hold people with different needs
- *     under one job title (CONTROLLING is two people, one `weryfikator` and one
- *     `pracownik`; a couple of `eksport` users sit among the HANDEL planners).
- *     `pracownik`, `weryfikator` and `eksport` gate wniosek verification and
- *     money, so they are never granted by job title — an admin grants them per
- *     person via `User.roleOverride`.
- *   - **No access** — `KAM`, `KAM_KIEROWNIK`, `KIEROWNIK_ODDZIALU`, `IT`,
- *     `WINDYKACJA`, `ASYSTENT`, `REKRUTER`. The last five need either nothing
- *     or a local `admin` account, and `admin` is never derived from a
- *     stanowisko (docs/24 decision #4).
- *
- * A missing row means the sign-in fails with `SSO_NO_ROLE` and the admins are
- * e-mailed — fail-closed by design, not an oversight.
- *
- * `name` is a snapshot of the Polish label MAGSpace serves so the admin table
- * still reads sensibly while the directory is unreachable; the live value wins
- * whenever `/internal/v1/stanowiska` answers.
- */
-export const SEED_STANOWISKO_ROLES: SeedStanowiskoRole[] = [
-  { code: 'DYSPOZYTOR', name: 'Dyspozytor', role: Role.dyspozytor, lider: false },
-  { code: 'DYSPOZYTOR_KIEROWNIK', name: 'Dyspozytor kierownik', role: Role.dyspozytor, lider: true },
-  { code: 'PLANISTA', name: 'Planista', role: Role.planista, lider: false },
-  { code: 'PLANISTA_LIDER', name: 'Planista lider', role: Role.planista, lider: true },
-  { code: 'PLANISTA_MLODSZY', name: 'Planista młodszy', role: Role.planista, lider: false },
-  // The only source of the `opiekun` role.
-  { code: 'DAF', name: 'DAF', role: Role.opiekun, lider: false },
-];
-
 // ─── Seed functions ─────────────────────────────────────
 // Each takes the caller-owned PrismaClient so a single seed run uses one client.
 
@@ -339,26 +284,4 @@ export async function seedWeeklyLimits(prisma: PrismaClient): Promise<number> {
     }
   }
   return count;
-}
-
-export async function seedStanowiskoRoles(prisma: PrismaClient): Promise<number> {
-  for (const m of SEED_STANOWISKO_ROLES) {
-    await prisma.stanowiskoRoleMapping.upsert({
-      where: { stanowiskoCode: m.code },
-      create: { stanowiskoCode: m.code, stanowiskoName: m.name, role: m.role, lider: m.lider },
-      // Don't overwrite the role on rerun — an admin may have re-pointed it
-      // through /employee/sso, and the seed must not silently undo that. The
-      // display name is refreshed because it is only a cache of MAGSpace's.
-      //
-      // `lider` is written on CREATE ONLY, for the same reason and one more: if
-      // `update` set `lider: true` while an admin had moved the row to a role
-      // outside `LIDER_ROLES`, `seed:prod` would crash on CHECK
-      // `stanowisko_role_mapping_lider_requires_lider_role` on staging/prod. On
-      // databases seeded before docs/28 the flag on PLANISTA_LIDER /
-      // DYSPOZYTOR_KIEROWNIK is set by an admin in /employee/sso after L3 (ops
-      // step), not by this seed.
-      update: { stanowiskoName: m.name },
-    });
-  }
-  return SEED_STANOWISKO_ROLES.length;
 }

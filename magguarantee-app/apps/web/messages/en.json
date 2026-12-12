@@ -110,21 +110,10 @@
       "role": "Role",
       "lider": "Lead",
       "liderHint": "The panel and data scope stay those of the role — the flag only adds lead permissions.",
-      "liderPendingSyncHint": "The lead flag can be set after the next sign-in or sync — that is when the hand-granted role replaces the account’s current role.",
       "password": "Temporary password",
       "passwordHint": "≥10 chars, ≥1 letter, ≥1 digit. Leave empty to auto-generate.",
       "active": "Active",
       "createdAt": "Created",
-      "managedBy": "Managed by",
-      "managedByHint": "MAGSpace — role and active flag follow terminations and position changes. Local — you manage the account here (this is how admin accounts work).",
-      "local": "Local",
-      "magspace": "MAGSpace",
-      "managedHint": "Managed in MAGSpace — a change here would be overwritten by the next sync.",
-      "roleOverride": "Hand-granted role",
-      "roleOverrideHint": "For positions with no mapping (e.g. Controlling, Handel). The sync will not change this role, but the account still switches off on the termination date.",
-      "roleOverrideNone": "None — role from the position",
-      "roleOverrideShort": "by hand",
-      "roleOverrideHintShort": "Role granted by hand by an administrator",
       "liderId": "Reports to (lead)",
       "liderIdHint": "Approves this planner's vehicle transfers and receives a copy (CC) of claim decisions for their vehicles.",
       "liderIdNone": "— none (an administrator decides) —",
@@ -132,7 +121,7 @@
       "liderIdStaleNotLider": "{name} (no longer a lead)",
       "liderIdStaleInactive": "{name} (inactive)",
       "liderIdStaleHint": "The selected supervisor is not an active lead — this planner's requests are decided by an administrator. Choose another lead.",
-      "carrierLocked": "Locked — a carrier account has a fixed role and is managed locally."
+      "carrierLocked": "Locked — a carrier account has a fixed role."
     },
     "actions": {
       "resetPassword": "Reset password…",
@@ -166,15 +155,12 @@
     "reactivatedToast": "User reactivated",
     "errors": {
       "liderRequiresLiderRole": "The lead flag can only be given to these roles: {roles}.",
-      "liderManagedByMagspace": "This account’s lead flag comes from the MAGSpace position mapping. Set a hand-granted role or switch the account to local management.",
       "liderIdInvalid": "The supervisor must be an active planner with the “Lead” flag, other than this user.",
       "carrierRoleLocked": "A carrier's role can't be changed — the account is bound to the carrier company. Reload the form and try again."
     },
     "permissions": {
       "title": "Individual permissions",
       "description": "Exceptions to the role for this account. The role still decides the panel and the data scope.",
-      "magspaceHint": "MAGSpace sync doesn't change these settings. If it changes the account's role, exceptions that no longer fit are removed.",
-      "roleOverridePendingHint": "After the next sign-in the role becomes {role} — rights that do not fit it will be removed.",
       "empty": "No exceptions — the account has exactly the {role} role's permissions.",
       "extra": {
         "title": "Added",
@@ -257,11 +243,6 @@
     "toggle": "Change language",
     "pl": "Polish",
     "en": "English"
-  },
-  "bugbot": {
-    "report": "Report a problem",
-    "idea": "Suggest an idea",
-    "error": "Couldn't open the form. Please try again."
   },
   "browserNotifications": {
     "title": "Browser notifications",
@@ -360,11 +341,8 @@
       "divider": "or sign in with a password",
       "errorDomain": "This Google account cannot sign in here. Use your company account.",
       "errorNoAccount": "There is no account with this e-mail address. Ask an administrator to create one.",
-      "errorNotEmployee": "We could not find you in MAGSpace. Contact your manager.",
-      "errorInactive": "Your employee account is inactive.",
-      "errorNoRole": "Your position does not have access to MAGGuarantee yet. An administrator has been notified.",
       "errorCarrier": "Carriers sign in with a login and password.",
-      "errorUnavailable": "MAGSpace is temporarily unavailable. Try again shortly or sign in with a password.",
+      "errorUnavailable": "Google sign-in is unavailable. Use your password instead.",
       "errorScript": "Google sign-in could not be loaded. Please sign in with a password.",
       "errorNetwork": "Google sign-in failed. Try again or sign in with a password."
     }
@@ -543,9 +521,6 @@
       "integrations": {
         "external": "Check the VIES and White List registers"
       },
-      "bugbot": {
-        "submit_idea": "Suggest ideas"
-      },
       "live": {
         "subscribe": "Get live data updates"
       },
@@ -554,9 +529,6 @@
       },
       "users": {
         "manage": "Manage users"
-      },
-      "sso": {
-        "manage": "Manage Google sign-in"
       },
       "teams": {
         "manage": "Manage teams"
@@ -597,7 +569,6 @@
     "delegations": "Trips",
     "limits": "Limits",
     "users": "Users",
-    "sso": "Google sign-in",
     "audit": "Audit log",
     "diagnostics": "Diagnostics",
     "openMenu": "Open menu",
@@ -1853,11 +1824,6 @@
     "db": {
       "postgres": "PostgreSQL",
       "redis": "Redis",
-      "magspace": "MAGSpace",
-      "magspaceNotConfigured": "not configured",
-      "magspaceDown": "unavailable",
-      "magspaceNeverSynced": "never synced",
-      "magspaceLastSync": "synced {at}",
       "tablesTitle": "Table sizes",
       "tableName": "Name",
       "tableSize": "Size",
@@ -3928,57 +3894,6 @@
     "error": {
       "title": "Couldn't load alerts",
       "message": "Try refreshing the page."
-    }
-  },
-  "sso": {
-    "title": "Google sign-in",
-    "subtitle": "A stanowisko from MAGSpace decides the MAGGuarantee role. Positions with no role grant no access — employees in those positions are granted a role by hand, from the refused sign-ins list below.",
-    "noAccess": "No access",
-    "mapped": "Mapped",
-    "unmapped": "No role",
-    "unknownToMagspace": "Not in MAGSpace",
-    "magspaceOk": "MAGSpace reachable",
-    "magspaceDown": "MAGSpace unavailable",
-    "noDirectorySubtitle": "Employees sign in with their Google account, without a password or an e-mail code. Carriers keep using a login and password.",
-    "noDirectoryTitle": "No employee directory is connected",
-    "noDirectoryHint": "Google signs in people whose account an administrator created under “Users” with the same e-mail address. The role is set on the account.",
-    "magspaceDownHint": "The list of positions could not be loaded from MAGSpace — only saved mappings are shown below, so the list may be incomplete.",
-    "lastSync": "Last sync: {at}",
-    "neverSynced": "Never synced",
-    "emptyTitle": "No positions",
-    "emptyMessage": "MAGSpace returned no positions.",
-    "lider": "Lead",
-    "liderAria": "Lead — {stanowisko}",
-    "roleAria": "Role — {stanowisko}",
-    "liderHint": "The panel and data scope stay those of the role — the flag only adds lead permissions.",
-    "liderUnavailableHint": "The lead flag is only available for these roles: {roles}.",
-    "fields": {
-      "stanowisko": "Position",
-      "role": "Role",
-      "state": "Status",
-      "updatedAt": "Updated"
-    },
-    "denials": {
-      "title": "Refused sign-ins",
-      "subtitle": "Employees who tried to sign in while their position had no role. “Grant access” creates the account right away, managed by MAGSpace — a termination there revokes access here.",
-      "emptyTitle": "No refused sign-ins",
-      "emptyMessage": "Nobody is waiting for a role.",
-      "noStanowisko": "no position",
-      "grant": "Grant access",
-      "granted": "Access granted",
-      "grantTitle": "Grant access",
-      "grantDescription": "{email} · {stanowisko}",
-      "grantRole": "Role in MAGGuarantee",
-      "grantRolePlaceholder": "Choose a role…",
-      "grantNote": "The account will be managed by MAGSpace: the name comes from there, and a termination in MAGSpace revokes access. The employee signs in with Google — no password needed.",
-      "grantAction": "Grant access",
-      "createdToast": "Access granted: {login} ({role})",
-      "reactivatedToast": "Account {login} restored with role {role}",
-      "updatedToast": "Role of {login} changed to {role}",
-      "errorToast": "Could not grant access."
-    },
-    "errors": {
-      "liderRequiresLiderRole": "The lead flag can only be given to these roles: {roles}."
     }
   },
   "errors": {

@@ -2,11 +2,9 @@
 //
 // The Zod refine (`refineLiderPair`) only sees one request body; the services
 // see the row the write will actually produce — a partial PATCH merged onto the
-// stored user, a `roleOverride` the next sync will copy into `role`, a mapping
-// PUT that keeps its stored flag. This is the check for those, and the reason
-// the database CHECKs `user_lider_requires_lider_role` /
-// `stanowisko_role_mapping_lider_requires_lider_role` never have to fire (a
-// CHECK violation surfaces as a 500, or as an aborted reconcile).
+// stored user. This is the check for that, and the reason the database CHECK
+// `user_lider_requires_lider_role` never has to fire (a CHECK violation surfaces
+// as a 500).
 
 import { UnprocessableEntityException } from '@nestjs/common';
 
@@ -18,26 +16,16 @@ import {
 } from '@magguarantee/shared';
 
 /**
- * Which column the refused pair is about. `roleOverride` means the pair would
- * only break on the NEXT directory sync (which writes the override into
- * `role`) — docs/28 §7 R2.
- */
-export type LiderPairField = 'role' | 'roleOverride';
-
-/**
  * Throws 422 `USER_LIDER_REQUIRES_LIDER_ROLE` when `lider` is set on a role
- * outside `LIDER_ROLES`. `extensions.field` names the column the pair was
- * checked against; the web must not depend on it (the Zod-level 422 carries
- * only `code`).
+ * outside `LIDER_ROLES`.
  */
 export function assertLiderPair(
   role: Role,
   lider: boolean,
-  field: LiderPairField = 'role',
 ): void {
   if (!lider || isLiderRole(role)) return;
   throw new UnprocessableEntityException({
     message: LIDER_REQUIRES_LIDER_ROLE_MESSAGE,
-    extensions: { code: USER_LIDER_REQUIRES_LIDER_ROLE, field },
+    extensions: { code: USER_LIDER_REQUIRES_LIDER_ROLE },
   });
 }

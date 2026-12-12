@@ -9,7 +9,6 @@ import { describe, expect, it } from 'vitest';
 
 import { Role } from '../src/schemas/auth';
 import {
-  AssignableRoleSchema,
   BooleanQueryParamSchema,
   LIDER_ROLES,
   LiderRoleSchema,
@@ -18,7 +17,6 @@ import {
   isLiderRole,
 } from '../src/schemas/common';
 import * as shared from '../src';
-import { GrantSsoAccessSchema, SetStanowiskoRoleSchema } from '../src/schemas/sso';
 import {
   CreateUserRequestSchema,
   CreateUserSchema,
@@ -61,12 +59,6 @@ describe('a leader is not a role (docs/28 §7 R1)', () => {
     expect([...RoleSchema.options].sort()).toEqual([...ALL_ROLES].sort());
     expect([...Role.options].sort()).toEqual([...ALL_ROLES].sort());
   });
-
-  it('every leader role is an assignable role (so the SSO grant can hand it out)', () => {
-    for (const r of LIDER_ROLES) {
-      expect(AssignableRoleSchema.safeParse(r).success).toBe(true);
-    }
-  });
 });
 
 describe('LIDER_ROLES / LiderRoleSchema / isLiderRole', () => {
@@ -90,9 +82,8 @@ describe('LIDER_ROLES / LiderRoleSchema / isLiderRole', () => {
     expect(isLiderRole('')).toBe(false);
   });
 
-  it('the error code is exported from the package root (next to USER_MANAGED_BY_MAGSPACE)', () => {
+  it('the error code is exported from the package root', () => {
     expect(shared.USER_LIDER_REQUIRES_LIDER_ROLE).toBe('USER_LIDER_REQUIRES_LIDER_ROLE');
-    expect(shared.USER_MANAGED_BY_MAGSPACE).toBe('USER_MANAGED_BY_MAGSPACE');
   });
 });
 
@@ -140,52 +131,6 @@ describe('UpdateUserSchema.lider', () => {
     // A lone `lider: true` is legal at the schema level — the role lives in the DB row.
     expect(UpdateUserSchema.parse({ lider: true })).toEqual({ lider: true });
     expect(UpdateUserSchema.safeParse({ role: 'weryfikator', lider: true }).success).toBe(true);
-  });
-});
-
-describe('SetStanowiskoRoleSchema', () => {
-  it('keeps `lider` absent when omitted — "keep the stored flag", not `false`', () => {
-    expect(SetStanowiskoRoleSchema.parse({ role: 'planista' })).toEqual({ role: 'planista' });
-  });
-
-  it('accepts an explicit leader mapping', () => {
-    expect(SetStanowiskoRoleSchema.parse({ role: 'dyspozytor', lider: true })).toEqual({
-      role: 'dyspozytor',
-      lider: true,
-    });
-  });
-
-  it('refuses lider on weryfikator with the coded issue', () => {
-    const r = SetStanowiskoRoleSchema.safeParse({ role: 'weryfikator', lider: true });
-    expect(r.success).toBe(false);
-    expect(issueCodes(r)).toEqual([USER_LIDER_REQUIRES_LIDER_ROLE]);
-  });
-
-  it('still rejects unknown keys and the non-assignable roles', () => {
-    expect(SetStanowiskoRoleSchema.safeParse({ role: 'planista', extra: 1 }).success).toBe(false);
-    expect(SetStanowiskoRoleSchema.safeParse({ role: 'admin' }).success).toBe(false);
-  });
-});
-
-describe('GrantSsoAccessSchema', () => {
-  const email = 'jan.kowalski@example.com';
-
-  it('accepts a body without lider and does not invent one', () => {
-    expect(GrantSsoAccessSchema.parse({ email, role: 'eksport' })).toEqual({ email, role: 'eksport' });
-  });
-
-  it('accepts a leader grant', () => {
-    expect(GrantSsoAccessSchema.parse({ email, role: 'opiekun', lider: true })).toEqual({
-      email,
-      role: 'opiekun',
-      lider: true,
-    });
-  });
-
-  it('refuses lider on weryfikator with the coded issue', () => {
-    const r = GrantSsoAccessSchema.safeParse({ email, role: 'weryfikator', lider: true });
-    expect(r.success).toBe(false);
-    expect(issueCodes(r)).toEqual([USER_LIDER_REQUIRES_LIDER_ROLE]);
   });
 });
 

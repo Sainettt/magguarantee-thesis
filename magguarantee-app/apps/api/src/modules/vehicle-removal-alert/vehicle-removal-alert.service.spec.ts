@@ -76,11 +76,7 @@ function makeAdmin(overrides: Partial<UserRow> = {}): UserRow {
     lastLoginAt: null,
     // SSO defaults — a hand-created, locally managed account (docs/24).
     authProvider: 'local',
-    managedBy: 'local',
     googleSub: null,
-    magspaceEmployeeId: null,
-    directorySyncedAt: null,
-    roleOverride: null,
     // docs/25 B6 — no per-user overrides.
     extraPermissions: [],
     deniedPermissions: [],

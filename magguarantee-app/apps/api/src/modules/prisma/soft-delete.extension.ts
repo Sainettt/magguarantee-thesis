@@ -65,8 +65,8 @@ import { Prisma } from '@magguarantee/database';
  * inside an interactive `$transaction` (the ambient `@Audit` one via
  * `prisma.tx` included) commits or rolls back with the rest of it.
  *
- *   • Non-soft models (`PushSubscription`, `StanowiskoRoleMapping`,
- *     `TrailerType`, `Team`, `ClaimAttachment`, `VehicleDailyKm`, …) have NO
+ *   • Non-soft models (`PushSubscription`, `TrailerType`,
+ *     `Team`, `ClaimAttachment`, `VehicleDailyKm`, …) have NO
  *     `model` override: their `delete*` is Prisma's own. It only passes the
  *     `query` hook, whose `query(args)` continues the operation on the very
  *     client — or transaction — it was called on.

@@ -69,7 +69,7 @@ export function libraryErrorSummary(message: string): string {
 export interface GoogleIdentity {
   /** Google's stable subject id. Survives a Workspace e-mail rename. */
   sub: string;
-  /** Lower-cased, so it can be compared with MAGSpace's `email` directly. */
+  /** Lower-cased, so it can be compared with an account's `email` directly. */
   email: string;
   /** Display name, best effort — Google does not guarantee `name`. */
   name: string | null;

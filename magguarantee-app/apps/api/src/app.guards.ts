@@ -5,7 +5,7 @@ import { PermissionsGuard } from './modules/auth/guards/permissions.guard';
 /**
  * The global guards, registered as `APP_GUARD` in app.module.ts. Order of
  * registration = order of execution; controller `@UseGuards` (ownership guards,
- * `AuthRateLimitGuard`, `BugbotHandoffThrottlerGuard`) run after all of them.
+ * `AuthRateLimitGuard`) run after all of them.
  * Pinned by app.guards.spec.ts — docs/15-auth-strategy.md §«Цепочка guard'ов».
  *
  *  1. `JwtAuthGuard` — 401 without a valid access token (except `@Public`);

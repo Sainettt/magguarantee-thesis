@@ -57,7 +57,6 @@ const FILES = {
   guarantee: '../../components/guarantee/GuaranteeComplianceBoard.tsx',
   km: '../../components/km/KmBoardScreen.tsx',
   transfers: '../../components/transfers/PlannerTransferList.tsx',
-  sso: '../../app/(employee)/employee/(admin)/sso/page.tsx',
 } as const;
 
 describe('stage 5c — no native select left in web (docs/41 §5 п. 14)', () => {
@@ -294,31 +293,5 @@ describe('arrangement pickers — no «all» row', () => {
         `<NarrowSortSelect id={\`\${KONTROLA_ANCHOR.${anchor}}-sort\`} columns={columns}`,
       );
     }
-  });
-});
-
-describe('SSO — the role of a stanowisko saves on a pick', () => {
-  const one = flat(FILES.sso);
-
-  it('one trigger per row: its own id and name, disabled while a save runs', () => {
-    expect(one).toContain("return `sso-role-${code.replace(/[^A-Za-z0-9_-]/g, '_')}`;");
-    expect(one).toContain(
-      "<SearchSelect id={roleSelectId(row.code)} ariaLabel={t('roleAria', { stanowisko: row.name })} value={row.role ?? NO_ROLE} disabled={busy} onChange={(value) => void onRoleChange(row, value)} options={roleOptions} />",
-    );
-    expect(one).toContain('const busy = setM.isPending || deleteM.isPending;');
-  });
-
-  it('«Brak dostępu» is the pinned empty row; a pick of it deletes the mapping', () => {
-    expect(one).toContain(
-      "{ value: NO_ROLE, label: t('noAccess'), pinned: true }, ...AssignableRole.options.map((r) => ({ value: r, label: tRoles(r) })),",
-    );
-    expect(one).toContain('if (value === NO_ROLE) { await deleteM.mutateAsync(row.code); }');
-  });
-
-  it('`sso.roleAria` in both bundles', () => {
-    const pl = JSON.parse(read('../../messages/pl.json')) as { sso: Record<string, unknown> };
-    const en = JSON.parse(read('../../messages/en.json')) as { sso: Record<string, unknown> };
-    expect(pl.sso.roleAria).toBe('Rola — {stanowisko}');
-    expect(en.sso.roleAria).toBe('Role — {stanowisko}');
   });
 });

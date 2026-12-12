@@ -18,5 +18,5 @@ export * from './delegation-time-rules';
 export * from './data-fill-mode';
 // Live updates over SSE — topics, event names, tab id header (docs/35 §4.3).
 export * from './live';
-// UI languages — SUPPORTED_LOCALES / DEFAULT_LOCALE (Web Push texts, BugBot).
+// UI languages — SUPPORTED_LOCALES / DEFAULT_LOCALE (Web Push texts).
 export * from './locale';

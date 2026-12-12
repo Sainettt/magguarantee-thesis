@@ -21,8 +21,7 @@
  *   - soft model (Vehicle): `delete` / `deleteMany` still rewrite to a soft
  *     update inside `tx` (hidden there, the row kept), undone by a rollback;
  *     the escape-hatch hard delete runs inside `tx` too;
- *   - the call sites that leaked: `StanowiskoRoleMappingRepository
- *     .deleteByCode`, `CarriersRepository.hardDelete`,
+ *   - the call sites that leaked: `CarriersRepository.hardDelete`,
  *     `VehiclesRepository.hardDelete`.
  *
  * Every rollback is forced by a sentinel error, and each test checks that it
@@ -38,7 +37,6 @@ import { randomUUID } from 'node:crypto';
 import { prisma, type Prisma } from '@magguarantee/database';
 
 import { CarriersRepository } from '../src/modules/carriers/carriers.repository';
-import { StanowiskoRoleMappingRepository } from '../src/modules/directory/stanowisko-role-mapping.repository';
 import { INCLUDE_SOFT_DELETED } from '../src/modules/prisma/soft-delete.extension';
 import { PrismaService } from '../src/modules/prisma/prisma.service';
 import { VehiclesRepository } from '../src/modules/vehicles/vehicles.repository';
@@ -60,14 +58,12 @@ describeIfDb('soft-delete extension — deletes stay on their transaction (real 
   const prismaService = new PrismaService();
   const db = prismaService.client;
   const carriers = new CarriersRepository(prismaService);
-  const mappings = new StanowiskoRoleMappingRepository(prismaService);
   const vehicles = new VehiclesRepository(prismaService);
 
   const ids = {
     users: [] as string[],
     carriers: [] as string[],
     trailerTypes: [] as string[],
-    mappings: [] as string[],
     opiekun: '',
     fleetCarrier: '',
   };
@@ -154,7 +150,6 @@ describeIfDb('soft-delete extension — deletes stay on their transaction (real 
     await prisma.carrier.deleteMany({ where: { id: { in: ids.carriers } } });
     await prisma.user.deleteMany({ where: { id: { in: ids.users } } });
     await prisma.trailerType.deleteMany({ where: { id: { in: ids.trailerTypes } } });
-    await prisma.stanowiskoRoleMapping.deleteMany({ where: { id: { in: ids.mappings } } });
     await prisma.$disconnect();
   });
 
@@ -285,21 +280,6 @@ describeIfDb('soft-delete extension — deletes stay on their transaction (real 
   });
 
   describe('the call sites that leaked, on the ambient transaction', () => {
-    it('StanowiskoRoleMappingRepository.deleteByCode', async () => {
-      const code = n('POSITION').toUpperCase().replace(/-/g, '_');
-      const row = await prisma.stanowiskoRoleMapping.create({
-        data: { stanowiskoCode: code, stanowiskoName: 'Planista testowy', role: 'planista', lider: false },
-        select: { id: true },
-      });
-      ids.mappings.push(row.id);
-
-      await ambientRolledBack(async () => {
-        await expect(mappings.deleteByCode(code)).resolves.toBe(true);
-      });
-
-      expect(await prisma.stanowiskoRoleMapping.findUnique({ where: { id: row.id } })).not.toBeNull();
-    });
-
     it('CarriersRepository.purge — the carrier and its user both stay', async () => {
       const c = await carrier('hard');
 

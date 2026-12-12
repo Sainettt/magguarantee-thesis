@@ -81,7 +81,7 @@ describe('fetchJsonWithRetry', () => {
   it('keeps a 404 status so callers can treat it as "not found"', async () => {
     global.fetch = jest.fn(async () => new Response('not here', { status: 404 })) as unknown as typeof fetch;
 
-    const err = await fetchJsonWithRetry(URL_WITH_PII, { tag: 'magspace.lookup' }).catch((e: unknown) => e);
+    const err = await fetchJsonWithRetry(URL_WITH_PII, { tag: 'vies' }).catch((e: unknown) => e);
 
     expect((err as HttpException).getStatus()).toBe(404);
   });
@@ -126,19 +126,5 @@ describe('fetchJsonWithRetry', () => {
       expect.objectContaining({ error: 'TypeError', cause: 'ECONNREFUSED', host: 'wl-api.mf.gov.pl' }),
     );
     expect(loggedText()).not.toContain(NIP);
-  });
-
-  it('does not log the Authorization header', async () => {
-    global.fetch = jest.fn(async () => new Response('', { status: 401 })) as unknown as typeof fetch;
-
-    await fetchJsonWithRetry('http://magspace-api:3001/internal/v1/employees/lookup?email=jan%40example.com', {
-      tag: 'magspace.lookup',
-      headers: { Authorization: 'Bearer top-secret' },
-      attempts: 1,
-    }).catch(() => undefined);
-
-    expect(loggedText()).not.toContain('top-secret');
-    expect(loggedText()).not.toContain('jan');
-    expect(warnSpy).toHaveBeenCalledWith(expect.objectContaining({ host: 'magspace-api:3001' }));
   });
 });

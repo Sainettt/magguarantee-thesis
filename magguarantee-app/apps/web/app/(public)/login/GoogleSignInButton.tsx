@@ -73,15 +73,8 @@ function useSsoErrorMessage(): (err: unknown) => string {
           return t('errorDomain');
         case 'SSO_NO_ACCOUNT':
           return t('errorNoAccount');
-        case 'SSO_NOT_EMPLOYEE':
-          return t('errorNotEmployee');
-        case 'SSO_INACTIVE':
-          return t('errorInactive');
-        case 'SSO_NO_ROLE':
-          return t('errorNoRole');
         case 'SSO_NOT_FOR_CARRIER':
           return t('errorCarrier');
-        case 'SSO_DIRECTORY_UNAVAILABLE':
         case 'SSO_NOT_CONFIGURED':
           return t('errorUnavailable');
         default:

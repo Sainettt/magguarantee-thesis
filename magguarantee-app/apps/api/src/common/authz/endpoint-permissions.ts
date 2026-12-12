@@ -25,7 +25,6 @@ export const SERVICE_CAPABILITIES: Readonly<Partial<Record<Permission, string>>>
   'vehicles.rates.read':
     'VehiclesService._scrubForViewer (VehicleDto rates) + DelegationsService._scrubVehicleRates (delegation modal «Stawki»)',
   'vehicles.fuel_card.read': 'VehiclesService._scrubForViewer — fuel card number + PIN',
-  'bugbot.submit_idea': 'BugbotHandoffService._assertKindAllowed — kind=idea',
   'gps_devices.rename':
     'GpsDevicesService._assertMayRename — `number` in PATCH /gps-devices/:id (403 GPS_DEVICE_RENAME_FORBIDDEN; admin only, 2026-11-06)',
 };

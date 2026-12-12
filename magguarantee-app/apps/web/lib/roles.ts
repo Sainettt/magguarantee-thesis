@@ -138,9 +138,6 @@ export const PATH_PERMISSIONS: Readonly<Record<string, readonly Permission[]>> =
   // Phase 4.5 — ops surfaces (users CRUD 4.4; limits / audit / diagnostics
   // 4.5). Each renders behind the `(admin)` layout + its own page check too.
   '/employee/users': ['users.manage'],
-  // Google SSO — the stanowisko → role mapping (docs/24 §A5). Handing out
-  // roles is as privileged as user CRUD.
-  '/employee/sso': ['sso.manage'],
   '/employee/limits': ['limits.manage'],
   // docs/31 §3 п. 27 / docs/14 §20.10 — admin «Ustawienia» (the Kontrola
   // thresholds); the same right as «Limity», next to which it sits in the nav.

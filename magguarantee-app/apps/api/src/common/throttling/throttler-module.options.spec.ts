@@ -27,12 +27,11 @@ import {
 
 import { AppModule } from '../../app.module';
 import { AuthRateLimitGuard } from '../../modules/auth/guards/auth-rate-limit.guard';
-import { BugbotHandoffThrottlerGuard } from '../../modules/integrations/bugbot/bugbot-handoff-throttler.guard';
 import { InMemoryThrottlerStorage } from './in-memory-throttler.storage';
 import { buildThrottlerModuleOptions, throttlerModule } from './throttler-module.options';
 import { GLOBAL_THROTTLERS, UserOrIpThrottlerGuard } from './user-or-ip-throttler.guard';
 
-const THROTTLING_GUARDS = [UserOrIpThrottlerGuard, AuthRateLimitGuard, BugbotHandoffThrottlerGuard] as const;
+const THROTTLING_GUARDS = [UserOrIpThrottlerGuard, AuthRateLimitGuard] as const;
 
 /** `storageService` / `commonOptions` are protected on ThrottlerGuard. */
 function protectedField(guard: ThrottlerGuard, field: 'storageService' | 'commonOptions'): unknown {

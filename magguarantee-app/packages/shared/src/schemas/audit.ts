@@ -80,8 +80,6 @@ export const AUDIT_TARGET_TYPES = [
   // new `@Audit` with it.
   'MonthlyLimit',
   'MailJob',
-  // Google SSO — the stanowisko → role table an admin edits (docs/24).
-  'StanowiskoRoleMapping',
   // The planista's explanation of a km-board day (`vehicle.explainDailyKm`,
   // docs/31 §5.3, 2026-11-04). targetKey = `<vehicleId>:<YYYY-MM-DD>`.
   // Also the Frame import (`vehicle.importDailyKm`, docs/34, 2026-11-09):
