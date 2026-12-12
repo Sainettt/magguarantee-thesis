@@ -1,7 +1,7 @@
 # MAGGuarantee — praca dyplomowa
 
 System do obsługi wniosków z tytułu gwarancji kilometrów dla firmy transportowej
-MAGTRANS. Przewoźnik zgłasza wniosek, gdy jego pojazd przejechał w okresie
+myfloat. Przewoźnik zgłasza wniosek, gdy jego pojazd przejechał w okresie
 rozliczeniowym mniej kilometrów, niż gwarantuje umowa; system wylicza dopłatę
 w EUR i prowadzi wniosek przez weryfikację, autoryzację i ewentualną reklamację.
 

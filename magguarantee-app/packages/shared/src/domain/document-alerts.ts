@@ -5,7 +5,7 @@
 // vehicle fuel card, driver licence) whose expiry date is approaching or has
 // passed, purely IN-APP (no email). Because it is stateless and in-app, the
 // classification is computed LIVE on every request against "today" in the
-// MAGTRANS timezone — that already IS a per-request (hence daily) check, with
+// myfloat timezone — that already IS a per-request (hence daily) check, with
 // none of the drift / duplicate-notification / multi-replica problems a cron
 // would carry.
 //

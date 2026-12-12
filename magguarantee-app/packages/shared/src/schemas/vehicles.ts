@@ -35,7 +35,7 @@ const PlateSchema = z.string().min(2).max(16);
 /**
  * EURO emission norm. Restricted to a SINGLE value `VI` — EURO III/IV were
  * dropped 2026-05 and V was dropped 2026-07 (DB `enum EuroNorm` now `{ VI }`).
- * MAGTRANS only admits EURO VI trucks to the km-guarantee program. Create
+ * myfloat only admits EURO VI trucks to the km-guarantee program. Create
  * defaults to `VI`.
  */
 export const EuroNormSchema = z.enum(['VI']);

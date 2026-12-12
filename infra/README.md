@@ -117,7 +117,7 @@ Caddy (`/api/*` → api container, everything else → web). Production keeps
 the same single-origin shape — see `caddy/Caddyfile.prod`.
 
 The above applies to STAGING only. The production server sits inside the
-MAGTRANS network behind the corporate nginx, which owns the public `:443`
+myfloat network behind the corporate nginx, which owns the public `:443`
 and holds the certificate for `magguarantee.example.com`. There, Caddy runs with
 automatic HTTPS switched OFF (an `http://` site address) and needs
 `trusted_proxies` set to the nginx address, or the real client IP is lost.

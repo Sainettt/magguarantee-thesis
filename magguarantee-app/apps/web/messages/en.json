@@ -1679,7 +1679,7 @@
           "text": "Reclamation text",
           "orderNumber": "Order number",
           "decidedAt": "Decided on",
-          "response": "MAGTRANS response"
+          "response": "myfloat response"
         }
       },
       "form": {

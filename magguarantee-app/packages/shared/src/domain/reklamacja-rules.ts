@@ -54,7 +54,7 @@ export type ReklamacjaBlockedReason =
  *   `paymentEur` (see `resolveReklamacjaCap`).
  * - `paymentEur` — the CURRENT km-calc output (rewritten by every verifier
  *   correction), used only as the legacy fallback.
- * - `amountApproved` — what MAGTRANS actually pays; counts as paid ONLY when the
+ * - `amountApproved` — what myfloat actually pays; counts as paid ONLY when the
  *   wniosek was accepted.
  * - `statusChangedAt` — the decision stamp; `null` ⇒ no deadline can be derived
  *   (never expires — preserves the pre-rework api behaviour for legacy rows).

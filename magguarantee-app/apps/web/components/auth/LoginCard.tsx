@@ -1,4 +1,4 @@
-// Branded login-card with a 4px MAGTRANS-RED top stripe — this is the brand
+// Branded login-card with a 4px myfloat-RED top stripe — this is the brand
 // anchor for the auth surface. Per design system: the stripe is
 // non-negotiable. Inside: a Truck-emoji chip, the app name, and a subtitle
 // that varies by step.
@@ -22,7 +22,7 @@ export function LoginCard({
     <div
       className={cn(
         'relative w-full max-w-[420px] mx-auto bg-card rounded-xl shadow-login dark:shadow-[0_8px_32px_rgba(0,0,0,0.45)]',
-        // 4px MAGTRANS RED top stripe — brand anchor
+        // 4px myfloat RED top stripe — brand anchor
         'border-t-4 border-brand',
         'px-10 py-12 sm:px-6 sm:py-10 max-sm:max-w-[92vw]',
         className,

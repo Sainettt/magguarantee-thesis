@@ -43,7 +43,7 @@ export interface ReklamacjaCarrierDecisionProps {
   kwota: string;
   /** «Nr zlecenia» the dopłata is paid under — present on `UZNANA`. */
   orderNumber?: string;
-  /** MAGTRANS' answer (`reklamacjaResponse`) — the reason on `ODRZUCONA`. */
+  /** myfloat' answer (`reklamacjaResponse`) — the reason on `ODRZUCONA`. */
   response?: string;
   /** Carrier-facing claim detail URL (already includes APP_URL). */
   deeplink: string;

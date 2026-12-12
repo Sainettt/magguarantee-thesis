@@ -26,7 +26,7 @@ function toIsoDate(date: Date): string {
 }
 
 /**
- * Today as `YYYY-MM-DD` in the MAGTRANS business timezone (Europe/Warsaw).
+ * Today as `YYYY-MM-DD` in the myfloat business timezone (Europe/Warsaw).
  *
  * Delegates to the shared `businessTodayIso()` — the SAME predicate the server's
  * 422 day-edit guard uses — so the board's "today column" highlight and the

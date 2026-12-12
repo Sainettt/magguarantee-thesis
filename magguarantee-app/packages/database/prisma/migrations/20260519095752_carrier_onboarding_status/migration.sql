@@ -14,7 +14,7 @@
 -- a non-COMPLETE status.
 --
 -- No index is added: carrier row count is in the low hundreds at most
--- for an internal MAGTRANS deployment, the dominant filter on
+-- for an internal myfloat deployment, the dominant filter on
 -- GET /carriers is already `deletedAt IS NULL` (existing index), and a
 -- 4-value enum heavily skewed toward COMPLETE wouldn't materially
 -- improve query plans here. Revisit if row count grows beyond ~10k or

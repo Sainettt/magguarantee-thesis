@@ -39,14 +39,14 @@ import {
 
 /**
  * Optional hosted logo. When set (production), the header renders it as a
- * 170px-wide <img alt="MAGTRANS">; otherwise it falls back to a text wordmark
+ * 170px-wide <img alt="myfloat">; otherwise it falls back to a text wordmark
  * so dev/Mailhog and unit tests stay fully self-contained (no remote fetch).
  * Recommended prod value: https://www.example.com/img/logo.png
  */
 const LOGO_URL = (process.env.MAIL_LOGO_URL ?? '').trim();
 
 /** Footer identity line (docs/22-email-design.md §4.6). */
-const FOOTER_COMPANY = 'MAGTRANS · rok założenia 1982 · Dębica, Polska';
+const FOOTER_COMPANY = 'myfloat';
 
 export interface MailLayoutProps {
   /** Inbox preview snippet (hidden preheader). */
@@ -160,7 +160,7 @@ function Header(): React.ReactElement {
                   <img
                     src={LOGO_URL}
                     width={170}
-                    alt="MAGTRANS"
+                    alt="myfloat"
                     style={{
                       display: 'block',
                       border: 0,
@@ -180,7 +180,7 @@ function Header(): React.ReactElement {
                       color: colors.brand,
                     }}
                   >
-                    MAGTRANS
+                    myfloat
                   </span>
                 )}
               </td>

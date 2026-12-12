@@ -10,7 +10,7 @@
  * data sections, amount panel, status badge, CTA, footer). No template inlines
  * its own palette anymore.
  *
- * Palette anchor: MAGTRANS RED `#E02020` (docs/22-email-design.md §1). No CSS
+ * Palette anchor: myfloat RED `#E02020` (docs/22-email-design.md §1). No CSS
  * flex/grid, no remote assets by default (the header logo is an opt-in
  * `MAIL_LOGO_URL`, otherwise a text wordmark).
  */

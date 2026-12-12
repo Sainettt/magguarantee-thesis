@@ -39,7 +39,7 @@ export class LookupsController {
   // People-pickers back the admin/opiekun vehicle & carrier forms only. They
   // surface internal-staff PII (id / login / name), so they are gated to
   // admin/opiekun — previously any authenticated user (incl. a carrier
-  // subcontractor) could enumerate the entire MAGTRANS staff roster.
+  // subcontractor) could enumerate the entire myfloat staff roster.
   @Get('dyspozytor')
   @Roles('admin', 'opiekun')
   dyspozytor(): Promise<LookupUserListDto> {

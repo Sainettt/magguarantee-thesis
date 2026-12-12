@@ -99,7 +99,7 @@ const carrierProfileFields = {
   paymentTerms: z.number().int().nonnegative().max(365).optional().default(30),
   // REQUIRED — must be ≥ 250 000 EUR (business rule). The DB column is now
   // NOT NULL Decimal(12,2); Zod owns the positivity + minimum check (no CHECK
-  // constraint at the DB level). The 250k floor mirrors MAGTRANS's carrier
+  // constraint at the DB level). The 250k floor mirrors myfloat's carrier
   // qualification threshold and is enforced identically on Create and Update.
   insuranceValue: z.number().positive().min(250_000),
   insuranceExpiry: IsoDateSchema,

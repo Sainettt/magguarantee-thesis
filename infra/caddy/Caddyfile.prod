@@ -1,7 +1,7 @@
 # Caddy config for the MAGGuarantee PRODUCTION server.
 #
 # Unlike staging (see ./Caddyfile), this box is NOT on the public internet. It
-# sits inside the MAGTRANS network behind the corporate nginx, which already
+# sits inside the myfloat network behind the corporate nginx, which already
 # owns :443 and serves example.com, eod, logikladen and friends as name-based
 # vhosts. `magguarantee.example.com` is one more vhost there, proxied to this server.
 #

@@ -3,7 +3,7 @@
 %%CELL Nazwa projektu%%
 
 MAGGuarantee: system zarządzania wnioskami o gwarancję kilometrową dla firmy
-transportowej (wewnętrzna aplikacja webowa dla firmy logistycznej MAGTRANS).
+transportowej (wewnętrzna aplikacja webowa dla firmy logistycznej myfloat).
 
 %%CELL Cel projektu%%
 
@@ -30,7 +30,7 @@ Celem projektu jest zbudowanie od podstaw kompletnej aplikacji, która:
 - działa w kontenerach na jednym serwerze VPS z automatycznym wdrożeniem
   z GitHub Actions.
 
-Problem rozwiązywany jest po stronie działu rozliczeń MAGTRANS (czas
+Problem rozwiązywany jest po stronie działu rozliczeń myfloat (czas
 i błędy ręcznego liczenia, brak śladu rewizyjnego) oraz po stronie
 przewoźników (przejrzystość naliczeń, jeden kanał składania wniosków
 i reklamacji).

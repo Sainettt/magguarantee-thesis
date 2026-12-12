@@ -65,7 +65,7 @@ const FILTERABLE_ROLES: Role[] = [
 
 /**
  * Per-role badge variant — keeps the role chip legible against the
- * MAGTRANS palette without inventing a new colour token. Admin gets the
+ * myfloat palette without inventing a new colour token. Admin gets the
  * brand-red (`danger` palette is the closest existing chip variant);
  * everyone else gets a calm `info` / `muted` tone.
  */

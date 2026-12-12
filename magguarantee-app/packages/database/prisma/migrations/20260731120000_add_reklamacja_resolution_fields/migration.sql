@@ -27,7 +27,7 @@
 --      nullable columns to "claims":
 --        reklamacjaOrderNumber  — «nr zlecenia» of an UZNANA reklamacja. Separate
 --                                 from claims.orderNumber: the UI prefills from
---                                 it, but they may differ (MAGTRANS usually
+--                                 it, but they may differ (myfloat usually
 --                                 amends the old zlecenie, sometimes issues a new
 --                                 one).
 --        reklamacjaResolution   — the outcome. NULL = no reklamacja OR still
@@ -110,7 +110,7 @@ WHERE "reklamacjaSubmitted" = true
 -- ── 3. Status-conditional CHECK on the reklamacja outcome ───────────────────
 -- Sibling of `claim_accepted_payment_complete` (see
 -- 20260507191424_phase3_blocks), same shape: the column stays NULLable because
--- the reklamacja row is created by the carrier long before MAGTRANS assigns a
+-- the reklamacja row is created by the carrier long before myfloat assigns a
 -- zlecenie number — but resolving it as UZNANA is gated. Written with
 -- IS DISTINCT FROM so that resolution = NULL (no reklamacja / pending) passes
 -- (`!=` would evaluate to NULL and, while CHECK treats NULL as satisfied, the

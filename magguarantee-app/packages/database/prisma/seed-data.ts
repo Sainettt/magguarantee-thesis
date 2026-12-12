@@ -95,7 +95,7 @@ export const APP_CONFIG_ENTRIES: AppConfigEntry[] = [
 ];
 
 // ─── Trailer types (reference catalog) ──────────────────
-// MAGTRANS naczepa catalog. `shortCode` intentionally mirrors `name` for this
+// myfloat naczepa catalog. `shortCode` intentionally mirrors `name` for this
 // 6-entry set (explicit product spec, not a copy error).
 
 export type SeedTrailerType = {

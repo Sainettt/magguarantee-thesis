@@ -542,7 +542,7 @@ export const DelegationDtoSchema = z.object({
   verifiedAt: IsoDateTimeSchema.nullable(),
   // Eksport who marked the outing `gotowy`. Shown in the modal as the
   // "zweryfikowany" actor (the export coordinator readying the load IS the
-  // verification step in MAGTRANS).
+  // verification step in myfloat).
   readyById: UuidSchema.nullable(),
   readyBy: UserMiniSchema.nullable(),
   readyAt: IsoDateTimeSchema.nullable(),

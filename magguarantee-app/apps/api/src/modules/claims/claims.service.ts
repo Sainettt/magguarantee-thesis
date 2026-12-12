@@ -616,7 +616,7 @@ export class ClaimsService {
           status: 'NA_WERYFIKACJI',
           statusChangedAt: now,
           comment: dto.comment ?? null,
-          // Per Revert #1: `orderNumber` / `orderDate` are MAGTRANS-internal,
+          // Per Revert #1: `orderNumber` / `orderDate` are myfloat-internal,
           // assigned only on the verifier's transition to ZAAKCEPTOWANO. The
           // carrier-side submit always persists NULL; the
           // `claim_accepted_payment_complete` CHECK constraint enforces the

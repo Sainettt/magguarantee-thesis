@@ -14,7 +14,7 @@
 //                    silently present a corrected amount as the request.
 //   paymentEur     — the km-calc AFTER the verifier's corrections. Rewritten by
 //                    every correction and by the delegation auto-recalc.
-//   amountApproved — what MAGTRANS actually pays. Written only on the
+//   amountApproved — what myfloat actually pays. Written only on the
 //                    transition to ZAAKCEPTOWANO; `null` until then.
 //
 // (A fourth field, `amountRequested`, was dropped 2026-07-26 — it was a mirror

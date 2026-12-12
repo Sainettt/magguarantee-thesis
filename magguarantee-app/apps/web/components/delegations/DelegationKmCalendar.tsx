@@ -48,7 +48,7 @@ export function DelegationKmCalendar({ delegation }: Props) {
   const t = useTranslations('delegation.kmCalendar');
   const tWeekday = useTranslations('weryfikator.km.weekday');
 
-  // "Today" in the MAGTRANS business timezone (Europe/Warsaw) — the same
+  // "Today" in the myfloat business timezone (Europe/Warsaw) — the same
   // predicate the km-board uses (lib/format/week → shared businessTodayIso),
   // so the open-trip upper bound never drifts with the browser's local TZ.
   const today = todayIso();

@@ -88,7 +88,7 @@ ALTER COLUMN "rateImport" SET NOT NULL;
 -- A claim in status ZAAKCEPTOWANO must carry a non-empty orderNumber,
 -- a non-null orderDate and a non-null amountApproved. The columns are
 -- kept NULLable at the schema level because the row is created by the
--- carrier with status NA_WERYFIKACJI, before MAGTRANS has assigned an
+-- carrier with status NA_WERYFIKACJI, before myfloat has assigned an
 -- order number — but transitioning to ZAAKCEPTOWANO is gated.
 ALTER TABLE "claims"
   ADD CONSTRAINT "claim_accepted_payment_complete"

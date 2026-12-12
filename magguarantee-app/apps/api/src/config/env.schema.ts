@@ -24,7 +24,7 @@ export const envSchema = z.object({
   // the ThrottlerGuard bucket key.
   //
   //   1 = dev / staging: Caddy is the only proxy.
-  //   2 = production: the box sits behind the MAGTRANS corporate nginx, so the
+  //   2 = production: the box sits behind the myfloat corporate nginx, so the
   //       chain is browser → nginx → Caddy → api.
   //
   // Set too LOW and every request is attributed to the nearest proxy: one
@@ -71,7 +71,7 @@ export const envSchema = z.object({
   MAIL_SMTP_PORT: z.coerce.number().int().positive().default(1025),
   MAIL_FROM: z.string().default('no-reply@example.com'),
   // Optional hosted logo for the transactional-email header (docs/22-email-design.md).
-  // When set, templates render it as a 170px-wide <img alt="MAGTRANS">; when
+  // When set, templates render it as a 170px-wide <img alt="myfloat">; when
   // blank (dev/Mailhog, tests) the header falls back to a self-contained text
   // wordmark so no remote asset is fetched. Recommended prod value:
   // https://www.example.com/img/logo.png. Blank ("") is coerced to undefined so
@@ -133,7 +133,7 @@ export const envSchema = z.object({
 
   // ── GPS tracker (Phase 2 skeleton) ────────────────────
   // Per docs/16-jobs-and-integrations.md#gps-tracker-статус-ожидает-доступа-к-api.
-  // Mock provider is the default until MAGTRANS supplies real credentials.
+  // Mock provider is the default until myfloat supplies real credentials.
   GPS_PROVIDER: z.enum(['mock', 'vendor']).default('mock'),
   GPS_VENDOR_BASE_URL: z.string().default(''),
   GPS_VENDOR_API_KEY: z.string().default(''),

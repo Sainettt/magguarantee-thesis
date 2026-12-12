@@ -403,7 +403,7 @@ model CarrierAttachment {
 
 // ─── TEAMS (dispatch teams — Phase 11) ──────────────────
 // A numbered dispatch team (code like `1.1.13`) that a vehicle is assigned to.
-// Mirrors the real MAGTRANS process: in the external maciosoft (Sped Trans)
+// Mirrors the real myfloat process: in the external maciosoft (Sped Trans)
 // system a vehicle is attached to a whole team, not a single person — formerly
 // tracked by hand in an Excel "raport DAF". In MAGGuarantee the team catalog is
 // maintained by `admin`, an explicit replacement for that Excel.
@@ -492,7 +492,7 @@ model Vehicle {
   // porozumienie (`agreement`) is the only vehicle document. See
   // docs/19-known-quirks.md#umowa-vs-porozumienie (RESOLVED).
 
-  // EUR/km rates — negotiated between MAGTRANS and the carrier AFTER vehicle
+  // EUR/km rates — negotiated between myfloat and the carrier AFTER vehicle
   // creation. NULL means "not yet set"; `0` would be ambiguous ("free haulage"
   // vs "not negotiated"). Admin sets these once the contract terms land.
   rateDe     Decimal? @db.Decimal(6, 4)
@@ -845,7 +845,7 @@ model Claim {
   approverGateClearedById    String?   @db.Uuid
   approverGateClearedBy      User?     @relation("ClaimApproverGateClearedBy", fields: [approverGateClearedById], references: [id])
 
-  /// ZatwKwota — what MAGTRANS actually pays out. Written only on the
+  /// ZatwKwota — what myfloat actually pays out. Written only on the
   /// transition to ZAAKCEPTOWANO (guarded by `claim_accepted_payment_complete`).
   /// The other two money fields it must be read against are `origPaymentEur`
   /// (what the carrier originally asked for) and `paymentEur` (the km-calc
@@ -869,14 +869,14 @@ model Claim {
   // reklamacja is paid out under `reklamacjaOrderNumber` instead.
   reklamacjaSubmitted    Boolean               @default(false)
   reklamacjaText         String?
-  /// OdpMagtrans — MAGTRANS' answer to the carrier. REQUIRED (app layer) as the
+  /// Odpmyfloat — myfloat' answer to the carrier. REQUIRED (app layer) as the
   /// justification when the reklamacja is decided ODRZUCONA; free-form otherwise.
   reklamacjaResponse     String?
   reklamacjaAmount       Decimal?              @db.Decimal(12, 2)
   /// «Nr zlecenia» under which an UZNANA reklamacja is paid out. Written ONLY on
   /// an accepted (UZNANA) reklamacja decision. Independent from the wniosek's own
   /// `orderNumber`: the UI prefills from it, but the two may legitimately differ —
-  /// MAGTRANS usually amends the existing zlecenie, but sometimes issues a new
+  /// myfloat usually amends the existing zlecenie, but sometimes issues a new
   /// one. Enforced non-empty for UZNANA by CHECK
   /// `claim_reklamacja_resolution_complete`.
   reklamacjaOrderNumber  String?
@@ -1021,7 +1021,7 @@ model Delegation {
   verifiedAt   DateTime?
 
   // Eksport who marked the outing `gotowy` (ready). Surfaced in the modal as
-  // the "zweryfikowany" actor — in MAGTRANS the export coordinator readying the
+  // the "zweryfikowany" actor — in myfloat the export coordinator readying the
   // load IS the verification step. Stamped in `markReady` on the forward flip.
   readyById String?   @db.Uuid
   readyBy   User?     @relation("DelegationReadier", fields: [readyById], references: [id])

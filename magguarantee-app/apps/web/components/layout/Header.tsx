@@ -34,10 +34,11 @@ export function Header({ leftSlot }: HeaderProps = {}) {
   const homeHref = user ? landingFor(user.role as Role) : undefined;
   const logo = (
     <Image
-      src="/logo.png"
-      alt="MAGTRANS"
-      width={240}
-      height={64}
+      src="/logo.svg"
+      alt="myfloat"
+      width={160}
+      height={48}
+      unoptimized
       className="h-8 w-auto dark:brightness-110"
     />
   );

@@ -21,7 +21,7 @@ Dane do strony tytułowej szablonu `wzor_dokumentacji_projektowej.docx`; pola w 
 
 ### 1.1 Nazwa i cel projektu
 
-**MAGGuarantee** to wewnętrzny system webowy do obsługi wniosków o gwarancję kilometrową w firmie logistycznej MAGTRANS.
+**MAGGuarantee** to wewnętrzny system webowy do obsługi wniosków o gwarancję kilometrową w firmie logistycznej myfloat.
 
 Gwarancja kilometrowa jest zobowiązaniem umownym wobec przewoźników-podwykonawców: jeżeli pojazd w danym okresie przejechał mniej kilometrów, niż gwarantuje umowa (limit km na dzień roboczy), przewoźnik otrzymuje rekompensatę w EUR za różnicę. Proces ten nie miał dotąd wsparcia systemowego. Istniał jedynie nieukończony prototyp w Google Apps Script i Google Sheets, nigdy niewdrożony i bez danych produkcyjnych, który posłużył wyłącznie jako referencja funkcjonalna.
 

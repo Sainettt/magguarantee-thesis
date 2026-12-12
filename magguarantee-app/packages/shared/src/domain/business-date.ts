@@ -1,5 +1,5 @@
 // Business-date helper — the single source of truth for "today" in the
-// MAGTRANS operating timezone (Europe/Warsaw).
+// myfloat operating timezone (Europe/Warsaw).
 //
 // Both the API (NestJS) and the web (Next.js) import THIS so the "today"
 // boundary never drifts between server-authoritative guards and the client UI
@@ -15,7 +15,7 @@
 // `Intl.DateTimeFormat('en-CA', { timeZone })` resolves the actual Warsaw
 // calendar date, so the boundary is correct at every instant of the day.
 
-/** MAGTRANS operating timezone — all "today" boundaries are computed here. */
+/** myfloat operating timezone — all "today" boundaries are computed here. */
 export const BUSINESS_TZ = 'Europe/Warsaw';
 
 /**

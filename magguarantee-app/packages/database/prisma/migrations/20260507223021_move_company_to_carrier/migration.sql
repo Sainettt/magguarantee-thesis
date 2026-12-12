@@ -4,7 +4,7 @@
 -- migration where every user row had it "generically". In practice only
 -- `przewoznik` users (who always have a 1:1 `Carrier` extension) ever populate
 -- the field — every other role (admin, pracownik, opiekun, planista, dyspozytor,
--- eksport, weryfikator) is a MAGTRANS-internal employee with `company = NULL`.
+-- eksport, weryfikator) is a myfloat-internal employee with `company = NULL`.
 --
 -- Strategy: ADD the new column on `carriers` first, BACKFILL from `users` via
 -- the carrier↔user 1:1 relation, then DROP the old column. Doing it in this

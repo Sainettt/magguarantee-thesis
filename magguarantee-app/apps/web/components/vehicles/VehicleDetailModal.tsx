@@ -155,7 +155,7 @@ export function VehicleDetailModal({
       icon: Truck,
       rows: [
         { label: f('plateNumber'), value: monoValue(vehicle.plateNumber) },
-        // «Numer boczny» — the internal MAGTRANS designation. Dropped for the
+        // «Numer boczny» — the internal myfloat designation. Dropped for the
         // carrier-self viewer (`hideCarrier`): a carrier must never see the
         // internal side-number (§6.15 carrier-self hide, same rule as the
         // §12.3.2 status rows / §12.7 episode history / CarrierFleetPanel).

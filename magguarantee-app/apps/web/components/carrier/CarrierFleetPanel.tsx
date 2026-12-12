@@ -246,7 +246,7 @@ export function CarrierFleetPanel() {
             <span className="text-text-sub">—</span>
           ),
       },
-      // «Numer boczny» column removed (§12.8) — the internal MAGTRANS
+      // «Numer boczny» column removed (§12.8) — the internal myfloat
       // designation must never surface to a carrier (same gating as the
       // §12.3.2 status rows / §12.7 episode history / vehicle detail modal).
       {

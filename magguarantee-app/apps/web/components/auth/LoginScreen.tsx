@@ -1,5 +1,5 @@
 // Full-screen wrapper for `/login` and `/login/verify`. Provides:
-//   * MAGTRANS logo top-left (linking back to example.com).
+//   * myfloat logo top-left (linking back to example.com).
 //   * Two decorative radial-gradient ornaments (brand-coloured glow corners).
 //   * Theme + language toggles in fixed corners.
 //   * Centred card slot.
@@ -24,10 +24,11 @@ export function LoginScreen({ children }: { children: React.ReactNode }) {
         className="absolute top-6 left-8 z-20 sm:top-4 sm:left-4 transition-opacity hover:opacity-80"
       >
         <Image
-          src="/logo.png"
-          alt="MAGTRANS"
-          width={240}
-          height={64}
+          src="/logo.svg"
+          alt="myfloat"
+          width={160}
+          height={48}
+          unoptimized
           priority
           className="h-13 sm:h-10 w-auto drop-shadow-sm dark:brightness-110"
         />

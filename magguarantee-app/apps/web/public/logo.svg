@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48" role="img" aria-label="myfloat">
+  <rect x="2" y="6" width="36" height="36" rx="9" fill="#dc2626"/>
+  <path d="M11 33V17h13M11 25h10" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="48" y="34" fill="#dc2626" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" letter-spacing="-0.5">myfloat</text>
+</svg>

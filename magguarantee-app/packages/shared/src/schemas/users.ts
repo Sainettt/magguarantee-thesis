@@ -22,7 +22,7 @@ import {
 /**
  * Login slug — unique human-readable identifier. Allowed chars: letters,
  * digits, dot, hyphen, underscore. We deliberately keep this lax (the legacy
- * codebase has logins like `lukasz.nowak`, `magtrans-admin`) and rely on the
+ * codebase has logins like `lukasz.nowak`, `myfloat-admin`) and rely on the
  * DB unique constraint for collision checks.
  */
 const LoginSchema = z

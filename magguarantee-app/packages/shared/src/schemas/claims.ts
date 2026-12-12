@@ -151,7 +151,7 @@ function datesWellOrdered(v: {
  * - `plannerId`/`opiekunId` are derived server-side from the vehicle's planner
  *   and the carrier's opiekun — clients do not send them.
  * - `orderNumber` / `orderDate` are intentionally NOT in the submit DTO —
- *   they are MAGTRANS-internal and assigned by the verifier when transitioning
+ *   they are myfloat-internal and assigned by the verifier when transitioning
  *   to ZAAKCEPTOWANO. Carrier-side submit always persists NULL.
  *
  * ⚠️ REWORK 2026-07-30 — the carrier declares the FACTS again.
@@ -733,7 +733,7 @@ export const ClaimDtoSchema = z.object({
    *   `origPaymentEur` — what the carrier originally asked for (frozen at
    *                      submit, see below);
    *   `paymentEur`     — the km-calc AFTER the verifier's corrections;
-   *   `amountApproved` — what MAGTRANS actually pays (only once ZAAKCEPTOWANO).
+   *   `amountApproved` — what myfloat actually pays (only once ZAAKCEPTOWANO).
    * The old `amountRequested` field was removed with the 2026-07-26 column drop
    * — it was a byte-for-byte mirror of `paymentEur`, and surfacing it as
    * «Wnioskowana» misrepresented the post-verification figure as the request.
@@ -747,7 +747,7 @@ export const ClaimDtoSchema = z.object({
    *  - `reklamacjaText`        — the carrier's justification (`tresc`).
    *  - `reklamacjaAmount`      — the kwota the carrier asked for; on an UZNANA
    *    outcome this EXACT figure is what gets paid (staff no longer set one).
-   *  - `reklamacjaResponse`    — MAGTRANS' answer; REQUIRED on `ODRZUCONA`.
+   *  - `reklamacjaResponse`    — myfloat' answer; REQUIRED on `ODRZUCONA`.
    *  - `reklamacjaResolution`  — the OUTCOME. `null` = never filed OR still
    *    pending; pending ⇔ `status === 'REKLAMACJA'`. **Never** derive the outcome
    *    from `status`: the decision rolls `status` back to

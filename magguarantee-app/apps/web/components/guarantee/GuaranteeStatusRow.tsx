@@ -10,7 +10,7 @@
 // and no long PL state string competing for the row's width budget. This is the
 // structural fix for the v1 overflow.
 //
-// Carrier-only surface: the internal MAGTRANS `sideNumber` is NEVER rendered
+// Carrier-only surface: the internal myfloat `sideNumber` is NEVER rendered
 // here (no slot, nothing to gate) — see the §12.3.2 sideNumber-gating rule.
 //
 // The `ok_active` (W trasie) variant diverges: no deadline, no countdown (the

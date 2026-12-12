@@ -1679,7 +1679,7 @@
           "text": "Treść reklamacji",
           "orderNumber": "Nr zlecenia",
           "decidedAt": "Data rozpatrzenia",
-          "response": "Odpowiedź MAGTRANS"
+          "response": "Odpowiedź myfloat"
         }
       },
       "form": {

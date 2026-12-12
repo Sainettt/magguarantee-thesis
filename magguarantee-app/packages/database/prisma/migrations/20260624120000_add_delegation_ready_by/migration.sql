@@ -1,5 +1,5 @@
 -- Phase 7 follow-up — record the eksport who marked an outing `gotowy` (ready).
--- Surfaced in the delegation modal as the "zweryfikowany" actor (in MAGTRANS the
+-- Surfaced in the delegation modal as the "zweryfikowany" actor (in myfloat the
 -- export coordinator readying the load IS the verification step). Stamped in
 -- DelegationsService.markReady on the forward flip; NULL until then.
 

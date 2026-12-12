@@ -17,7 +17,7 @@ const dmSans = DM_Sans({
 
 export const metadata: Metadata = {
   title: 'MAGGuarantee',
-  description: 'Kilometer guarantee management for MAGTRANS',
+  description: 'Kilometer guarantee management for myfloat',
 };
 
 export default async function RootLayout({

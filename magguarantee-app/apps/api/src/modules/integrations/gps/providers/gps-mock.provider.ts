@@ -15,7 +15,7 @@ const LNG_MIN = 14;
 const LNG_MAX = 24;
 
 /**
- * Deterministic GPS provider used while MAGTRANS finalises real API access.
+ * Deterministic GPS provider used while myfloat finalises real API access.
  *
  * Properties:
  *  - Same `plateNumber` ⇒ same centroid (computed via djb2 hash of the plate).
