@@ -34,6 +34,9 @@ cp apps/api/.env.example apps/api/.env
 cp apps/web/.env.example apps/web/.env.local
 cp packages/database/.env.example packages/database/.env
 
+# apps/api/.env: wpisz JWT_ACCESS_SECRET i JWT_REFRESH_SECRET (dwa różne, min. 32 znaki),
+# np. z `openssl rand -hex 32`
+
 npm install
 docker compose -p magguarantee-thesis up -d   # Postgres, Redis, Mailhog, MinIO
 npm run db:generate
@@ -60,6 +63,17 @@ Hasło dla wszystkich: `Test1234!`. Kod logowania 2FA trafia do Mailhog.
 | `przewoznik1` | przewoźnik |
 | `eksport1` | eksport |
 | `weryfikator1` | weryfikator kilometrów |
+
+Nowe wyjazdy `przewoznik1` zgłosi dopiero po wgraniu dokumentów firmy
+(„Ubezpieczenie/OCP” i „CEIDG”) przez `opiekun1`.
+
+## Logowanie Google (opcjonalne)
+
+Przycisk pojawia się po ustawieniu tego samego identyfikatora klienta OAuth
+(typ *Web application*, dozwolone źródło `http://localhost:3000`) w
+`GOOGLE_OAUTH_CLIENT_ID` (`apps/api/.env`) i `NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID`
+(`apps/web/.env.local`). Zaloguje się pracownik, którego konto ma ten sam
+adres e-mail; `SSO_ALLOWED_HD` ogranicza logowanie do jednej domeny firmowej.
 
 ## Testy
 

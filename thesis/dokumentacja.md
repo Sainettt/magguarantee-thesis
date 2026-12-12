@@ -26,7 +26,7 @@ Celem projektu jest zbudowanie od podstaw kompletnej aplikacji, która:
 - zapisuje każdą operację zmieniającą dane w dzienniku audytu, atomowo
   z samą zmianą,
 - chroni dostęp logowaniem dwuskładnikowym (hasło + kod e-mail)
-  i tokenami JWT,
+  lub kontem Google (pracownicy) oraz tokenami JWT,
 - działa w kontenerach na jednym serwerze VPS z automatycznym wdrożeniem
   z GitHub Actions.
 
@@ -46,7 +46,7 @@ i **wniosek** o gwarancję.
 2. Po powrocie przewoźnik składa wniosek: wskazuje wyjazd, okres, godziny
    i przebieg. System liczy dni robocze (bez niedziel, świąt i zakazów
    ruchu w UE, z Wielkanocą, z dniami ułamkowymi na brzegach okresu
-   i zaliczanymi sobotami), mnoży je przez miesięczny limit km/dzień
+   i zaliczanymi sobotami), mnoży je przez tygodniowy limit km/dzień
    i ważoną stawkę EUR/km, po czym wyznacza dopłatę.
 3. Pracownik weryfikuje wniosek z podglądem przeliczenia na żywo
    i zapisuje weryfikację. Jeżeli kwota przekracza próg zależny od długości
@@ -57,15 +57,18 @@ i **wniosek** o gwarancję.
    dotyczącą wyłącznie kwoty.
 
 Wokół tego rdzenia działają: kartoteki floty (przewoźnicy, pojazdy,
-naczepy, kierowcy, załączniki w magazynie S3), miesięczne limity i stawki,
-panel KPI, raport tygodniowy, cykliczne alerty (SLA weryfikacji, watchdog
-gwarancji) oraz interfejs w języku polskim i angielskim.
+naczepy, kierowcy, załączniki w magazynie S3) z terminami ważności
+dokumentów i oznaczeniem brakujących danych, rejestr urządzeń GPS,
+tygodniowe limity i stawki, import dziennych przebiegów z raportu systemu
+Frame, kontrola floty dla opiekuna, panel KPI, raport tygodniowy, cykliczne
+alerty (SLA weryfikacji, watchdog gwarancji, wygasające dokumenty, niski
+przebieg) oraz interfejs w języku polskim i angielskim.
 
-Stan projektu na dzień zamrożenia (tag `praca-dyplomowa`, 17.08.2026):
-662 pliki TypeScript (ok. 123 tys. linii, w tym ok. 31 tys. w testach),
-102 pliki testów, 22 modele i 20 typów wyliczeniowych Prisma, 53 migracje
-bazy danych, 26 kontrolerów i 133 endpointy REST, 48 stron Next.js,
-20 szablonów e-mail, 215 commitów (28.04–17.08.2026).
+Stan projektu na 12.12.2026: 1687 plików TypeScript (ok. 367 tys. linii,
+w tym ok. 155 tys. w testach), 530 plików testów, 29 modeli i 32 typy
+wyliczeniowe Prisma, 86 migracji bazy danych, 37 kontrolerów i 194 endpointy
+REST, 58 stron Next.js, 28 szablonów e-mail, 538 commitów
+(28.04–11.12.2026).
 
 %%CELL Analiza konkurencji%%
 
@@ -108,12 +111,12 @@ Wniosek: tylko system dedykowany pokrywa pełny proces gwarancji bez
 licencji per użytkownik i z pełną kontrolą nad formułą oraz danymi; koszt
 własnego rozwoju jest akceptowalny, bo proces jest stabilny i specyficzny
 dla firmy. TMS i telematyka pozostają źródłami danych, nie konkurencją.
-Architektura MAGGuarantee przewiduje taką integrację (pole `source = gps`
-w dziennych przebiegach pojazdu).
+Pierwsza taka integracja już działa: weryfikator wczytuje dzienne przebiegi
+z raportu GPS systemu Frame (plik `.xlsx`).
 
 %%CELL Wykaz zastosowanych technologii%%
 
-Wersje według `package.json` i obrazów Docker na dzień zamrożenia:
+Wersje według `package.json` i obrazów Docker na 12.12.2026:
 
 - Node.js 20 LTS (obraz `node:20-alpine`), TypeScript 5.9
 - NestJS 10.4 (backend)
@@ -124,7 +127,8 @@ Wersje według `package.json` i obrazów Docker na dzień zamrożenia:
 - TanStack Query 5, React Hook Form 7, Zod 3.25 (stan, formularze,
   walidacja)
 - next-intl 3 (PL/EN)
-- Passport JWT 4, @nestjs/jwt 11, bcrypt (uwierzytelnianie)
+- Passport JWT 4, @nestjs/jwt 11, bcrypt, google-auth-library 10
+  (uwierzytelnianie)
 - Nodemailer 8, React Email 1, Gmail API (e-mail)
 - AWS SDK v3 / S3 (MinIO w środowisku dev) (pliki)
 - Jest 29 (api), Vitest 2 (shared, web) (testy)
@@ -147,27 +151,27 @@ i pakiety współdzielone są pisane w jednym języku, więc schematy Zod
 i logika domenowa są importowane po obu stronach. Typy DTO wyprowadza
 `z.infer`, bez osobnej specyfikacji OpenAPI; API i formularze nie mogą
 się rozjechać, bo nie przeszłoby to kompilacji. W aplikacji web pakiet
-współdzielony importuje 148 plików, a 18 formularzy używa tych samych
+współdzielony importuje 370 plików, a 28 plików z formularzami używa tych samych
 schematów przez `zodResolver`.
 
 *NestJS* zamiast gołego Express lub Fastify: wymagania przekrojowe
-projektu (role, własność danych przewoźnika, audyt, walidacja) mapują się
+projektu (uprawnienia, własność danych przewoźnika, audyt, walidacja) mapują się
 wprost na dekoratory, guardy, interceptory i pipe'y. Kontroler deklaruje
-`@Roles(...)` i `@Audit(...)`, a reguły działają jednolicie dla 133
-endpointów.
+`@RequirePermission(...)` i `@Audit(...)`, a reguły działają jednolicie
+dla 194 endpointów.
 
 *Prisma + PostgreSQL*: Prisma daje typowany klient i migracje
-w repozytorium (53 migracje). PostgreSQL daje transakcje interaktywne,
+w repozytorium (86 migracji). PostgreSQL daje transakcje interaktywne,
 typ `Decimal` dla kwot (pieniądze nigdy nie są liczbą
 zmiennoprzecinkową), `JSONB` dla rozbicia obliczeń i wpisów audytu oraz
-ograniczenia w bazie (jeden wniosek na wyjazd, jedna stawka na miesiąc).
+ograniczenia w bazie (jeden wniosek na wyjazd, jedna stawka na tydzień).
 Model danych jest silnie relacyjny, więc baza relacyjna była naturalnym
 wyborem.
 
 *Redis + BullMQ*: Redis przechowuje kody 2FA z czasem życia, liczniki prób
 i blokady. BullMQ obsługuje kolejkę e-mail z ponawianiem oraz zadania
-cykliczne (digest SLA weryfikacji, raport tygodniowy, watchdog gwarancji,
-alert o usunięciu pojazdu).
+cykliczne (między innymi digest SLA weryfikacji, raport tygodniowy, watchdog
+gwarancji i alert o wygasających dokumentach).
 
 *Next.js 15 + Tailwind + shadcn/ui*: grupy tras App Routera dają osobny
 layout dla każdej roli. Tailwind i komponenty shadcn (kod we własnym
@@ -197,12 +201,12 @@ Aplikacja jest monorepo npm workspaces z czterema pakietami; kontrakt API żyje 
 
 ```
 magguarantee-app/
-├── apps/api            NestJS: 29 modułów, 26 kontrolerów, 133 endpointy REST
-├── apps/web            Next.js: 48 stron w grupach tras (public, carrier, employee,
+├── apps/api            NestJS: 55 modułów, 37 kontrolerów, 194 endpointy REST
+├── apps/web            Next.js: 58 stron w grupach tras (public, carrier, employee,
 │                       weryfikator, planista, dyspozytor, eksport)
 ├── packages/shared     schematy Zod (DTO), logika domenowa: km-calc, kalendarz UE,
 │                       reguły wniosku i reklamacji
-└── packages/database   Prisma: schema (22 modele), 53 migracje, seed
+└── packages/database   Prisma: schema (29 modeli), 86 migracji, seed
 ```
 
 ![Rys. 1. Architektura systemu: cztery pakiety monorepo i usługi zewnętrzne. Pakiet `shared` jest importowany zarówno przez przeglądarkę, jak i przez API.](img/rys-architektura.png){width=16cm}
@@ -221,12 +225,12 @@ export const SubmitClaimSchema = z.object({
   timeTo: HhMmSchema,
   mileage: MileageSchema,     // > 0, limit średniodobowy
   comment: z.string().max(2_000).optional(),
-});
+}).strict();
 export type SubmitClaimDto = z.infer<typeof SubmitClaimSchema>;
 ```
 
 ```ts
-// apps/api/src/common/pipes/zod-validation.pipe.ts
+// apps/api/src/common/pipes/zod-validation.pipe.ts (fragment)
 @Injectable()
 export class ZodValidationPipe<T> implements PipeTransform<unknown, T> {
   constructor(private readonly schema: ZodSchema<T>) {}
@@ -251,30 +255,31 @@ Po stronie web ten sam schemat trafia do `useForm({ resolver: zodResolver(Submit
 
 ## 2.2. Model danych
 
-Schemat Prisma ma 22 modele; kwoty i kilometry są typu `Decimal`, a kluczowe reguły biznesowe egzekwuje baza danych, nie tylko kod.
+Schemat Prisma ma 29 modeli; kwoty i kilometry są typu `Decimal`, a kluczowe reguły biznesowe egzekwuje baza danych, nie tylko kod.
 
-Główne encje: `User` (rola z enum o 8 wartościach), `Carrier` i jego flota (`Vehicle`, `Driver`, `Trailer`, każde z załącznikami w S3), `Delegation` (wyjazd), `Claim` (wniosek), `VehicleDailyKm` (dzienny przebieg), `MonthlyLimit` (limit i stawka na miesiąc), `AuditLog`, `RefreshToken`, `ClaimSequence` (numeracja `GWA/NNN/MM/RR`), `EmailThread`, `AppConfig`, `Team`.
+Główne encje: `User` (rola z enum o 8 wartościach), `Carrier` i jego flota (`Vehicle`, `Driver`, `Trailer`, każde z załącznikami w S3), `Delegation` (wyjazd), `Claim` (wniosek), `VehicleDailyKm` (dzienny przebieg), `WeeklyLimit` (limit i stawka na tydzień ISO), `GpsDevice` (rejestr urządzeń GPS), `VehiclePlannerTransfer` (wniosek o przekazanie pojazdu między planistami), `AuditLog`, `RefreshToken`, `ClaimSequence` (numeracja `GWA/NNN/MM/RR`), `EmailThread`, `AppConfig`, `Team`.
 
 | Reguła biznesowa | Mechanizm w bazie |
 |---|---|
 | jeden wniosek na wyjazd | `Claim.delegationId @unique` |
-| jeden limit i jedna stawka na miesiąc | `MonthlyLimit @@unique([year, month])` |
+| jeden limit i jedna stawka na tydzień | `WeeklyLimit @@unique([isoYear, isoWeek])` |
 | jeden wpis przebiegu na pojazd i dzień | `VehicleDailyKm @@unique([vehicleId, date])` |
 | zaakceptowany wniosek ma numer i datę zlecenia | ograniczenie CHECK `claim_accepted_payment_complete` |
 | numer wniosku ciągły w miesiącu | `ClaimSequence` rezerwowany w transakcji |
 | usunięcie pojazdu nie psuje historii | `Claim.vehiclePlateSnapshot`, klucz obcy nullable |
+| dziennika audytu nie da się zmienić | wyzwalacz blokujący UPDATE i DELETE (`audit_log_append_only_guard`) |
 
 ```prisma
-model MonthlyLimit {
+model WeeklyLimit {
   id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  year          Int
-  month         Int                        // 1..12
-  kmPerDay      Decimal? @db.Decimal(8, 2)
+  isoYear       Int                        // rok według numeracji tygodni ISO
+  isoWeek       Int                        // 1..53
+  kmPerDay      Decimal? @db.Decimal(8, 2) // 0 = gwarancja wyłączona w tym tygodniu
   ratePerKm     Decimal? @db.Decimal(6, 4)
-  kmPerSaturday Decimal? @db.Decimal(8, 2) // NULL = soboty niezaliczane
+  kmPerSaturday Decimal? @db.Decimal(8, 2) // NULL lub 0 = sobota niezaliczana
 
-  @@unique([year, month])
-  @@map("monthly_limits")
+  @@unique([isoYear, isoWeek])
+  @@map("weekly_limits")
 }
 
 enum ClaimStatus {
@@ -286,70 +291,78 @@ enum ClaimStatus {
 }
 ```
 
-Schemat ewoluuje wyłącznie przez migracje (53 w repozytorium, tylko w przód). Przy wdrożeniu kontener API uruchamia `prisma migrate deploy`; środowisko deweloperskie startuje z pustej bazy i seeda.
+Schemat ewoluuje wyłącznie przez migracje (86 w repozytorium, tylko w przód). Przy wdrożeniu kontener API uruchamia `prisma migrate deploy`; środowisko deweloperskie startuje z pustej bazy i seeda.
 
 ## 2.3. Silnik obliczania gwarancji kilometrowej
 
-Funkcja `calcKmGwarantPerMonth` w pakiecie współdzielonym jest czysta i deterministyczna. API wywołuje ją w podglądzie (`POST /claims/preview`) i przy zapisie, więc kwota pokazana przewoźnikowi jest tą, która trafia do bazy.
+Funkcja `calcKmGwarant` w pakiecie współdzielonym jest czysta i deterministyczna. API wywołuje ją w podglądzie (`POST /claims/preview`) i przy zapisie, więc kwota pokazana przewoźnikowi jest tą, która trafia do bazy.
 
 $$
-km_{gwar} = \sum_{m} \left( d_m \cdot L_m + s_m \cdot S_m \right), \qquad
-\bar{r} = \frac{\sum_{m} km_m \cdot r_m}{\sum_{m} km_m}, \qquad
+km_{gwar} = \sum_{t} \left( d_t \cdot L_t + s_t \cdot S_t \right), \qquad
+\bar{r} = \frac{\sum_{t} km_t \cdot r_t}{\sum_{t} km_t}, \qquad
 D = \max\left(0,\; km_{gwar} - P\right) \cdot \bar{r}
 $$
 
-gdzie dla miesiąca $m$: $d_m$ to dni robocze (mogą być ułamkowe), $L_m$ to limit km na dzień, $s_m$ to liczba zaliczonych sobót, $S_m$ to km za sobotę, $r_m$ to stawka EUR/km, $P$ to przebieg zgłoszony, a $D$ to dopłata.
+gdzie dla tygodnia ISO $t$: $d_t$ to dni robocze (mogą być ułamkowe), $L_t$ to limit km na dzień, $s_t$ to zaliczona sobota (0 lub 1), $S_t$ to km za sobotę, $r_t$ to stawka EUR/km, $P$ to przebieg zgłoszony, a $D$ to dopłata.
 
 Reguły liczenia dni:
 
-- niedziele nigdy; soboty tylko 1., 3. i 5. w miesiącu kalendarzowym i tylko gdy miesiąc ma `kmPerSaturday > 0`;
+- niedziele nigdy; sobota tylko wtedy, gdy jej tydzień ma `kmPerSaturday > 0`, zawsze jako cały dzień;
 - święta i zakazy ruchu w UE z `getEUBanDays`, Wielkanoc i Poniedziałek Wielkanocny z `calcEaster` (algorytm Gaussa);
 - dzień brzegowy liczony proporcją godzin (`timeFrom`, `timeTo`): start o 12:00 daje 0,5 dnia;
-- korekta `hoursAdjusted` (postój, serwis) zmniejsza tylko część dni roboczych, proporcjonalnie między miesiącami;
-- brak limitu dla miesiąca daje wartości domyślne; błędna data lub zakres odwrócony daje pusty wynik, funkcja nigdy nie rzuca wyjątku.
+- korekta `hoursAdjusted` (postój, serwis) zmniejsza tylko część dni roboczych, proporcjonalnie między tygodniami z włączoną gwarancją;
+- brak limitu dla tygodnia daje wartości domyślne (540 km/dzień, 0,5 EUR/km), a limit 0 oznacza świadomie wyłączoną gwarancję; okres z wyłączonym tygodniem rozlicza się według dziennej tablicy km weryfikatora, a nie przebiegu zgłoszonego;
+- błędna data lub zakres odwrócony daje pusty wynik, funkcja nigdy nie rzuca wyjątku.
 
 ```ts
-// packages/shared/src/domain/km-calc.ts (fragment pętli po dniach okresu)
-const dow = cur.getDay();
-const banLabel = banDays.get(dateKey);            // święto lub zakaz ruchu UE
+// packages/shared/src/domain/km-calc.ts (fragment: zaliczenie jednego dnia)
+const weekday = isoWeekdayOfDayNumber(day);
+if (weekday === 7) return 0;                      // niedziela: nigdy nie liczona
 
-if (dow === 0) {
-  // niedziela: nigdy nie liczona
-} else if (dow === 6) {
-  if (acc.kmPerSaturday > 0) {
-    const qualifies = weekdayOrdinalInMonth(curD) % 2 === 1;   // 1., 3., 5. sobota
-    if (qualifies) {
-      if (banLabel !== undefined) acc.excludedDays.push({ date: dateKey, label: banLabel });
-      else { acc.saturdaysCounted += 1; credited = 1; }
-    }
+const date = isoFromDayNumber(day);
+const banLabel = ctx.banDays.get(date);           // święto lub zakaz ruchu UE
+
+if (weekday === 6) {
+  if (acc.kmPerSaturday <= 0) return 0;           // tydzień bez gwarancji soboty
+  if (banLabel !== undefined) {
+    acc.excludedDays.push({ date, label: banLabel });
+    return 0;
   }
-} else if (banLabel !== undefined) {
-  acc.excludedDays.push({ date: dateKey, label: banLabel });
-} else {
-  const fraction = fractionForDay({ isFirst, isLast, isSingle, hStart, hStop });
-  acc.rawDays += fraction;                        // dzień brzegowy = ułamek dnia
-  credited = fraction;
+  acc.saturdaysCounted = 1;
+  acc.saturdayDays.push(date);
+  return 1;                                       // zawsze cały dzień
 }
+
+if (banLabel !== undefined) {
+  acc.excludedDays.push({ date, label: banLabel });
+  return 0;
+}
+const fraction = fractionForDay(
+  day === ctx.startDay, day === ctx.endDay, ctx.hStart, ctx.hStop);
+acc.rawDays += fraction;                          // dzień brzegowy = ułamek dnia
+return fraction;
 ```
 
-Wynik zawiera `totalDays`, `kmGuaranteed`, `ratePerKmEffective` oraz `breakdown[]` z rozbiciem na miesiące i listą wykluczonych dni z etykietami, którą widzi weryfikator.
+Wynik zawiera `totalDays`, `kmGuaranteed`, `ratePerKmEffective` oraz `breakdown[]` z rozbiciem na tygodnie i listą wykluczonych dni z etykietami, którą widzi weryfikator.
 
-**Testy.** Dane produkcyjne nie istnieją, więc silnik pokrywa 57 ręcznie napisanych przypadków w 15 grupach (pełny miesiąc, miesiąc częściowy, ważona stawka między miesiącami, przełom roku, Wielkanoc, święta PL/UE, jeden dzień, zakres pusty lub odwrócony, dni ułamkowe, korekta godzin, brak limitu, wykluczone dni, zaliczane soboty, dni brzegowe). Przykłady przypadków:
+**Testy.** Dane produkcyjne nie istnieją, więc silnik pokrywa 41 ręcznie napisanych przypadków w 15 grupach (pełne i niepełne tygodnie, tydzień na przełomie miesięcy i lat ISO, sobota tygodnia, Wielkanoc, dni ułamkowe, korekta godzin, wartości domyślne i wyłączone tygodnie, długie okresy, błędne dane, niezmienniki sum, niezależność od strefy czasowej). Przykłady przypadków:
 
-- `Jan 1-15 2026: 9 working days (1 Jan excluded as Nowy Rok)`
-- `Apr 1-10 2026: Easter Sunday Apr 5, Good Friday Apr 3, Mon Apr 6 excluded`
-- `Jan 21 - Feb 7 2026 with 0.5 vs 0.6 EUR/km` (stawka ważona)
-- `first day starts at 12:00: fraction 0.5 on the first working day`
+- `Easter 2026 (05.04): Good Friday in W14, Easter Monday in W15`
+- `adjacent weeks with different limits: W26 500 @0.5, W27 (June/July) 600 @0.6` (stawka ważona)
+- `single weekday 08:00–20:00 ⇒ (20 − 8) / 24 = 0.5 day`
+- `kmPerDay 0 is a deliberate switch-off, NOT the fallback`
 
-Cały pakiet współdzielony ma 434 przypadki testowe w 15 plikach (Vitest); API ma osobne testy jednostkowe i e2e w Jest (wyniki w rozdziale 4).
+Cały pakiet współdzielony ma 2389 przypadków testowych w 58 plikach (Vitest); API ma osobne testy jednostkowe i e2e w Jest (wyniki w rozdziale 4).
 
 ## 2.4. Uwierzytelnianie i kontrola dostępu
 
-Logowanie jest dwuetapowe, sesja opiera się na parze tokenów JWT, a dostęp do endpointów kontrolują trzy guardy.
+Logowanie hasłem jest dwuetapowe, pracownicy mogą też użyć konta Google, sesja opiera się na parze tokenów JWT, a dostęp do endpointów kontrolują uprawnienia i własność danych.
 
 1. `POST /auth/login`: login i hasło (bcrypt). Dla istniejącego użytkownika serwis generuje 6-cyfrowy kod (`crypto.randomInt`), zapisuje go w Redis z TTL 600 s pod tokenem sesji i wysyła e-mailem. Dla nieistniejącego loginu wydaje token-wabik, który zachowuje się identycznie, więc odpowiedź nie zdradza, czy konto istnieje.
 2. `POST /auth/verify-code`: po 5 błędnych próbach sesja jest blokowana na 300 s (HTTP 423). Poprawny kod zwraca krótki access token i refresh token zapisany w tabeli `refresh_tokens` (oba w ciasteczkach `httpOnly`).
 3. `POST /auth/refresh`: rotacja w transakcji. Ponowne użycie zużytego tokenu jest traktowane jako kradzież i unieważnia wszystkie sesje użytkownika.
+
+4. `POST /auth/google`: logowanie kontem Google (tylko pracownicy, bez kodu e-mail). API sprawdza podpis i odbiorcę tokenu ID, potwierdzony adres oraz, jeśli jest skonfigurowana, domenę firmy. Konto musi wcześniej założyć administrator z tym samym adresem e-mail; opcjonalnie konta i role może dostarczać zewnętrzny katalog pracowników. Dla przewoźników ta droga jest zamknięta.
 
 ```
 2fa:code:{sessionToken}      -> kod (TTL 600 s)
@@ -359,30 +372,31 @@ Logowanie jest dwuetapowe, sesja opiera się na parze tokenów JWT, a dostęp do
 2fa:resend:{sessionToken}    -> ograniczenie ponownej wysyłki (60 s)
 ```
 
-Guardy: `JwtAuthGuard` jest globalny (wyjątki oznacza `@Public()`), `RolesGuard` czyta metadane `@Roles(...)`, a `CarrierOwnershipGuard` z dekoratorem `@CarrierOwns(...)` pilnuje, by przewoźnik widział tylko swoje dane, a opiekun tylko swoich przewoźników.
+Guardy: `JwtAuthGuard` i `PermissionsGuard` są globalne (wyjątki oznacza `@Public()`), a `CarrierOwnershipGuard` z dekoratorem `@CarrierOwns(...)` i jego odpowiednik dla opiekuna pilnują, by przewoźnik widział tylko swoje dane, a opiekun tylko swoich przewoźników.
+
+Rola nie jest sprawdzana bezpośrednio: wyznacza zbiór uprawnień z katalogu 57 pozycji (np. `claims.submit`, `km.verify`) w pakiecie współdzielonym. Administrator może dodać lub odebrać wybrane uprawnienia pojedynczemu użytkownikowi; w ten sposób przewoźnik otrzymuje na przykład zakładkę „Dokumenty”. Endpoint bez zadeklarowanego uprawnienia jest niedostępny dla wszystkich.
 
 ```ts
-// apps/api/src/modules/auth/guards/roles.guard.ts (fragment)
-@Injectable()
-export class RolesGuard implements CanActivate {
-  constructor(private readonly reflector: Reflector) {}
+// apps/api/src/modules/auth/guards/permissions.guard.ts (fragment)
+canActivate(context: ExecutionContext): boolean {
+  const targets = [context.getHandler(), context.getClass()];
+  if (this.reflector.getAllAndOverride(IS_PUBLIC_KEY, targets)) return true;
 
-  canActivate(context: ExecutionContext): boolean {
-    const required = this.reflector.getAllAndOverride<Role[] | undefined>(
-      ROLES_METADATA_KEY, [context.getHandler(), context.getClass()]);
-    if (!required || required.length === 0) return true;   // brak @Roles: przepuść
-    const user = context.switchToHttp().getRequest<{ user?: AuthUser }>().user;
-    if (!user) throw new ForbiddenException('Brak uprawnień');
-    if (!required.includes(user.role)) throw new ForbiddenException('Brak uprawnień dla tej roli');
-    return true;
-  }
+  const user = context.switchToHttp().getRequest<{ user?: unknown }>().user;
+  const sessionOnly = this.reflector.getAllAndOverride<unknown>(AUTHENTICATED_ONLY_KEY, targets);
+  if (isDeclared(sessionOnly)) return this.allowSession(context, user);
+
+  const required = this.reflector.getAllAndOverride<unknown>(PERMISSIONS_METADATA_KEY, targets);
+  if (isDeclared(required)) return this.allowAnyOf(context, user, required);
+
+  throw new ForbiddenException(FORBIDDEN_NO_USER_MESSAGE);   // brak deklaracji: odmowa
 }
 ```
 
 ```ts
 // apps/api/src/modules/claims/claims.controller.ts (fragment)
 @Post()
-@Roles('przewoznik')
+@RequirePermission('claims.submit')
 @CarrierOwns('delegationId', 'body', 'delegationId')
 @Audit({
   action: 'submitClaim', targetType: 'Claim', manualTransaction: true,
@@ -421,11 +435,12 @@ Oba procesy są maszynami stanów, a ich reguły egzekwuje API kodami błędów 
 
 ![Rys. 2. Maszyny stanów wyjazdu (delegacji) i wniosku. Stany i przejścia odpowiadają typom `DelegationStatus` i `ClaimStatus` oraz akcjom kontrolerów `delegations` i `claims`.](img/rys-stany.png){width=16cm}
 
-Przewoźnik może złożyć wniosek dopiero po oznaczeniu wyjazdu jako `zjechał`; kwota powyżej progu wstrzymuje decyzję do potwierdzenia, a reklamacja po rozpatrzeniu wraca do statusu sprzed niej. Wyjazd przechodzi stany `zgłoszony` (rejestracja przez przewoźnika), `gotowy` (nadanie numeru zlecenia spedycyjnego), `w trasie` i `zjechał` (oba stemplowane przez weryfikatora faktycznym czasem wyjazdu i powrotu); każdy aktywny wyjazd można anulować.
+Przewoźnik może złożyć wniosek dopiero po oznaczeniu wyjazdu jako `zjechał`; kwota powyżej progu wstrzymuje decyzję do potwierdzenia, a reklamacja po rozpatrzeniu wraca do statusu sprzed niej. Wyjazd przechodzi stany `zgłoszony` (rejestracja przez przewoźnika), `gotowy` (nadanie numeru zlecenia spedycyjnego), `w trasie` i `zjechał` (oba stemplowane przez weryfikatora faktycznym czasem wyjazdu i powrotu); każdy aktywny wyjazd można anulować. Nowy wyjazd jest odrzucany (HTTP 409), gdy ciągnik, naczepa lub kierowca ma już inny aktywny wyjazd. Przy wyjeździe system zapisuje migawki warunków gwarancji, więc późniejsza zmiana dokumentów nie zmienia prawa do wniosku.
 
 Reguły wniosku:
 
 - wniosek tylko dla wyjazdu w stanie `zjechał` i tylko jeden na wyjazd;
+- w chwili wyjazdu pojazd musiał być objęty porozumieniem i mieć urządzenie GPS, a wyjazd musiał być zgłoszony z wymaganym wyprzedzeniem (domyślnie 48 h);
 - `dateStart` nie wcześniej niż zgłoszony wyjazd (`CLAIM_DATE_BEFORE_DEPARTURE`); termin złożenia (7 dni) liczony od faktycznego powrotu zapisanego przez weryfikatora, nie od daty wpisanej przez przewoźnika; okres musi obejmować co najmniej 10 dni roboczych, a kolejny wniosek na ten sam pojazd jest możliwy po 6 dniach;
 - zapis weryfikacji z dopłatą powyżej progu przenosi wniosek automatycznie do `OCZEKUJE_NA_AUTORYZACJE` i wysyła e-mail do osoby decyzyjnej; decyzja jest zablokowana (`CLAIM_AUTHORIZATION_REQUIRED`) do wgrania zrzutu ekranu potwierdzenia, a korekta poniżej progu zdejmuje blokadę;
 - reklamacja: jedna na zawsze, tylko na wniosek rozpatrzony, w 48 h od decyzji, wyłącznie o kwotę i uzasadnienie; po decyzji o reklamacji wniosek wraca do statusu sprzed niej, a wynik zapisuje `reklamacjaResolution` (`UZNANA` lub `ODRZUCONA`).
@@ -460,22 +475,23 @@ Formuła żyje w jednym miejscu (`getReklamacjaEligibility` w pakiecie współdz
 
 Cała komunikacja wychodząca przechodzi przez kolejkę BullMQ, a szablony wiadomości są komponentami React.
 
-- 20 szablonów React Email (kod logowania, złożenie i decyzja wniosku, prośba o autoryzację, reklamacja, digest SLA, raport tygodniowy, zdarzenia konta) ze wspólnym `MailLayout` i motywem kolorów zależnym od statusu.
+- 28 szablonów React Email (kod logowania, złożenie i decyzja wniosku, prośba o autoryzację, reklamacja, digest SLA, raport tygodniowy, zdarzenia konta) ze wspólnym `MailLayout` i motywem kolorów zależnym od statusu.
 - Wysyłka przez Gmail API (Nodemailer) z wątkowaniem: wiadomości o jednym wniosku trafiają do jednego wątku (`EmailThread`, nagłówek `In-Reply-To`). W środowisku deweloperskim odbiorcą jest Mailhog (SMTP).
 - `email-send.processor.ts` to worker BullMQ z ponawianiem; wysyłka nie blokuje odpowiedzi HTTP.
-- Cztery zadania cykliczne (`@Cron`): digest SLA weryfikacji (wnioski czekające zbyt długo), raport tygodniowy, watchdog gwarancji (pojazdy bez przebiegu w dni robocze) i alert o usunięciu pojazdu. Przygotowany jest też harmonogram pobierania pozycji GPS pod przyszłą integrację z telematyką.
+- Osiem zadań cyklicznych (`@Cron`): digest SLA weryfikacji, raport tygodniowy, watchdog gwarancji (pojazdy bez wyjazdu), alert o usunięciu pojazdu, alert o wygasających dokumentach, alert o niskim przebiegu, anulowanie niezrealizowanych zgłoszeń wyjazdu i czyszczenie wygasłych tokenów.
+- Dzienne przebiegi weryfikator importuje z raportu eksploatacji systemu Frame (`.xlsx`, jeden dzień). System dopasowuje wiersze po numerze urządzenia GPS, pokazuje podgląd z konfliktami i dopiero po zatwierdzeniu zapisuje dane w jednej transakcji z wpisem audytu (rys. 16).
 
 # 3. Zrzuty ekranu, wizualizacje
 
-Zrzuty pochodzą z uruchomionej lokalnie wersji oznaczonej tagiem `praca-dyplomowa` (dane testowe z seeda, przeglądarka 1440×900, motyw jasny, język polski). Kolejność odpowiada cyklowi życia wniosku.
+Zrzuty pochodzą z uruchomionej lokalnie wersji z 12.12.2026 (dane testowe, przeglądarka 1440×900, motyw jasny, język polski). Rysunki 3–13 odpowiadają cyklowi życia wniosku, a 14–16 pokazują pozostałe panele.
 
 ![Rys. 3. Logowanie dwuetapowe: formularz loginu i hasła (po lewej) oraz ekran wpisywania 6-cyfrowego kodu wysłanego e-mailem (po prawej). Adres odbiorcy jest maskowany, kod ważny 10 minut.](img/rys-03-logowanie.png){width=12cm}
 
 ![Rys. 4. Panel przewoźnika: rejestracja nowego wyjazdu. Listy ciągnika, kierowcy i naczepy zawierają tylko flotę zalogowanego przewoźnika; kody pocztowe są walidowane per kraj przez schemat Zod z pakietu `shared`.](img/rys-04-nowy-wyjazd.png){width=12cm}
 
-![Rys. 5. Panel weryfikatora: tygodniowa tablica dziennych przebiegów ciągników. Zielone komórki to dni z przebiegiem, szare to postój; dzień bieżący i przyszłe są zablokowane. Dane zasilają późniejszą weryfikację wniosku.](img/rys-05-tablica-km.png){width=12cm}
+![Rys. 5. Panel weryfikatora: tygodniowa tablica dziennych przebiegów ciągników. Zielone komórki to dni z przebiegiem, pomarańczowe to dni poniżej progu km; dzień bieżący i przyszłe są zablokowane. Dane zasilają późniejszą weryfikację wniosku.](img/rys-05-tablica-km.png){width=12cm}
 
-![Rys. 6. Panel przewoźnika: nowy wniosek o gwarancję z podglądem obliczenia na żywo. Po wyborze zakończonego wyjazdu, okresu, godzin i przebiegu API zwraca km gwarantowane, różnicę, stawkę i dopłatę wraz z rozbiciem na miesiące i dni brzegowe.](img/rys-06-nowy-wniosek.png){width=12cm}
+![Rys. 6. Panel przewoźnika: nowy wniosek o gwarancję z podglądem obliczenia na żywo. Po wyborze zakończonego wyjazdu, okresu, godzin i przebiegu API zwraca km gwarantowane, różnicę, stawkę i dopłatę wraz z rozbiciem na tygodnie i dni brzegowe.](img/rys-06-nowy-wniosek.png){width=12cm}
 
 ![Rys. 7. Panel pracownika: lista wniosków z filtrami i statusami (weryfikacja, odrzucono, czeka na autoryzację, reklamacja w toku).](img/rys-07-lista-wnioskow.png){width=12cm}
 
@@ -483,7 +499,7 @@ Zrzuty pochodzą z uruchomionej lokalnie wersji oznaczonej tagiem `praca-dyplomo
 
 ![Rys. 9. Wniosek w stanie „Czeka na autoryzację”: dane weryfikacji są zablokowane do czasu wgrania potwierdzenia osoby decyzyjnej; widoczny stempel weryfikacji.](img/rys-09-autoryzacja.png){width=12cm}
 
-![Rys. 10. Widok wniosku po stronie przewoźnika po decyzji i złożeniu reklamacji: kwota zatwierdzona, kwota wnioskowana, rozbicie na miesiące oraz zaliczone soboty i dni brzegowe.](img/rys-10-reklamacja.png){width=12cm}
+![Rys. 10. Widok wniosku po stronie przewoźnika po uznanej reklamacji: historia wniosku z kwotami na każdym etapie oraz suma zatwierdzona.](img/rys-10-reklamacja.png){width=12cm}
 
 ![Rys. 11. Dashboard administratora: liczniki statusów, trend miesięczny liczby wniosków i sumy dopłat, rozkład statusów oraz ostatnia aktywność użytkowników.](img/rys-11-dashboard.png){width=12cm}
 
@@ -491,37 +507,39 @@ Zrzuty pochodzą z uruchomionej lokalnie wersji oznaczonej tagiem `praca-dyplomo
 
 ![Rys. 13. Wiadomość e-mail wygenerowana z szablonu React Email (decyzja w sprawie reklamacji) przechwycona przez Mailhog w środowisku deweloperskim.](img/rys-13-email.png){width=12cm}
 
+![Rys. 14. Strona startowa przewoźnika: wyjazdy bez wniosku, stan wniosków, pojazdy w trasie i kontakt do opiekuna.](img/rys-14-panel-przewoznika.png){width=12cm}
+
+![Rys. 15. Kontrola floty w panelu opiekuna: obsadzenie, ciągniki z GPS, pojazdy na porozumieniu oraz lista dni poniżej progu km do wyjaśnienia.](img/rys-15-kontrola-floty.png){width=12cm}
+
+![Rys. 16. Import dziennych przebiegów z raportu systemu Frame: podgląd przed zapisem, dopasowanie po numerze urządzenia GPS i pojazdy jeżdżące poza zgłoszonym wyjazdem.](img/rys-16-import-frame.png){width=12cm}
+
 # 4. Wnioski i perspektywy rozwoju
 
-Cel projektu został zrealizowany w zakresie funkcjonalnym: wersja oznaczona tagiem `praca-dyplomowa` obsługuje pełny cykl wniosku od rejestracji wyjazdu do decyzji o reklamacji i działa na środowisku testowym (staging). Nie nastąpiło jeszcze wdrożenie produkcyjne. Stopień realizacji celów szczegółowych z rozdziału 1:
+Cel projektu został zrealizowany w zakresie funkcjonalnym: wersja z 12.12.2026 obsługuje pełny cykl wniosku od rejestracji wyjazdu do decyzji o reklamacji i działa na środowisku testowym (staging). Nie nastąpiło jeszcze wdrożenie produkcyjne. Stopień realizacji celów szczegółowych z rozdziału 1:
 
 - prowadzenie przewoźnika od zgłoszenia wyjazdu po reklamację: zrealizowane (panele przewoźnika, weryfikatora i pracownika, maszyny stanów z rozdziału 2.6);
-- jeden silnik obliczeniowy współdzielony przez backend i frontend: zrealizowane (`packages/shared`, 57 przypadków testowych silnika);
-- osiem ról z macierzą uprawnień: zrealizowane (guardy `@Roles` i własności przewoźnika, osobne panele; rola eksport ma zakres tylko do odczytu);
+- jeden silnik obliczeniowy współdzielony przez backend i frontend: zrealizowane (`packages/shared`, 41 przypadków testowych silnika);
+- osiem ról z macierzą uprawnień: zrealizowane (katalog uprawnień z wyjątkami per użytkownik, guardy własności danych, osobne panele);
 - atomowy dziennik audytu: zrealizowane (interceptor transakcyjny, podgląd różnic w panelu administratora);
-- logowanie dwuskładnikowe i JWT: zrealizowane (kod e-mail, blokady, rotacja refresh tokenów);
+- logowanie dwuskładnikowe i JWT: zrealizowane (kod e-mail, blokady, rotacja refresh tokenów; dodatkowo logowanie Google dla pracowników);
 - kontenery, CI/CD i jeden VPS: zrealizowane do poziomu staging (obrazy w GHCR, Caddy); produkcja (faza 10 planu) pozostaje do uruchomienia.
 
-Według wewnętrznego planu rozwoju projektu (stan na dzień zamrożenia) fazy 0–7 oraz workflow akceptacji wyjazdów (faza 11) są zakończone, faza 8 (audyt i dopracowanie) była w toku, faza 9 (poczta, zadania cykliczne, S3) jest zrealizowana z wyjątkiem wysyłki przez Gmail API, która czeka na poświadczenia zamawiającego, a faza 10 (produkcja) nie została rozpoczęta.
-
-**Wyniki testów** (uruchomione na wersji z tagu, 31.10.2026, Node 24, PostgreSQL 16 i Redis 7 w Dockerze):
+**Wyniki testów** (uruchomione 12.12.2026, Node 24, PostgreSQL 16 i Redis 7 w Dockerze):
 
 | Zestaw | Narzędzie | Pliki | Testy | Wynik |
 |---|---|---|---|---|
-| api, testy jednostkowe | Jest 29 | 83 | 1146 | 1146 zaliczonych |
-| shared (logika domenowa, schematy) | Vitest 2 | 15 | 434 | 434 zaliczone |
-| web (komponenty, reguły formularzy) | Vitest 2 | 2 | 47 | 47 zaliczonych |
-| api, e2e na prawdziwym Postgresie i Redisie | Jest 29 | 2 | 13 | 10 zaliczonych, 3 niezaliczone |
+| api, testy jednostkowe i bazodanowe | Jest 29 | 256 | 6131 | 6131 zaliczonych |
+| shared (logika domenowa, schematy) | Vitest 2 | 58 | 2389 | 2389 zaliczonych |
+| web (komponenty, reguły formularzy) | Vitest 2 | 214 | 5014 | 5014 zaliczonych |
+| api, e2e na prawdziwym Postgresie i Redisie | Jest 29 | 2 | 11 | 11 zaliczonych |
 
-Trzy niezaliczone testy e2e dotyczą przepływu logowania (`auth.e2e-spec.ts`) i kończą się odpowiedzią 401 przy weryfikacji kodu; zestaw `soft-delete` przeszedł w całości. Konfiguracja Jest dla e2e w wersji z tagu nie obejmuje plików `.tsx` (szablony e-mail), więc zestaw uruchomiono z konfiguracją testów jednostkowych. Oba problemy wymagają poprawy w kodzie testów, nie w aplikacji.
+**Ograniczenia:** brak wdrożenia produkcyjnego; w środowisku deweloperskim poczta działa przez SMTP (Mailhog); przebiegi GPS trafiają do systemu przez plik z systemu Frame, a nie przez bezpośrednie połączenie; nie ma importu zleceń z systemu TMS (SpedTrans), więc przebieg wniosku deklaruje przewoźnik, a weryfikator porównuje go z tablicą km.
 
-**Ograniczenia wersji z tagu:** brak wdrożenia produkcyjnego i monitoringu dostępności; wysyłka poczty działa przez SMTP (Mailhog), bo integracja z Gmail API czeka na poświadczenia; integracja z GPS ma jedynie interfejs i harmonogram (dostawca `mock`); uprawnienia opierają się na sztywnych rolach bez wyjątków per użytkownik; nie ma importu danych ze SpedTrans, więc przebieg deklaruje przewoźnik, a weryfikator porównuje go z własną tablicą km.
-
-**Perspektywy rozwoju.** Po dniu zamrożenia na gałęzi głównej dodano 46 commitów: logowanie Google SSO z katalogiem pracowników MAGSpace, model uprawnień zastępujący sztywne role, z wyjątkami per użytkownik, flagę lidera dla ról pracowniczych, wnioski o przeniesienie pojazdu między planistami, wyłączalną gwarancję km z rozliczeniem okresów mieszanych, przedprodukcyjne środowisko staging z rejestrem zgodności oraz kanał zgłaszania błędów z interfejsu (BugBot). W planach pozostają: uruchomienie produkcyjne z monitoringiem (Uptime Kuma, kopie zapasowe), integracja z telematyką GPS jako źródłem dziennych przebiegów, import zleceń i przebiegów z systemu TMS (SpedTrans) oraz kolejne języki interfejsu.
+**Perspektywy rozwoju.** W planach pozostają: uruchomienie produkcyjne z monitoringiem dostępności i kopiami zapasowymi, bezpośrednia integracja z telematyką GPS zamiast importu pliku, import zleceń i przebiegów z systemu TMS (SpedTrans) oraz kolejne języki interfejsu.
 
 # 5. Bibliografia/źródła
 
-1. Repozytorium projektu MAGGuarantee (stan zamrożony, tag `praca-dyplomowa`): https://github.com/Sainettt/magguarantee-thesis
+1. Repozytorium projektu MAGGuarantee (stan z 12.12.2026): https://github.com/Sainettt/magguarantee-thesis
 2. Wewnętrzna dokumentacja robocza projektu (niepublikowana, pliki 01 do 23): przegląd biznesowy, role, model danych, architektura, API, uwierzytelnianie, zadania i integracje, wdrożenie.
 3. NestJS: https://docs.nestjs.com
 4. Prisma: https://www.prisma.io/docs
