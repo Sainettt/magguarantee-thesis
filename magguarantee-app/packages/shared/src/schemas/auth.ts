@@ -266,8 +266,13 @@ export type GoogleLoginResponse = z.infer<typeof GoogleLoginResponse>;
  * available in every case.
  */
 
-/** Not a `@example.com` Workspace account (missing or foreign `hd` claim). */
+/** The Google account fails the `SSO_ALLOWED_HD` domain gate. */
 export const SSO_DOMAIN_NOT_ALLOWED = 'SSO_DOMAIN_NOT_ALLOWED' as const;
+/**
+ * No employee directory is configured and no account here has this address.
+ * The admin creates the account first (Użytkownicy); Google only proves identity.
+ */
+export const SSO_NO_ACCOUNT = 'SSO_NO_ACCOUNT' as const;
 /** The address is not on any employee card in MAGSpace. */
 export const SSO_NOT_EMPLOYEE = 'SSO_NOT_EMPLOYEE' as const;
 /** Found in MAGSpace, but the employment has ended. */
@@ -297,6 +302,7 @@ export const SSO_NOT_CONFIGURED = 'SSO_NOT_CONFIGURED' as const;
 
 export const SSO_ERROR_CODES = [
   SSO_DOMAIN_NOT_ALLOWED,
+  SSO_NO_ACCOUNT,
   SSO_NOT_EMPLOYEE,
   SSO_INACTIVE,
   SSO_NO_ROLE,

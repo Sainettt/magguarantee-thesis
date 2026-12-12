@@ -147,8 +147,15 @@ export class GoogleIdTokenService {
     }
     if (!payload.email) this._reject(ctx, 'token carried no email');
     // The domain gate. `hd` is absent on consumer accounts — that IS the signal.
-    if (payload.hd !== this.allowedHd) {
-      this._reject(ctx, `hd "${payload.hd ?? '<none>'}" is not "${this.allowedHd}"`);
+    if (this.allowedHd) {
+      if (payload.hd !== this.allowedHd) {
+        this._reject(ctx, `hd "${payload.hd ?? '<none>'}" is not "${this.allowedHd}"`);
+      }
+    } else if (!payload.hd && !/@gmail\.com$/iu.test(payload.email.trim())) {
+      // A Google account can be opened on any third-party address, and
+      // `email_verified` then only says it was verified ONCE. Google is
+      // authoritative for an address only with `hd` or on @gmail.com.
+      this._reject(ctx, 'Google is not authoritative for this address');
     }
 
     return {
@@ -173,7 +180,7 @@ export class GoogleIdTokenService {
       error: err instanceof Error ? libraryErrorSummary(err.message) : undefined,
     });
     throw new ForbiddenException({
-      message: 'Zaloguj się kontem @example.com.',
+      message: 'To konto Google nie może się tu logować. Użyj konta firmowego.',
       extensions: { code: SSO_DOMAIN_NOT_ALLOWED },
     });
   }

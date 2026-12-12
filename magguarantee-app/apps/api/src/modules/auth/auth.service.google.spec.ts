@@ -87,6 +87,7 @@ function makeEmployee(overrides: Partial<MagspaceEmployee> = {}): MagspaceEmploy
 function makeHarness(opts: {
   local?: UserRow | null;
   bySub?: UserRow | null;
+  directoryConfigured?: boolean;
 } = {}) {
   const users = {
     findByGoogleSub: jest.fn(async () => opts.bySub ?? null),
@@ -96,6 +97,7 @@ function makeHarness(opts: {
   } as unknown as UsersService;
 
   const directory = {
+    isConfigured: opts.directoryConfigured ?? true,
     resolveEmployee: jest.fn(),
     accessFor: jest.fn(),
     provisionOrSync: jest.fn(),
@@ -158,6 +160,27 @@ function makeHarness(opts: {
 
   return { svc, users, directory, googleIdToken, audit, prisma };
 }
+
+describe('AuthService.loginWithGoogle — no employee directory', () => {
+  it('refuses an address without an account and creates nothing', async () => {
+    const h = makeHarness({ directoryConfigured: false });
+    await expect(h.svc.loginWithGoogle('a.b.c', {})).rejects.toMatchObject({
+      status: 403,
+      response: { extensions: { code: 'SSO_NO_ACCOUNT' } },
+    });
+    expect(h.directory.resolveEmployee).not.toHaveBeenCalled();
+    expect(h.directory.provisionOrSync).not.toHaveBeenCalled();
+  });
+
+  it('signs in an account the admin created, linking Google on the first visit', async () => {
+    const local = makeUser({ managedBy: 'local', googleSub: null });
+    const h = makeHarness({ directoryConfigured: false, local });
+    const res = await h.svc.loginWithGoogle('a.b.c', {});
+    expect(res.user.id).toBe('u-1');
+    expect(h.directory.linkGoogleAccount).toHaveBeenCalledWith(local, IDENTITY.sub);
+    expect(h.directory.resolveEmployee).not.toHaveBeenCalled();
+  });
+});
 
 describe('AuthService.loginWithGoogle', () => {
   it('provisions a new employee and issues a token pair', async () => {

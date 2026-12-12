@@ -51,6 +51,11 @@ export const StanowiskoRoleListDtoSchema = z.object({
    * mapping screen during an outage would invite exactly the wrong edit.
    */
   magspaceOk: z.boolean(),
+  /**
+   * False when this deployment runs without MAGSpace: Google then signs in only
+   * accounts an admin created here, and the mapping table has no effect.
+   */
+  directoryConfigured: z.boolean(),
   /** Last completed reconcile run, ISO-8601, or null if none has run yet. */
   lastReconcileAt: z.string().datetime().nullable(),
 });

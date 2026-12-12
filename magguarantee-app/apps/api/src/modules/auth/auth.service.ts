@@ -14,6 +14,7 @@ import {
   SSO_DIRECTORY_UNAVAILABLE,
   SSO_INACTIVE,
   SSO_NOT_EMPLOYEE,
+  SSO_NO_ACCOUNT,
   SSO_NOT_FOR_CARRIER,
   SSO_NO_ROLE,
   type Role,
@@ -296,6 +297,21 @@ export class AuthService {
         ? local
         : await this.directory.linkGoogleAccount(local, identity.sub);
       return this._finishGoogleLogin(linked, ctx, 'local');
+    }
+
+    // ── No directory, no account ────────────────────────
+    // Without MAGSpace nobody can be provisioned from a sign-in: the admin
+    // creates the account first, Google only proves who is asking.
+    if (!local && !this.directory.isConfigured) {
+      this._refuseGoogleLogin(
+        'no_account',
+        ctx,
+        null,
+        new ForbiddenException({
+          message: 'Nie ma konta z tym adresem e-mail. Poproś administratora o jego założenie.',
+          extensions: { code: SSO_NO_ACCOUNT },
+        }),
+      );
     }
 
     // ── Directory-managed accounts ──────────────────────

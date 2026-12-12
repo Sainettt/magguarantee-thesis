@@ -71,6 +71,8 @@ function useSsoErrorMessage(): (err: unknown) => string {
       switch (code) {
         case 'SSO_DOMAIN_NOT_ALLOWED':
           return t('errorDomain');
+        case 'SSO_NO_ACCOUNT':
+          return t('errorNoAccount');
         case 'SSO_NOT_EMPLOYEE':
           return t('errorNotEmployee');
         case 'SSO_INACTIVE':

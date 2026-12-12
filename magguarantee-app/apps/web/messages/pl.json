@@ -358,7 +358,8 @@
     "errorNetwork": "Brak połączenia. Spróbuj ponownie.",
     "sso": {
       "divider": "lub zaloguj się hasłem",
-      "errorDomain": "Zaloguj się kontem @example.com.",
+      "errorDomain": "To konto Google nie może się tu logować. Użyj konta firmowego.",
+      "errorNoAccount": "Nie ma konta z tym adresem e-mail. Poproś administratora o jego założenie.",
       "errorNotEmployee": "Nie znaleziono Cię w MAGSpace. Skontaktuj się z przełożonym.",
       "errorInactive": "Twoje konto pracownika jest nieaktywne.",
       "errorNoRole": "Twoje stanowisko nie ma jeszcze dostępu do MAGGuarantee. Administrator został powiadomiony.",
@@ -3938,6 +3939,8 @@
     "unknownToMagspace": "Brak w MAGSpace",
     "magspaceOk": "MAGSpace dostępny",
     "magspaceDown": "MAGSpace niedostępny",
+    "noDirectoryTitle": "Katalog pracowników nie jest podłączony",
+    "noDirectoryHint": "Przez Google logują się osoby, którym administrator założył konto w zakładce „Użytkownicy” z tym samym adresem e-mail. Rolę ustawia się na koncie — tabela poniżej działa dopiero po podłączeniu MAGSpace.",
     "magspaceDownHint": "Nie udało się pobrać listy stanowisk z MAGSpace — poniżej widać wyłącznie zapisane mapowania, lista może być niepełna.",
     "lastSync": "Ostatnia synchronizacja: {at}",
     "neverSynced": "Brak synchronizacji",

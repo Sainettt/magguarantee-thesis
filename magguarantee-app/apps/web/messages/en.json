@@ -358,7 +358,8 @@
     "errorNetwork": "No connection. Please try again.",
     "sso": {
       "divider": "or sign in with a password",
-      "errorDomain": "Sign in with your @example.com account.",
+      "errorDomain": "This Google account cannot sign in here. Use your company account.",
+      "errorNoAccount": "There is no account with this e-mail address. Ask an administrator to create one.",
       "errorNotEmployee": "We could not find you in MAGSpace. Contact your manager.",
       "errorInactive": "Your employee account is inactive.",
       "errorNoRole": "Your position does not have access to MAGGuarantee yet. An administrator has been notified.",
@@ -3938,6 +3939,8 @@
     "unknownToMagspace": "Not in MAGSpace",
     "magspaceOk": "MAGSpace reachable",
     "magspaceDown": "MAGSpace unavailable",
+    "noDirectoryTitle": "No employee directory is connected",
+    "noDirectoryHint": "Google signs in people whose account an administrator created under “Users” with the same e-mail address. The role is set on the account — the table below only takes effect once MAGSpace is connected.",
     "magspaceDownHint": "The list of positions could not be loaded from MAGSpace — only saved mappings are shown below, so the list may be incomplete.",
     "lastSync": "Last sync: {at}",
     "neverSynced": "Never synced",

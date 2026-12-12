@@ -137,6 +137,26 @@ describe('GoogleIdTokenService', () => {
     });
   });
 
+  it.each([
+    ['a @gmail.com account', { hd: undefined, email: 'jan.kowalski@gmail.com' }],
+    ['any Workspace account', { hd: 'other.example', email: 'jan@other.example' }],
+  ])('blank SSO_ALLOWED_HD accepts %s', async (_label, over) => {
+    resolveWith(payload(over));
+    const svc = new GoogleIdTokenService(makeConfig({ SSO_ALLOWED_HD: '' }));
+
+    await expect(svc.verifyIdToken('a.b.c')).resolves.toMatchObject({ email: over.email });
+  });
+
+  it.each(['jan@firma.example', 'jan@gmail.com.evil.example', 'jan@notgmail.com'])(
+    'blank SSO_ALLOWED_HD still rejects %s — Google does not own that address',
+    async (email) => {
+      resolveWith(payload({ hd: undefined, email }));
+      const svc = new GoogleIdTokenService(makeConfig({ SSO_ALLOWED_HD: '' }));
+
+      await expect(svc.verifyIdToken('a.b.c')).rejects.toBeInstanceOf(ForbiddenException);
+    },
+  );
+
   it('rejects an empty payload', async () => {
     resolveWith(undefined);
     const svc = new GoogleIdTokenService(makeConfig());

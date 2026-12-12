@@ -121,6 +121,7 @@ export class SsoService {
     return {
       items,
       magspaceOk,
+      directoryConfigured: this.magspace.isConfigured,
       lastReconcileAt: lastReconcileAt?.toISOString() ?? null,
     };
   }

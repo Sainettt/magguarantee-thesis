@@ -270,10 +270,12 @@ export const envSchema = z.object({
     (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
     z.string().optional(),
   ),
-  // Workspace domain the `hd` claim must equal. Checking it is NOT optional
-  // security theatre: without `hd` any personal @gmail.com whose address
-  // happens to match an employee's would verify successfully.
-  SSO_ALLOWED_HD: z.string().min(1).default('example.com'),
+  // Workspace domain the `hd` claim must equal. Blank = no single company
+  // domain: any account whose address Google itself vouches for (a Workspace
+  // account or @gmail.com) is accepted as an IDENTITY — access still needs an
+  // account created here by an admin. Set it whenever MAGSpace is configured,
+  // because the directory creates accounts on the first sign-in.
+  SSO_ALLOWED_HD: z.string().trim().toLowerCase().default(''),
 
   // Base URL of the MAGSpace directory API, reached over the shared docker
   // network `myfloat-internal` — never through Caddy, the `/internal/*` routes

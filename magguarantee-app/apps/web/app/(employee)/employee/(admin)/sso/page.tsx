@@ -266,7 +266,7 @@ export default function SsoPage() {
             {t('subtitle')}
           </p>
         </div>
-        {data && (
+        {data?.directoryConfigured && (
           <div className="text-right text-[13px] text-text-sub">
             <div className="flex items-center gap-2 sm:justify-end">
               <span
@@ -287,7 +287,17 @@ export default function SsoPage() {
         )}
       </div>
 
-      {data && !data.magspaceOk && (
+      {data && !data.directoryConfigured && (
+        <div className="mb-4 flex items-start gap-2 rounded-xl border border-border bg-card px-4 py-3 text-[13px] text-text">
+          <KeyRound size={16} className="mt-0.5 shrink-0" aria-hidden />
+          <div>
+            <p className="font-semibold">{t('noDirectoryTitle')}</p>
+            <p className="mt-0.5 text-text-sub">{t('noDirectoryHint')}</p>
+          </div>
+        </div>
+      )}
+
+      {data?.directoryConfigured && !data.magspaceOk && (
         <div className="mb-4 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-[13px] text-text">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden />
           <p>{t('magspaceDownHint')}</p>
