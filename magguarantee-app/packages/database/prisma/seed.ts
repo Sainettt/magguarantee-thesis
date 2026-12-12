@@ -26,6 +26,7 @@ import {
   GpsDeviceStatus,
   PlannerAssignmentSource,
   PlannerTransferStatus,
+  type Prisma,
   PrismaClient,
   Role,
   TeamMemberKind,
@@ -83,10 +84,16 @@ const SEED_USERS: SeedUser[] = [
   // `dyspozytorlider1` below sits in the same team (docs/28 §3.1).
   { login: 'dyspozytor1', email: 'dyspozytor1@example.com', name: 'Dyspozytor 1', role: Role.dyspozytor },
   { login: 'dyspozytor2', email: 'dyspozytor2@example.com', name: 'Dyspozytor 2', role: Role.dyspozytor },
-  { login: 'przewoznik1', email: 'przewoznik1@example.com', name: 'Przewoznik 1', role: Role.przewoznik },
+  // The main demo carrier: fleet, trips and the «Dokumenty» tab (read + upload).
+  {
+    login: 'przewoznik1',
+    email: 'przewoznik1@example.com',
+    name: 'Przewoznik 1',
+    role: Role.przewoznik,
+    extraPermissions: ['carrier_documents.read', 'carrier_documents.add'],
+  },
   // docs/25 B6, first real case: a carrier picked by an admin sees his firm's
-  // documents like an opiekun does and may only UPLOAD (no delete). przewoznik1
-  // above stays without the grant — the "no tab, 403" side of the acceptance.
+  // documents like an opiekun does and may only UPLOAD (no delete).
   // Backed by its own fleet-less Carrier (seedDocumentsCarrier).
   {
     login: 'przewoznik2',
@@ -188,8 +195,16 @@ const DEMO_CARRIER_USER_LOGIN = 'przewoznik1';
 const DEMO_CARRIER_OPIEKUN_LOGIN = 'opiekun1';
 const DEMO_VEHICLE_PLATE = 'WX 11113';
 const DEMO_VEHICLE_PLANNER_LOGIN = 'planista1';
-const DEMO_TRAILER_PLATE = 'WX 99999';
-const DEMO_DRIVER_SLUG = 'andrii.kowal';
+// One trailer + one driver per demo tractor: the api refuses a wyjazd whose
+// trailer or driver is already on another active one, so a shared pair would
+// block every new trip of the demo carrier. The first pair belongs to WX 11113,
+// the second to the WX 22224 story (seedPlannerTransfers), the third is free.
+const DEMO_TRAILER_PLATES = ['WX 99999', 'WX 88888', 'WX 77777'] as const;
+const DEMO_DRIVERS = [
+  { loginSlug: 'andrii.kowal', firstName: 'Andrii', lastName: 'Kowal', phone: '+48600300400', idDocumentNumber: 'AB1234567', nationality: 'UA', languages: ['UA', 'PL', 'RU'] },
+  { loginSlug: 'piotr.testowy', firstName: 'Piotr', lastName: 'Testowy', phone: '+48600300401', idDocumentNumber: 'AB1234568', nationality: 'PL', languages: ['PL'] },
+  { loginSlug: 'marek.przykladowy', firstName: 'Marek', lastName: 'Przykładowy', phone: '+48600300402', idDocumentNumber: 'AB1234569', nationality: 'PL', languages: ['PL', 'EN'] },
+] satisfies Omit<Prisma.DriverUncheckedCreateInput, 'carrierId'>[];
 
 // Second demo carrier (docs/25 B6) — backs przewoznik2, the user with the
 // `carrier_documents.read` / `.add` grant. No vehicles / drivers / trailers:
@@ -541,68 +556,71 @@ async function seedDemoFleet(): Promise<DemoFleet> {
     actorId: opiekun.id,
   });
 
-  // One demo trailer (supplies the NOT-NULL sideClearance — metres, 2.70 m =
+  // Demo trailers (supply the NOT-NULL sideClearance — metres, 2.70 m =
   // the former 270 cm — + the roof/box/beams fields). Idempotent via
   // (carrierId, plateNumber).
   const stdTrailerType = await prisma.trailerType.findUniqueOrThrow({
     where: { name: 'STD' },
   });
-  const trailer = await prisma.trailer.upsert({
-    where: {
-      carrierId_plateNumber: {
-        carrierId: carrier.id,
-        plateNumber: DEMO_TRAILER_PLATE,
+  const trailers = [];
+  for (const plateNumber of DEMO_TRAILER_PLATES) {
+    trailers.push(await prisma.trailer.upsert({
+      where: {
+        carrierId_plateNumber: {
+          carrierId: carrier.id,
+          plateNumber,
+        },
       },
-    },
-    create: {
-      carrierId: carrier.id,
-      plateNumber: DEMO_TRAILER_PLATE,
-      trailerTypeId: stdTrailerType.id,
-      sideClearance: 2.7,
-      belts: true,
-      beltsCount: 12,
-      mats: true,
-      matsCount: 6,
-      beams: true,
-      beamsCount: 3,
-      liftingRoof: true,
-      slidingRoof: true,
-      edscha: true,
-      palletBox: true,
-      // «Jest, ważny» — certXlValid is set ⇔ certXl is true (CHECK
-      // trailer_cert_xl_valid_when_cert_xl, 2026-11-23).
-      certXl: true,
-      certXlValid: true,
-      multilock: true,
-    },
-    update: {
-      trailerTypeId: stdTrailerType.id,
-      sideClearance: 2.7,
-    },
-  });
+      create: {
+        carrierId: carrier.id,
+        plateNumber,
+        trailerTypeId: stdTrailerType.id,
+        sideClearance: 2.7,
+        belts: true,
+        beltsCount: 12,
+        mats: true,
+        matsCount: 6,
+        beams: true,
+        beamsCount: 3,
+        liftingRoof: true,
+        slidingRoof: true,
+        edscha: true,
+        palletBox: true,
+        // «Jest, ważny» — certXlValid is set ⇔ certXl is true (CHECK
+        // trailer_cert_xl_valid_when_cert_xl, 2026-11-23).
+        certXl: true,
+        certXlValid: true,
+        multilock: true,
+      },
+      update: {
+        trailerTypeId: stdTrailerType.id,
+        sideClearance: 2.7,
+      },
+    }));
+  }
 
-  // One demo driver (supplies the new required nationality + languages).
+  // Demo drivers (supply the new required nationality + languages).
   // Idempotent via the unique loginSlug.
-  const driver = await prisma.driver.upsert({
-    where: { loginSlug: DEMO_DRIVER_SLUG },
-    create: {
-      carrierId: carrier.id,
-      loginSlug: DEMO_DRIVER_SLUG,
-      firstName: 'Andrii',
-      lastName: 'Kowal',
-      phone: '+48600300400',
-      idDocumentNumber: 'AB1234567',
-      nationality: 'UA',
-      languages: ['UA', 'PL', 'RU'],
-      adr: true,
-      adrClasses: ['3'],
-    },
-    update: {
-      carrierId: carrier.id,
-      nationality: 'UA',
-      languages: ['UA', 'PL', 'RU'],
-    },
-  });
+  const drivers = [];
+  for (const demo of DEMO_DRIVERS) {
+    drivers.push(await prisma.driver.upsert({
+      where: { loginSlug: demo.loginSlug },
+      create: {
+        carrierId: carrier.id,
+        ...demo,
+        adr: true,
+        adrClasses: ['3'],
+      },
+      update: {
+        carrierId: carrier.id,
+        nationality: demo.nationality,
+        languages: demo.languages,
+      },
+    }));
+  }
+  // The WX 22224 story runs on the second pair.
+  const trailer = trailers[1]!;
+  const driver = drivers[1]!;
 
   return {
     carrierId: carrier.id,

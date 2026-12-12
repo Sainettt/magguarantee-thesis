@@ -263,7 +263,7 @@ export default function SsoPage() {
             {t('title')}
           </h1>
           <p className="mt-1 text-[13px] text-text-sub max-w-2xl">
-            {t('subtitle')}
+            {data && !data.directoryConfigured ? t('noDirectorySubtitle') : t('subtitle')}
           </p>
         </div>
         {data?.directoryConfigured && (
@@ -304,69 +304,74 @@ export default function SsoPage() {
         </div>
       )}
 
-      <DataTable
-        rows={data?.items ?? []}
-        columns={columns}
-        rowKey={(r) => r.code}
-        isLoading={isLoading}
-        {...queryErrorProps(listQ)}
-        empty={
-          <EmptyState
-            icon={KeyRound}
-            title={t('emptyTitle')}
-            message={t('emptyMessage')}
+      {/* Both lists describe the directory; without one they are dead controls. */}
+      {data?.directoryConfigured !== false && (
+        <>
+          <DataTable
+            rows={data?.items ?? []}
+            columns={columns}
+            rowKey={(r) => r.code}
+            isLoading={isLoading}
+            {...queryErrorProps(listQ)}
+            empty={
+              <EmptyState
+                icon={KeyRound}
+                title={t('emptyTitle')}
+                message={t('emptyMessage')}
+              />
+            }
           />
-        }
-      />
 
-      <section className="mt-10">
-        <h2 className="text-lg font-extrabold tracking-tight text-text">
-          {t('denials.title')}
-        </h2>
-        <p className="mt-1 mb-4 text-[13px] text-text-sub max-w-2xl">
-          {t('denials.subtitle')}
-        </p>
+          <section className="mt-10">
+            <h2 className="text-lg font-extrabold tracking-tight text-text">
+              {t('denials.title')}
+            </h2>
+            <p className="mt-1 mb-4 text-[13px] text-text-sub max-w-2xl">
+              {t('denials.subtitle')}
+            </p>
 
-        {denialRows.length === 0 ? (
-          <EmptyState
-            icon={ShieldQuestion}
-            title={t('denials.emptyTitle')}
-            message={t('denials.emptyMessage')}
-          />
-        ) : (
-          <ul className="rounded-xl border border-border bg-card shadow-card divide-y divide-border">
-            {denialRows.map((d) => (
-              // One row per person — the api collapses repeated refusals of
-              // the same address into the latest one.
-              <li
-                key={d.email}
-                className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3 px-4 py-3 text-sm"
-              >
-                <span className="font-semibold text-text">{d.email}</span>
-                <span className="font-mono text-xs text-text-sub">
-                  {d.stanowiskoCode ?? t('denials.noStanowisko')}
-                </span>
-                <span className="sm:ml-auto text-xs text-text-sub tabular-nums">
-                  {formatDateTime(d.at)}
-                </span>
-                {d.status === 'granted' ? (
-                  <Badge variant="success">{t('denials.granted')}</Badge>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setGrantTarget(d)}
+            {denialRows.length === 0 ? (
+              <EmptyState
+                icon={ShieldQuestion}
+                title={t('denials.emptyTitle')}
+                message={t('denials.emptyMessage')}
+              />
+            ) : (
+              <ul className="rounded-xl border border-border bg-card shadow-card divide-y divide-border">
+                {denialRows.map((d) => (
+                  // One row per person — the api collapses repeated refusals of
+                  // the same address into the latest one.
+                  <li
+                    key={d.email}
+                    className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3 px-4 py-3 text-sm"
                   >
-                    <UserPlus size={14} aria-hidden />
-                    {t('denials.grant')}
-                  </Button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+                    <span className="font-semibold text-text">{d.email}</span>
+                    <span className="font-mono text-xs text-text-sub">
+                      {d.stanowiskoCode ?? t('denials.noStanowisko')}
+                    </span>
+                    <span className="sm:ml-auto text-xs text-text-sub tabular-nums">
+                      {formatDateTime(d.at)}
+                    </span>
+                    {d.status === 'granted' ? (
+                      <Badge variant="success">{t('denials.granted')}</Badge>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setGrantTarget(d)}
+                      >
+                        <UserPlus size={14} aria-hidden />
+                        {t('denials.grant')}
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      )}
 
       <GrantAccessDialog
         target={grantTarget}
