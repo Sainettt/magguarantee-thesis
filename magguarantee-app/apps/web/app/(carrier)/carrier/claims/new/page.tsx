@@ -27,29 +27,73 @@
 // Deliberately absent (customer decision): no prefill from the outing, no
 // "your mileage differs from the board" hint. Both would nudge the carrier
 // toward a number the business does not pay on.
+//
+// docs/33 §4.5–4.8 / docs/14 §22.5 (stage 5b) — the three wniosek guarantee
+// gates (porozumienie → GPS at departure → 48 h notice). The picker shows
+// eligible trips first and the rest in a disabled «Bez gwarancji — nie można
+// złożyć wniosku» group, one reason each (the api's `claimIneligibleReason`).
+// Since docs/41 stage 5b the picker is a <SearchSelect> through a
+// `Controller` (groups = the former `optgroup`s, the reason the second line of
+// a disabled row); the value changes on a pick only.
+// The right-column block screen is now only the 422 FALLBACK (stale data), with
+// its own title / text / toast per code (`lib/claims/claimGate.ts`).
+//
+// docs/36 decision 10 / docs/14 §19.10.3 (2026-11-18) — the same block screen
+// (icon `FileWarning`) for 422 `CARRIER_DATA_INCOMPLETE` from the preview or
+// the submit: «braki danych» of the carrier or of THIS trip's vehicle /
+// trailer / driver. Not a picker reason; the text never says what is missing,
+// it sends the carrier to his opiekun. Submit stays disabled while it shows.
+//
+// docs/42 stage 6 (docs/14 §27.9; owner decision §6.1 п. 15) — no form when
+// there is nothing to file for: «Brak wyjazdów, do których można złożyć
+// wniosek» (`noClaimable`) or «Żaden zakończony wyjazd nie jest objęty
+// gwarancją» (`allIneligible`) — an <EmptyState> in the form column under the
+// page title, with «Przejdź do wyjazdów». A FAILED picker read is an
+// <ErrorState>, never «no trips» (it used to read as an empty list).
+// `?delegation={id}` («Złóż wniosek» on «Start» / «Wyjazdy») preselects the
+// trip once, when the picker data first lands (`resolveInitialDelegation`):
+// an eligible trip is selected (a draft for another trip is dropped whole —
+// stage-6 decision 3), an ineligible one leaves the field empty with a
+// `role="note"` saying why, an unknown id is ignored; the param then leaves
+// the address. The empty screens win over the param.
+//
+// docs/42 stage 7 (docs/14 §27.13): the block screens «bez gwarancji» and
+// «braki danych» end with «skontaktuj się ze swoim opiekunem» — the carrier's
+// real opiekun (<ContactOpiekunLink>) is their own line under the text
+// (`blockSendsToOpiekun`); so is `allDisabledBody` of the live preview. The
+// GPS / 48 h screens and the picker's second lines get none.
 
-import { AlertTriangle, ShieldAlert, X } from 'lucide-react';
+import { AlertTriangle, FileWarning, Route, ShieldAlert, X } from 'lucide-react';
 import { useTranslations } from 'next-intl';
-import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { Controller, useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import {
+  businessDateIso,
   canSubmitByDuration,
   checkClaimDates,
   DEFAULTS as SUBMISSION_DEFAULTS,
+  DELEGATION_LATE_NOTICE,
+  DELEGATION_TIME_RULES_DEFAULTS,
+  formatVehicleLabel,
   type DateRuleViolation,
+  type DelegationClaimIneligibleReason,
+  type DelegationDto,
   type PreviewClaimDto,
   type SubmitClaimDto,
-  VEHICLE_NOT_GUARANTEED,
 } from '@magguarantee/shared';
 
+import { CarrierPage } from '@/components/carrier/CarrierPage';
+import { ContactOpiekunLink } from '@/components/carrier/ContactOpiekunLink';
 import { LivePreviewPanel } from '@/components/carrier/LivePreviewPanel';
 import { StatusBadge } from '@/components/carrier/StatusBadge';
-import { Button } from '@/components/ui/Button';
+import { Button, buttonClassName } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorState } from '@/components/ui/ErrorState';
 import { Input } from '@/components/ui/Input';
-import { Select } from '@/components/ui/Select';
+import { SearchSelect, type SearchSelectOption } from '@/components/ui/SearchSelect';
 import { Textarea } from '@/components/ui/Textarea';
 import {
   FormDescription,
@@ -60,12 +104,31 @@ import {
   FormSection,
 } from '@/components/forms/Form';
 import { ApiResponseError } from '@/lib/api/client';
-import { formatDateFull } from '@/lib/format/numbers';
+import { claimGateErrorCode } from '@/lib/api/problemCode';
+import {
+  blockSendsToOpiekun,
+  CLAIM_GATE_BLOCK_NAMESPACE,
+  CLAIM_GATE_REASON_KEY,
+  claimBlockCode,
+  isDataIncompleteBlock,
+  NEW_CLAIM_DELEGATION_PARAM,
+  newClaimScreen,
+  partitionClaimable,
+  resolveInitialDelegation,
+  type ClaimBlockCode,
+  type SubmitGateBlock,
+} from '@/lib/claims/claimGate';
+import { formatDateFull, formatWallClockDate } from '@/lib/format/numbers';
 import { onInvalidToast } from '@/lib/forms/onInvalidToast';
 import { useClaimPreview, useSubmitClaim } from '@/lib/hooks/useClaims';
-import { useClaimableDelegations } from '@/lib/hooks/useDelegations';
+import {
+  useClaimableDelegations,
+  useDelegationEligibility,
+} from '@/lib/hooks/useDelegations';
 import { useDebouncedValue } from '@/lib/hooks/useDebouncedValue';
 import { useFormDraft } from '@/lib/hooks/useFormDraft';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
+import { replaceUrlParams } from '@/lib/url/urlParams';
 
 const DRAFT_KEY = 'draft:carrier:newClaim';
 
@@ -151,14 +214,62 @@ export default function NewClaimPage() {
   const t = useTranslations('carrier.claims');
   const tForm = useTranslations('carrier.claims.form');
   const tPicker = useTranslations('carrier.claims.wyjazdPicker');
-  const tNoGuarantee = useTranslations('carrier.claims.noGuarantee');
+  const tEmpty = useTranslations('carrier.claims.newEmpty');
   const tCommon = useTranslations('common');
   const router = useRouter();
+  // `?delegation={id}` as the page opened — read once; it leaves the address
+  // as soon as it has been applied.
+  const searchParams = useSearchParams();
+  const delegationParamRef = useRef(searchParams.get(NEW_CLAIM_DELEGATION_PARAM));
   const delegationsQ = useClaimableDelegations();
   const delegations = useMemo(
     () => delegationsQ.data?.items ?? [],
     [delegationsQ.data],
   );
+  // «Można złożyć wniosek» / «Bez gwarancji — nie można złożyć wniosku».
+  const pickerGroups = useMemo(
+    () => partitionClaimable(delegations),
+    [delegations],
+  );
+  // `{hours}` of the 48 h texts — the carrier's current threshold (U14).
+  const minNoticeHours =
+    useDelegationEligibility().data?.minNoticeHours ??
+    DELEGATION_TIME_RULES_DEFAULTS.minNoticeHours;
+  // docs/41 stage 5b (docs/14 §26.7) — the two former `optgroup`s are the
+  // <SearchSelect> groups with the same headings (a group without rows is not
+  // drawn). An ineligible trip is a DISABLED row, still reachable by the
+  // arrows (SS5): its second line is the reason of the first failing gate
+  // (porozumienie → GPS → 48 h) — «bez gwarancji: {reason}», the text the
+  // native option carried after its label.
+  const delegationOptions = useMemo<SearchSelectOption[]>(
+    () => [
+      ...pickerGroups.eligible.map((d) => ({
+        value: d.id,
+        label: claimableOptionLabel(d),
+        group: tPicker('groupEligible'),
+      })),
+      ...pickerGroups.ineligible.map((d) => ({
+        value: d.id,
+        label: claimableOptionLabel(d),
+        group: tPicker('groupIneligible'),
+        disabledReason: tPicker('ineligibleMarker', {
+          reason: tPicker(`reason.${CLAIM_GATE_REASON_KEY[d.claimIneligibleReason]}`, {
+            hours: minNoticeHours,
+          }),
+        }),
+      })),
+    ],
+    [pickerGroups, tPicker, minNoticeHours],
+  );
+  // The block screen / toast texts of one block code (`carrier.claims.<ns>.*`).
+  const gateText = (
+    code: ClaimBlockCode,
+    key: 'title' | 'message' | 'toast',
+  ): string =>
+    t(
+      `${CLAIM_GATE_BLOCK_NAMESPACE[code]}.${key}`,
+      code === DELEGATION_LATE_NOTICE ? { hours: minNoticeHours } : undefined,
+    );
 
   const form = useForm<FormValues>({
     // No zodResolver here: the submit body is assembled + validated against
@@ -179,6 +290,35 @@ export default function NewClaimPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The picker's first value, once the picker data first lands (§22.5,
+  // §27.9): `?delegation=` when it names a trip of the list, otherwise the
+  // restored draft's trip while it is still selectable (it may have got a
+  // wniosek, or fallen into «Bez gwarancji»). Runs once: later refetches leave
+  // the selection to the block screen below.
+  const draftCheckedRef = useRef(false);
+  // The param's trip is outside the guarantee — the note under the empty field.
+  const [preselectReason, setPreselectReason] =
+    useState<DelegationClaimIneligibleReason | null>(null);
+  useEffect(() => {
+    if (draftCheckedRef.current || !delegationsQ.data) return;
+    draftCheckedRef.current = true;
+    const param = delegationParamRef.current;
+    const current = form.getValues('delegationId');
+    const initial = resolveInitialDelegation({
+      param,
+      draftId: current,
+      items: delegationsQ.data.items,
+    });
+    if (initial.resetDraft) {
+      // The param wins over a draft for another trip — all of it goes.
+      form.reset({ ...getDefaults(), delegationId: initial.delegationId });
+    } else if (initial.delegationId !== current) {
+      form.setValue('delegationId', initial.delegationId);
+    }
+    setPreselectReason(initial.ineligibleReason);
+    if (param != null) replaceUrlParams({ [NEW_CLAIM_DELEGATION_PARAM]: null });
+  }, [delegationsQ.data, form]);
+
   const watched = form.watch();
 
   // The currently-selected outing (drives the picker context).
@@ -187,23 +327,26 @@ export default function NewClaimPage() {
     [delegations, watched.delegationId],
   );
 
-  // ── Guarantee gate (B+C hybrid) ──────────────────────────────────────
-  // A vehicle is claimable ONLY when its `agreement === true`. `false`, `null`
-  // and `undefined` ALL count as not-guaranteed (`!== true` collapses the
-  // three). When the current selection is not guaranteed we mark it in the
-  // picker (still selectable), swap the right-column preview for a block screen,
-  // gate the preview request off and disable submit. The server 422
-  // (`VEHICLE_NOT_GUARANTEED`) remains the load-bearing backstop for the
-  // stale-data race (opiekun toggles agreement off after page load).
-  const selectedNotGuaranteed =
-    !!selectedDelegation && selectedDelegation.vehicle?.agreement !== true;
+  // ── Guarantee gates (docs/33 §4.8, docs/14 §22.5) ─────────────────────
+  // Ineligible trips cannot be picked (disabled options). The selection can
+  // still turn ineligible when the picker refetches; then — like on a 422 from
+  // preview / submit (stale data) — the right column swaps the preview for the
+  // block screen of that code and submit is disabled. The api's 422 stays the
+  // load-bearing backstop.
+  const selectedIneligibleReason = selectedDelegation?.claimIneligibleReason ?? null;
+  const [submitGateBlock, setSubmitGateBlock] = useState<SubmitGateBlock | null>(
+    null,
+  );
 
   // ── Read-only vehicle / trailer / driver (Phase 7 §0″ finish) ─────────
   // Derived DIRECTLY from the selected outing — the carrier no longer picks
   // them. Display-only; the submit body never carries them (the api derives
   // them from `delegationId`). `null` until an outing is selected → muted
   // "pick a wyjazd first" placeholder.
-  const derivedVehiclePlate = selectedDelegation?.vehicle?.plateNumber ?? null;
+  // «WGM1234 · 117»: the plate first, the side number beside it — carriers too (docs/32 D5).
+  const derivedVehicleLabel = selectedDelegation?.vehicle
+    ? formatVehicleLabel(selectedDelegation.vehicle)
+    : null;
   const derivedTrailerPlate = selectedDelegation?.trailer?.plateNumber ?? null;
   const derivedDriverName = selectedDelegation
     ? (selectedDelegation.driver
@@ -225,9 +368,9 @@ export default function NewClaimPage() {
     if (!watched.delegationId || !watched.dateStart || !watched.dateEnd) {
       return { previewBody: null, emptyReason: 'incomplete' };
     }
-    // Non-guaranteed selection → never fire the preview (it would only earn a
+    // An ineligible selection → never fire the preview (it would only earn a
     // pointless 422). The block screen replaces the panel anyway.
-    if (selectedNotGuaranteed) {
+    if (selectedIneligibleReason) {
       return { previewBody: null, emptyReason: 'incomplete' };
     }
     return {
@@ -250,7 +393,7 @@ export default function NewClaimPage() {
     watched.timeTo,
     hasMileage,
     mileageNumber,
-    selectedNotGuaranteed,
+    selectedIneligibleReason,
   ]);
 
   const debouncedPreviewBody = useDebouncedValue(previewBody, 400);
@@ -258,11 +401,29 @@ export default function NewClaimPage() {
     enabled: !!debouncedPreviewBody,
   });
 
+  // The block screen's code, if any (selection → preview 422 → submit 422).
+  const blockCode = claimBlockCode({
+    delegationId: watched.delegationId,
+    selectedReason: selectedIneligibleReason,
+    previewCode:
+      debouncedPreviewBody?.delegationId === watched.delegationId
+        ? claimGateErrorCode(previewQ.error)
+        : null,
+    submitBlock: submitGateBlock,
+  });
+
   // Floor for the declared loading date — the departure the carrier reported
   // when registering the outing. Mirrors the api's `CLAIM_DATE_BEFORE_DEPARTURE`
   // gate so the browser blocks it before the round-trip.
+  //
+  // `departureAt` is a TRUE UTC instant (docs/19 #16), so the floor is its
+  // WARSAW calendar day via `businessDateIso` — the same reduction the api
+  // applies (and echoes back as `extensions.minDateStart`), UWAGI #29. E.g.
+  // `2026-04-30T22:30:00.000Z` (= 01.05 00:30 CEST) floors at `2026-05-01`.
+  // This is NOT the raw-slice rule used for the wall-clock `actual*` values:
+  // slicing a true instant yields the UTC day, one day early after midnight.
   const minDateStart = selectedDelegation
-    ? selectedDelegation.departureAt.slice(0, 10)
+    ? businessDateIso(new Date(selectedDelegation.departureAt))
     : undefined;
   const dateStartBelowFloor =
     !!minDateStart && !!watched.dateStart && watched.dateStart < minDateStart;
@@ -315,14 +476,16 @@ export default function NewClaimPage() {
       toast.success(t('submittedToast', { nrZgl: claim.nrZgl }));
       router.push(`/carrier/claims/${encodeURIComponent(claim.nrZgl)}`);
     },
-    onError: (err) => {
-      // Defense in depth: agreement can be toggled off between page load and
-      // submit (the client gate read stale picker data). Surface a DISTINCT
-      // toast with the block message — never fall through to the generic
-      // submitErrorToast / violations list. The block screen already shows once
-      // the picker query refetches, but the toast is the immediate signal.
-      if (isVehicleNotGuaranteed(err)) {
-        toast.error(tNoGuarantee('toast'));
+    onError: (err, vars) => {
+      // Defense in depth: a guarantee gate can fail between page load and
+      // submit (porozumienie switched off, stale picker data). Surface a
+      // DISTINCT toast per code and swap the preview for that code's block
+      // screen — never fall through to the generic submitErrorToast /
+      // violations list.
+      const gate = claimGateErrorCode(err);
+      if (gate) {
+        setSubmitGateBlock({ delegationId: vars.body.delegationId, code: gate });
+        toast.error(gateText(gate, 'toast'));
         return;
       }
       const list = extractViolations(err);
@@ -387,14 +550,65 @@ export default function NewClaimPage() {
     hasMileage &&
     mileageNumber > 0;
 
-  const noClaimable =
-    !delegationsQ.isLoading && delegations.length === 0;
+  // §27.9 — the form, or the screen that replaces it.
+  const screen = newClaimScreen({
+    isError: delegationsQ.isError,
+    items: delegationsQ.data?.items,
+  });
+  // The `?delegation=` note — until a trip is picked.
+  const preselectNote =
+    preselectReason && !watched.delegationId
+      ? tEmpty('preselectIneligible', {
+          reason: tPicker(`reason.${CLAIM_GATE_REASON_KEY[preselectReason]}`, {
+            hours: minNoticeHours,
+          }),
+        })
+      : null;
+
+  const pageTitle = (
+    <h1 className="text-2xl font-extrabold tracking-tight text-text mb-6">
+      {t('newClaim')}
+    </h1>
+  );
+
+  if (screen !== 'form') {
+    return (
+      <CarrierPage>
+        <div className="max-w-3xl">
+          {pageTitle}
+          <div className="bg-card rounded-lg border border-border">
+            {screen === 'error' ? (
+              <ErrorState {...queryErrorProps(delegationsQ)} />
+            ) : (
+              <EmptyState
+                icon={Route}
+                title={tEmpty(screen === 'noClaimable' ? 'noTripsTitle' : 'allIneligibleTitle')}
+                message={tEmpty(
+                  screen === 'noClaimable' ? 'noTripsMessage' : 'allIneligibleMessage',
+                )}
+                action={
+                  <Link
+                    href={
+                      screen === 'noClaimable'
+                        ? '/carrier/delegations'
+                        : '/carrier/delegations?status=zjechal'
+                    }
+                    className={buttonClassName({ size: 'sm' })}
+                  >
+                    {tEmpty('goToTrips')}
+                  </Link>
+                }
+              />
+            )}
+          </div>
+        </div>
+      </CarrierPage>
+    );
+  }
 
   return (
-    <section className="mx-auto max-w-screen-2xl px-4 sm:px-6 lg:px-10 xl:px-12 py-8">
-      <h1 className="text-2xl font-extrabold tracking-tight text-text mb-6">
-        {t('newClaim')}
-      </h1>
+    <CarrierPage>
+      {pageTitle}
 
       {(violations.length > 0 || clientViolations.length > 0) && (() => {
         const combined = [...clientViolations, ...violations];
@@ -452,42 +666,49 @@ export default function NewClaimPage() {
                   required
                   description={tPicker('help')}
                   error={errs.delegationId?.message}
+                  errorId="claim-delegationId-error"
                   htmlFor="claim-delegationId"
                 >
-                  <Select
-                    id="claim-delegationId"
-                    disabled={delegationsQ.isLoading || noClaimable}
-                    {...form.register('delegationId')}
-                  >
-                    <option value="">
-                      {delegationsQ.isLoading
-                        ? tPicker('loading')
-                        : tPicker('placeholder')}
-                    </option>
-                    {delegations.map((d) => (
-                      // B (hybrid): non-guaranteed outings stay SELECTABLE but
-                      // get a "(bez gwarancji)" marker. Selecting one triggers
-                      // the block screen + disabled submit (C).
-                      <option key={d.id} value={d.id}>
-                        {(d.vehicle?.plateNumber ?? '—')} ·{' '}
-                        {formatDateFull(d.departureAt)} →{' '}
-                        {formatDateFull(d.actualReturnAt ?? d.plannedReturnAt)}
-                        {d.vehicle?.agreement !== true
-                          ? ` · ${tPicker('noGuaranteeMarker')}`
-                          : ''}
-                      </option>
-                    ))}
-                  </Select>
+                  {/* §22.5 — eligible trips, then the «Bez gwarancji» group of
+                      disabled rows, ONE reason each (`delegationOptions`). */}
+                  <Controller
+                    control={form.control}
+                    name="delegationId"
+                    render={({ field, fieldState }) => (
+                      <SearchSelect
+                        ref={field.ref}
+                        id="claim-delegationId"
+                        value={field.value}
+                        onChange={field.onChange}
+                        onBlur={field.onBlur}
+                        options={delegationOptions}
+                        placeholder={tPicker('placeholder')}
+                        loading={delegationsQ.isLoading}
+                        invalid={!!fieldState.error}
+                        describedBy={
+                          [
+                            errs.delegationId?.message ? 'claim-delegationId-error' : null,
+                            preselectNote ? 'claim-delegationId-preselect' : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' ') || undefined
+                        }
+                      />
+                    )}
+                  />
                 </FormField>
 
-                {noClaimable && (
+                {/* §27.9 — `?delegation=` named a trip outside the guarantee:
+                    the field stays empty and says why (until a trip is picked). */}
+                {preselectNote ? (
                   <p
-                    role="status"
+                    id="claim-delegationId-preselect"
+                    role="note"
                     className="rounded-md border border-border bg-input px-3 py-2 text-sm text-text-sub"
                   >
-                    {tPicker('empty')}
+                    {preselectNote}
                   </p>
-                )}
+                ) : null}
 
                 {/* Selected-outing status chip (always zjechał now — claimable
                     returns only returned outings). */}
@@ -576,7 +797,7 @@ export default function NewClaimPage() {
                   <FormGrid cols={2}>
                     <ReadOnlyField
                       label={tForm('vehicle')}
-                      value={derivedVehiclePlate}
+                      value={derivedVehicleLabel}
                     />
                     <ReadOnlyField
                       label={tForm('driver')}
@@ -673,7 +894,7 @@ export default function NewClaimPage() {
                   durationBlocked ||
                   clientBlocked ||
                   !requiredFilled ||
-                  selectedNotGuaranteed
+                  blockCode !== null
                 }
               >
                 {submitting ? t('submitting') : t('submit')}
@@ -681,18 +902,21 @@ export default function NewClaimPage() {
             </div>
           </div>
 
-          {/* Right — Live preview, OR (C) the not-guaranteed block screen. The
-              preview is meaningless for a non-guaranteed vehicle, so swap the
-              whole panel for a prominent block directing the carrier to their
-              opiekun. The left column stays so the carrier still sees what they
+          {/* Right — Live preview, OR the guarantee-gate block screen (the 422
+              fallback, §22.5): the preview is meaningless for a trip without a
+              guarantee, so the whole panel gives way to that code's title and
+              text. The left column stays so the carrier still sees what they
               picked. */}
           <div>
-            {selectedNotGuaranteed ? (
+            {blockCode ? (
               <div className="bg-card rounded-lg border border-danger/40 p-2">
                 <EmptyState
-                  icon={ShieldAlert}
-                  title={tNoGuarantee('title')}
-                  message={tNoGuarantee('message')}
+                  // docs/14 §19.10.3 — «braki danych» is not a guarantee gate:
+                  // its own icon, a text that only sends to the opiekun.
+                  icon={isDataIncompleteBlock(blockCode) ? FileWarning : ShieldAlert}
+                  title={gateText(blockCode, 'title')}
+                  message={gateText(blockCode, 'message')}
+                  action={blockSendsToOpiekun(blockCode) ? <ContactOpiekunLink /> : undefined}
                 />
               </div>
             ) : (
@@ -707,7 +931,7 @@ export default function NewClaimPage() {
           </div>
         </div>
       </form>
-    </section>
+    </CarrierPage>
   );
 }
 
@@ -748,20 +972,18 @@ function ReadOnlyField({
 }
 
 /**
- * Narrows an unknown mutation error to the not-guaranteed 422 backstop. The api
- * returns RFC-7807 with `extensions.code === VEHICLE_NOT_GUARANTEED`; the client
- * puts the decoded envelope on `err.data`, so the code lives at
- * `err.data.extensions.code`. Same single-code envelope as the carrier-readiness
- * gate (NOT the multi-rule `violations[]` array). This only fires in the
- * stale-data race: the opiekun toggles agreement off AFTER the carrier loaded
- * the page, so the picker data is stale and the client gate didn't catch it.
+ * «WGM1234 · 117 · 03.11.2026 → 07.11.2026» — one picker option. Dates:
+ * `departureAt` is a true instant (browser-local `formatDateFull`); the return
+ * end is wall-clock labelled UTC (`actualReturnAt`) or date-only
+ * (`plannedReturnAt`) → UTC-pinned `formatWallClockDate` (docs/19 #16).
  */
-function isVehicleNotGuaranteed(err: unknown): boolean {
-  if (!(err instanceof ApiResponseError) || err.status !== 422) return false;
-  const extensions = (err.data as { extensions?: unknown } | undefined)
-    ?.extensions;
-  if (!extensions || typeof extensions !== 'object') return false;
-  return (extensions as { code?: unknown }).code === VEHICLE_NOT_GUARANTEED;
+function claimableOptionLabel(
+  d: Pick<DelegationDto, 'vehicle' | 'departureAt' | 'actualReturnAt' | 'plannedReturnAt'>,
+): string {
+  const vehicle = d.vehicle ? formatVehicleLabel(d.vehicle) : '—';
+  return `${vehicle} · ${formatDateFull(d.departureAt)} → ${formatWallClockDate(
+    d.actualReturnAt ?? d.plannedReturnAt,
+  )}`;
 }
 
 /**

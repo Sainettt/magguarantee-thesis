@@ -37,8 +37,8 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   variant: MarkReadyVariant;
-  /** Plate of the delegation — interpolated into the title/description copy. */
-  plate: string;
+  /** The tractor as «WGM1234 · 117» (`formatVehicleLabel`) — for the confirm aria-label. */
+  vehicleLabel: string;
   title: string;
   description: string;
   confirmLabel: string;
@@ -63,7 +63,7 @@ export function MarkReadyDialog({
   open,
   onOpenChange,
   variant,
-  plate,
+  vehicleLabel,
   title,
   description,
   confirmLabel,
@@ -155,7 +155,7 @@ export function MarkReadyDialog({
             size="sm"
             onClick={handleConfirm}
             disabled={busy || !valid}
-            aria-label={`${confirmLabel} — ${plate}`}
+            aria-label={`${confirmLabel} — ${vehicleLabel}`}
           >
             {confirmLabel}
           </Button>

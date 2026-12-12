@@ -5,31 +5,37 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Logger,
   Param,
   Patch,
   Post,
   Query,
+  Req,
   Res,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { memoryStorage } from 'multer';
 import type { z } from 'zod';
 
 import {
+  CreateTrailerFillModeSchema,
   CreateTrailerSchema,
   DeleteWithReasonSchema,
   TrailerFiltersSchema,
+  UpdateAttachmentExpirySchema,
   UpdateTrailerSchema,
   UuidSchema,
   type CreateTrailerDto,
+  type CreateTrailerFillModeDto,
   type DeleteWithReasonDto,
   type TrailerAttachmentDto,
   type TrailerDto,
   type TrailerFilters,
+  type UpdateAttachmentExpiryDto,
   type UpdateTrailerDto,
 } from '@magguarantee/shared';
 
@@ -41,12 +47,13 @@ import {
   OpiekunOwns,
 } from '../../common/guards';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
+import { clientIp } from '../../common/utils/client-ip';
 import {
   CurrentUser,
   type AuthUser,
 } from '../auth/decorators/current-user.decorator';
-import { Roles } from '../auth/decorators/roles.decorator';
-import { RolesGuard } from '../auth/guards/roles.guard';
+import { RequirePermission } from '../auth/decorators/require-permission.decorator';
+import { DataFillModeService } from '../data-fill-mode/data-fill-mode.service';
 import {
   collectAndValidateUploads,
   type MultipartFiles,
@@ -58,11 +65,16 @@ import {
   MAX_FILES_PER_FIELD,
 } from './trailer-attachments.constants';
 import { TrailersService } from './trailers.service';
+import { LiveTopic } from '../live/live-topic.decorator';
 
 /**
  * `FileFieldsInterceptor` field config — one file field per attachment
  * category. multer keeps the bytes in memory (small files) so the service can
- * stream them straight to MinIO. Multipart field name: `certXl`.
+ * stream them straight to MinIO. Multipart field name: `certXl` — no expiry
+ * part since 2026-11-23 (the certyfikat XL has no date; a legacy
+ * `certXlExpiresAt` part of a stale tab is dropped by
+ * `coerceTrailerMultipartBody`). The text part `certXlValid` (`true` / `false`)
+ * carries «Jest, ważny» / «Jest, nieważny».
  */
 const ATTACHMENT_UPLOAD_FIELDS = ATTACHMENT_FILE_FIELDS.map(({ field }) => ({
   name: field,
@@ -77,13 +89,41 @@ const MULTIPART_OPTIONS = {
   },
 };
 
+/**
+ * Trailers REST surface per docs/13-api-design.md#trailers.
+ *
+ * Gates (docs/25 §3 B2, B5): every route carries `@RequirePermission`, checked
+ * by the global `PermissionsGuard` and mirrored per route in the generated
+ * fixture `common/authz/__fixtures__/endpoint-permissions.snapshot.json`; who
+ * holds what is `ROLE_PERMISSIONS` in `@magguarantee/shared`:
+ *  - `trailers.read` — list / detail / attachments list + download
+ *    (admin, opiekun(own), przewoznik(own));
+ *  - `fleet.write` — create / update / deactivate / reactivate / delete
+ *    (admin, opiekun(own)); a PATCH that names `removeAttachmentIds` also
+ *    needs `carrier_documents.delete` (service check, 403
+ *    `ATTACHMENT_REMOVE_FORBIDDEN`);
+ *  - `carrier_documents.delete` — attachment delete (admin and the
+ *    carrier's opiekun — customer decision 2026-11-12, reverting 2026-11-04;
+ *    the opiekun scoped by `@OpiekunOwns`);
+ *  - `carrier_documents.edit_expiry` — expiry of an already uploaded
+ *    attachment (admin ONLY, customer decision 2026-11-03);
+ *  - `fleet.hard_delete` — DELETE /hard (admin only).
+ * Row scope stays on the role: the class-level ownership guards run the
+ * `@OpiekunOwns` / `@CarrierOwns` checks ("(own)" above), and the service
+ * narrows lists by role.
+ */
 @Controller('trailers')
-@UseGuards(RolesGuard, OpiekunOwnershipGuard, CarrierOwnershipGuard)
+@UseGuards(OpiekunOwnershipGuard, CarrierOwnershipGuard)
 export class TrailersController {
-  constructor(private readonly trailers: TrailersService) {}
+  private readonly logger = new Logger(TrailersController.name);
+
+  constructor(
+    private readonly trailers: TrailersService,
+    private readonly dataFillMode: DataFillModeService,
+  ) {}
 
   @Get()
-  @Roles('admin', 'opiekun', 'przewoznik')
+  @RequirePermission('trailers.read')
   async list(
     @CurrentUser() user: AuthUser,
     @Query(new ZodValidationPipe(TrailerFiltersSchema)) query: TrailerFilters,
@@ -92,25 +132,30 @@ export class TrailersController {
   }
 
   @Get(':id')
-  @Roles('admin', 'opiekun', 'przewoznik')
+  @RequirePermission('trailers.read')
   @OpiekunOwns('id', 'param', 'trailerId')
   @CarrierOwns('id', 'param', 'trailerId')
   async getById(
+    @CurrentUser() user: AuthUser,
     @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
   ): Promise<TrailerDto> {
-    return this.trailers.getById(id);
+    // `user` only shapes the answer — a przewoźnik gets no «Do uzupełnienia»
+    // marks (docs/36 decision 11); the row scope is the ownership guards.
+    return this.trailers.getById(user, id);
   }
 
-  // Trailers are managed by admin/opiekun ONLY — carriers consume them but
-  // never create/edit. NOTE: deliberately NO `@OpiekunOwns('carrierId','body',
-  // 'carrierId')` here. Guards run BEFORE interceptors, and this endpoint uses
+  // Trailers are managed by `fleet.write` holders (admin/opiekun) ONLY —
+  // carriers consume them but never create/edit. NOTE: deliberately NO
+  // `@OpiekunOwns('carrierId','body','carrierId')` here. Guards run BEFORE
+  // interceptors, and this endpoint uses
   // `FileFieldsInterceptor` (multer) to parse multipart/form-data — at guard
   // time `req.body` is still empty, so the guard would 400 for opiekun callers.
   // The carrier-ownership check runs at the service layer
   // (`_assertCarrierAccessibleForWrite`) after Zod parses the multipart body.
   @Post()
+  @LiveTopic('vehicle', 'carrier', 'document_verification')
   @HttpCode(HttpStatus.CREATED)
-  @Roles('admin', 'opiekun')
+  @RequirePermission('fleet.write')
   @UseInterceptors(
     FileFieldsInterceptor(ATTACHMENT_UPLOAD_FIELDS, MULTIPART_OPTIONS),
   )
@@ -127,6 +172,15 @@ export class TrailersController {
     @Body() rawBody: Record<string, unknown>,
     @UploadedFiles() files: MultipartFiles,
   ): Promise<TrailerDto> {
+    // docs/37 §4.3 — ONE snapshot of «Tryb uzupełniania danych» per request,
+    // taken before parsing: active → the relaxed body + marks; else strict.
+    if (await this.dataFillMode.isActive()) {
+      const relaxed: CreateTrailerFillModeDto = parseMultipartBody(
+        rawBody,
+        CreateTrailerFillModeSchema,
+      );
+      return this.trailers.createInFillMode(user, relaxed, collectAndValidateUploads(files));
+    }
     const dto: CreateTrailerDto = parseMultipartBody(
       rawBody,
       CreateTrailerSchema,
@@ -135,8 +189,14 @@ export class TrailersController {
     return this.trailers.create(user, dto, uploads);
   }
 
+  // `removeAttachmentIds` additionally needs `carrier_documents.delete` (admin
+  // and the carrier's opiekun — customer decision 2026-11-12, reverting
+  // 2026-11-04): `TrailersService.update` answers 403
+  // `ATTACHMENT_REMOVE_FORBIDDEN` to a caller without it, before any lookup or
+  // write. New file parts alone stay on `fleet.write`.
   @Patch(':id')
-  @Roles('admin', 'opiekun')
+  @LiveTopic('vehicle', 'carrier', 'document_verification')
+  @RequirePermission('fleet.write')
   @OpiekunOwns('id', 'param', 'trailerId')
   @UseInterceptors(
     FileFieldsInterceptor(ATTACHMENT_UPLOAD_FIELDS, MULTIPART_OPTIONS),
@@ -148,6 +208,7 @@ export class TrailersController {
     manualTransaction: true,
   })
   async update(
+    @CurrentUser() user: AuthUser,
     @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
     @Body() rawBody: Record<string, unknown>,
     @UploadedFiles() files: MultipartFiles,
@@ -157,12 +218,13 @@ export class TrailersController {
       UpdateTrailerSchema,
     );
     const uploads = collectAndValidateUploads(files);
-    return this.trailers.update(id, dto, uploads);
+    return this.trailers.update(id, dto, uploads, user);
   }
 
   @Post(':id/deactivate')
+  @LiveTopic('vehicle', 'carrier', 'document_verification')
   @HttpCode(HttpStatus.OK)
-  @Roles('admin', 'opiekun')
+  @RequirePermission('fleet.write')
   @OpiekunOwns('id', 'param', 'trailerId')
   @Audit({
     action: 'deactivateTrailer',
@@ -176,8 +238,9 @@ export class TrailersController {
   }
 
   @Post(':id/reactivate')
+  @LiveTopic('vehicle', 'carrier', 'document_verification')
   @HttpCode(HttpStatus.OK)
-  @Roles('admin', 'opiekun')
+  @RequirePermission('fleet.write')
   @OpiekunOwns('id', 'param', 'trailerId')
   @Audit({
     action: 'reactivateTrailer',
@@ -191,8 +254,9 @@ export class TrailersController {
   }
 
   @Delete(':id')
+  @LiveTopic('vehicle', 'carrier', 'document_verification')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles('admin', 'opiekun')
+  @RequirePermission('fleet.write')
   @OpiekunOwns('id', 'param', 'trailerId')
   @Audit({
     action: 'deleteTrailer',
@@ -206,12 +270,13 @@ export class TrailersController {
   }
 
   /**
-   * Hard-delete (admin-only) per Phase 4.4. `reason` required, persisted to
-   * `audit_log.metadata.reason`.
+   * Hard-delete (`fleet.hard_delete`, admin-only) per Phase 4.4. `reason`
+   * required, persisted to `audit_log.metadata.reason`.
    */
   @Delete(':id/hard')
+  @LiveTopic('vehicle', 'carrier', 'document_verification')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles('admin')
+  @RequirePermission('fleet.hard_delete')
   @Audit({
     action: 'hardDeleteTrailer',
     targetType: 'Trailer',
@@ -228,7 +293,7 @@ export class TrailersController {
   // ── Attachments ──────────────────────────────────────────
 
   @Get(':id/attachments')
-  @Roles('admin', 'opiekun', 'przewoznik')
+  @RequirePermission('trailers.read')
   @OpiekunOwns('id', 'param', 'trailerId')
   @CarrierOwns('id', 'param', 'trailerId')
   async listAttachments(
@@ -238,17 +303,31 @@ export class TrailersController {
   }
 
   @Get(':id/attachments/:attachmentId/download')
-  @Roles('admin', 'opiekun', 'przewoznik')
+  @RequirePermission('trailers.read')
   @OpiekunOwns('id', 'param', 'trailerId')
   @CarrierOwns('id', 'param', 'trailerId')
   async downloadAttachment(
+    @CurrentUser() user: AuthUser,
     @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
     @Param('attachmentId', new ZodValidationPipe(UuidSchema))
     attachmentId: string,
+    @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
-    const { object, fileName, mimeType } =
+    const { object, fileName, mimeType, category } =
       await this.trailers.downloadAttachment(id, attachmentId);
+    // Access trail for trailer documents (not an audit row). Ids + category
+    // only, never the original filename.
+    this.logger.log({
+      msg: 'attachment downloaded',
+      entity: 'Trailer',
+      entityId: id,
+      attachmentId,
+      category,
+      userId: user.sub,
+      role: user.role,
+      ip: clientIp(req) ?? null,
+    });
     res.setHeader('Content-Type', object.contentType ?? mimeType);
     res.setHeader(
       'Content-Disposition',
@@ -260,9 +339,20 @@ export class TrailersController {
     object.body.pipe(res);
   }
 
+  /**
+   * Deletes a certyfikat XL file (soft-delete; the storage object stays —
+   * user deletes never remove objects, decision 2026-11-04; docs/13
+   * «Trailers»). `carrier_documents.delete` — admin and the carrier's
+   * opiekun (customer decision 2026-11-12, reverting 2026-11-04 when it was
+   * admin-only). `@OpiekunOwns` is the opiekun's scope: his own carriers only
+   * (403 on another opiekun's, 404 on a missing trailer); an opiekun whose
+   * right was revoked per user (B6) gets 403. A przewoznik never holds the
+   * right, so `@CarrierOwns` is absent.
+   */
   @Delete(':id/attachments/:attachmentId')
+  @LiveTopic('vehicle', 'carrier', 'document_verification')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles('admin', 'opiekun')
+  @RequirePermission('carrier_documents.delete')
   @OpiekunOwns('id', 'param', 'trailerId')
   @Audit({
     action: 'deleteTrailerAttachment',
@@ -275,6 +365,35 @@ export class TrailersController {
     attachmentId: string,
   ): Promise<void> {
     await this.trailers.deleteAttachment(id, attachmentId);
+  }
+
+  /**
+   * The expiry-edit route of an existing certyfikat XL file (docs/30 §3
+   * rows 2, 13 as revised by §6 «Доработка (2026-11-03)»; docs/14 B.5a).
+   * `carrier_documents.edit_expiry` — admin ONLY (customer decision
+   * 2026-11-03); `@OpiekunOwns` stays as defence in depth. The certificate has
+   * no expiry since 2026-11-23: a date → 422 `DOCUMENT_EXPIRY_NOT_ALLOWED`
+   * (nothing written); `null` clears a leftover date. Kept (not removed) so a
+   * stale admin tab gets that 422, not a 404 — as the vehicle route
+   * (2026-11-12). Audited with before / after.
+   */
+  @Patch(':id/attachments/:attachmentId')
+  @LiveTopic('vehicle', 'carrier', 'document_verification')
+  @RequirePermission('carrier_documents.edit_expiry')
+  @OpiekunOwns('id', 'param', 'trailerId')
+  @Audit({
+    action: 'updateTrailerAttachment',
+    targetType: 'TrailerAttachment',
+    targetKey: (req) => req.params?.attachmentId,
+  })
+  async updateAttachmentExpiry(
+    @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
+    @Param('attachmentId', new ZodValidationPipe(UuidSchema))
+    attachmentId: string,
+    @Body(new ZodValidationPipe(UpdateAttachmentExpirySchema))
+    dto: UpdateAttachmentExpiryDto,
+  ): Promise<TrailerAttachmentDto> {
+    return this.trailers.updateAttachmentExpiry(id, attachmentId, dto.expiresAt);
   }
 }
 

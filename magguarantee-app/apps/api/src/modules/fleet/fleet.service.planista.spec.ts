@@ -15,6 +15,7 @@ import {
   type VehicleRow,
 } from '../vehicles/vehicles.repository';
 import { FleetService } from './fleet.service';
+import { makeAuthUser, withoutPermission } from '../../common/testing/make-auth-user';
 
 /** `YYYY-MM-DD` → UTC-midnight Date (date-only convention for `lastReturnAt`). */
 function U(s: string): Date {
@@ -26,6 +27,7 @@ function U(s: string): Date {
 const ZERO_STATS = {
   liczbaAut: 0,
   aktywne: 0,
+  bezWyjazdu: 0,
   stojace: 0,
   nieaktywne: 0,
   doUsuniecia: 0,
@@ -37,18 +39,18 @@ const ZERO_STATS = {
 // ─── Fixture builders ────────────────────────────────────
 
 function makeAuth(role: AuthUser['role'], sub = 'plan-self'): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'actor',
     email: 'actor@example.com',
     name: 'Actor',
-    role,
     mustChangePassword: false,
-  };
+  });
 }
 
 function makeVehicle(overrides: Partial<VehicleRow> = {}): VehicleRow {
   return {
+    pendingFields: [],
     id: 'v-1',
     carrierId: 'c-1',
     plateNumber: 'PL0001',
@@ -69,17 +71,16 @@ function makeVehicle(overrides: Partial<VehicleRow> = {}): VehicleRow {
     rateUe: null,
     rateExport: null,
     rateImport: null,
+    ratesPlusTolls: false,
     wasteAllowed: false,
     wasteCountries: [],
-    cabotageDe: false,
-    cabotageFr: false,
     adr: false,
     adrClasses: [],
-    gpsMobilePhone: 'TRK-DEFAULT',
+    gpsDevice: { id: 'gps-default', number: 'TRK-DEFAULT', gpsId: null, status: 'uzywany' },
     sideNumber: null,
     lastDroveAt: null,
     plannerId: 'plan-self',
-    planner: { id: 'plan-self', login: 'plan', name: 'Planner One' },
+    planner: { id: 'plan-self', login: 'plan', name: 'Planner One', team: null },
     dispatchTeamId: null,
     dispatchTeam: null,
     carrier: { id: 'c-1', login: 'pwz1', name: 'Pwz One' },
@@ -94,6 +95,7 @@ function makeVehicle(overrides: Partial<VehicleRow> = {}): VehicleRow {
 
 function makeDriver(overrides: Partial<DriverRow> = {}): DriverRow {
   return {
+    pendingFields: [],
     id: 'd-1',
     carrierId: 'c-1',
     loginSlug: 'jan-kowalski',
@@ -121,6 +123,7 @@ function makeDriver(overrides: Partial<DriverRow> = {}): DriverRow {
 
 function makeTrailer(overrides: Partial<TrailerRow> = {}): TrailerRow {
   return {
+    pendingFields: [],
     id: 't-1',
     carrierId: 'c-1',
     plateNumber: 'TR0001',
@@ -137,12 +140,13 @@ function makeTrailer(overrides: Partial<TrailerRow> = {}): TrailerRow {
     innerWidth: null,
     innerHeight: null,
     capacity: null,
-    sideClearanceCm: 60,
+    sideClearance: 0.6,
     liftingRoof: false,
     slidingRoof: false,
     edscha: null,
     palletBox: false,
     certXl: null,
+    certXlValid: null,
     multilock: null,
     notes: null,
     carrier: { id: 'c-1', login: 'pwz1', name: 'Pwz One' },
@@ -222,6 +226,7 @@ function stubDelegationStatusRepo(
         const c = config[id];
         map.set(id, {
           hasActiveDelegation: c?.hasActiveDelegation ?? false,
+          activeDelegation: c?.activeDelegation ?? null,
           lastReturnAt: c?.lastReturnAt ?? null,
         });
       }
@@ -261,6 +266,13 @@ describe('FleetService.getPlanistaFleet — role gating', () => {
     const svc = newSvc({ vehicles: [] });
     await expect(
       svc.getPlanistaFleet(makeAuth(role)),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('is decided by panel.planista, not by the role: a planista without it gets 403', async () => {
+    const svc = newSvc({ vehicles: [] });
+    await expect(
+      svc.getPlanistaFleet(withoutPermission(makeAuth('planista'), 'panel.planista')),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -373,15 +385,13 @@ describe('FleetService.getPlanistaFleet — plannerId scoping', () => {
           // mapper coverage is meaningful.
           euro: 'VI',
           certificateL: true,
-          gpsMobilePhone: 'TRK-12345',
+          gpsDevice: { id: 'gps-1', number: 'TRK-12345', gpsId: '864275049183126', status: 'uzywany' },
           fuelCard: true,
           agreement: true,
           adr: true,
           adrClasses: ['3', '8'],
           wasteAllowed: true,
           wasteCountries: ['DE', 'FR'],
-          cabotageDe: true,
-          cabotageFr: false,
           gb: true,
           it: false,
           fr: true,
@@ -391,7 +401,6 @@ describe('FleetService.getPlanistaFleet — plannerId scoping', () => {
           dispatchTeamId: 'team-1',
           dispatchTeam: {
             id: 'team-1',
-            code: '1.1.13',
             name: 'Zespół 1.1.13',
             active: true,
             dispatchers: [{ id: 'd-1', login: 'd1', name: 'Disp One' }],
@@ -401,6 +410,7 @@ describe('FleetService.getPlanistaFleet — plannerId scoping', () => {
           rateUe: 1.2,
           rateExport: 1.3,
           rateImport: 1.4,
+          ratesPlusTolls: true,
         }),
       ],
       // An active delegation → lifecycleStatus 'aktywna' (deterministic — no
@@ -416,15 +426,13 @@ describe('FleetService.getPlanistaFleet — plannerId scoping', () => {
       sideNumber: 'SN-7',
       euro: 'VI',
       certificateL: true,
-      gpsMobilePhone: 'TRK-12345',
+      gpsDevice: { id: 'gps-1', number: 'TRK-12345', gpsId: '864275049183126', status: 'uzywany' },
       fuelCard: true,
       agreement: true,
       adr: true,
       adrClasses: ['3', '8'],
       wasteAllowed: true,
       wasteCountries: ['DE', 'FR'],
-      cabotageDe: true,
-      cabotageFr: false,
       gb: true,
       it: false,
       fr: true,
@@ -432,6 +440,8 @@ describe('FleetService.getPlanistaFleet — plannerId scoping', () => {
       // (attachments []) → both blocked / missing.
       fuelCardBlocked: true,
       agreementScanMissing: true,
+      // Stage A (2026-11-13) — the planista's vehicle has a team.
+      awaitingAssignment: false,
       lastDroveAt: '2026-05-20T10:00:00.000Z',
       // Delegation-driven lifecycle badge (active delegation → aktywna).
       lifecycleStatus: 'aktywna',
@@ -439,11 +449,14 @@ describe('FleetService.getPlanistaFleet — plannerId scoping', () => {
       notes: 'serwis co 30 tys.',
       dispatchTeam: {
         id: 'team-1',
-        code: '1.1.13',
         name: 'Zespół 1.1.13',
         active: true,
         dispatchers: [{ id: 'd-1', login: 'd1', name: 'Disp One' }],
       },
+      // docs/36 — «Do uzupełnienia» keys (stage 1: always `[]`).
+      pendingFields: [],
+      // docs/37 decision 7 — no marks → the vehicle can depart.
+      departureBlocked: false,
     });
     // HARD EXCLUSION (§6.4.2): no rate fields ever reach planista/dyspozytor.
     const item = out.vehicles[0] as Record<string, unknown>;
@@ -451,6 +464,10 @@ describe('FleetService.getPlanistaFleet — plannerId scoping', () => {
     expect(item.rateUe).toBeUndefined();
     expect(item.rateExport).toBeUndefined();
     expect(item.rateImport).toBeUndefined();
+    expect(item.ratesPlusTolls).toBeUndefined();
+    // docs/31 stage 12 — the device number is `gpsDevice.number` only; the
+    // derived copy of the old vehicle column is gone from the slim item.
+    expect(item).not.toHaveProperty('gpsMobilePhone');
   });
 });
 
@@ -480,10 +497,12 @@ describe('FleetService.getPlanistaFleet — stats + stojaceList parity with dysp
           active: true,
           plateNumber: 'PL-IDLE',
           carrier: { id: 'c-1', login: 'pwz-idle', name: 'Pwz Idle' },
-          planner: { id: 'plan-self', login: 'plan', name: 'Anna Planista' },
+          planner: { id: 'plan-self', login: 'plan', name: 'Anna Planista', team: null },
         }),
         // wylaczone
         makeVehicle({ id: 'v-w1', plannerId: 'plan-self', carrierId: 'c-1', active: false }),
+        // bezWyjazdu: active, never returned (created 2026-01-01 — no matter)
+        makeVehicle({ id: 'v-b1', plannerId: 'plan-self', carrierId: 'c-1', active: true }),
         // belongs to another planner → excluded from the scoped set entirely
         makeVehicle({ id: 'v-other', plannerId: 'plan-other', carrierId: 'c-2', active: true }),
       ],
@@ -497,8 +516,9 @@ describe('FleetService.getPlanistaFleet — stats + stojaceList parity with dysp
     });
     const out = await svc.getPlanistaFleet(makeAuth('planista', 'plan-self'));
     expect(out.stats).toEqual({
-      liczbaAut: 4,
+      liczbaAut: 5,
       aktywne: 1,
+      bezWyjazdu: 1,
       stojace: 1,
       nieaktywne: 1,
       doUsuniecia: 0,
@@ -506,9 +526,10 @@ describe('FleetService.getPlanistaFleet — stats + stojaceList parity with dysp
       liczbaKierowcow: 2,
       liczbaNaczep: 1,
     });
-    // Invariant holds (identical to dyspozytor): five buckets partition liczbaAut.
+    // Invariant holds (identical to dyspozytor): six buckets partition liczbaAut.
     expect(
       out.stats.aktywne +
+        out.stats.bezWyjazdu +
         out.stats.stojace +
         out.stats.nieaktywne +
         out.stats.doUsuniecia +
@@ -519,11 +540,57 @@ describe('FleetService.getPlanistaFleet — stats + stojaceList parity with dysp
     expect(out.stojaceList).toEqual([
       {
         plateNumber: 'PL-IDLE',
+        sideNumber: null,
         carrierLogin: 'pwz-idle',
         status: 'nieaktywna',
         daysSinceReturn: 20,
         plannerName: 'Anna Planista',
       },
     ]);
+  });
+});
+
+// docs/36 §2, decision 11 — the marks are staff data: the planista panel (and
+// the dyspozytor one, same mappers) carries them on the slim list rows.
+describe('FleetService.getPlanistaFleet — «Do uzupełnienia» marks', () => {
+  it('vehicle / driver / trailer rows carry their pendingFields for staff', async () => {
+    const svc = newSvc({
+      vehicles: [
+        makeVehicle({
+          id: 'v-1',
+          plannerId: 'plan-self',
+          carrierId: 'c-1',
+          pendingFields: ['certificateL'],
+        }),
+      ],
+      drivers: [makeDriver({ id: 'd-1', carrierId: 'c-1', pendingFields: ['languages'] })],
+      trailers: [makeTrailer({ id: 't-1', carrierId: 'c-1', pendingFields: ['sideClearance'] })],
+    });
+    const out = await svc.getPlanistaFleet(makeAuth('planista', 'plan-self'));
+    expect(out.vehicles[0]?.pendingFields).toEqual(['certificateL']);
+    expect(out.drivers[0]?.pendingFields).toEqual(['languages']);
+    expect(out.trailers[0]?.pendingFields).toEqual(['sideClearance']);
+  });
+  // docs/36 decision 15 — the planista holds `vehicles.rates.read` (he reads
+  // the rates on the vehicle card since 2026-06-26), so the rate keys stay.
+  it('the planista keeps the rate keys (vehicles.rates.read); without the right they go', async () => {
+    const rates = ['rateDe', 'rateUe', 'rateExport', 'rateImport'];
+    const svc = newSvc({
+      vehicles: [
+        makeVehicle({
+          id: 'v-1',
+          plannerId: 'plan-self',
+          carrierId: 'c-1',
+          pendingFields: ['type', ...rates],
+        }),
+      ],
+    });
+    const planista = makeAuth('planista', 'plan-self');
+    expect((await svc.getPlanistaFleet(planista)).vehicles[0]?.pendingFields).toEqual([
+      'type',
+      ...rates,
+    ]);
+    const noRates = withoutPermission(planista, 'vehicles.rates.read');
+    expect((await svc.getPlanistaFleet(noRates)).vehicles[0]?.pendingFields).toEqual(['type']);
   });
 });

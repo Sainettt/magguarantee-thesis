@@ -4,6 +4,15 @@
 // docs/14 Phase 3 § "48-hour countdown indicator": ticks every 60s (not
 // every second — burns cycles, not informative), swaps to danger style
 // + animated icon when < 1h remains.
+//
+// docs/31 (2026-11-04, docs/14 §Анимации, §Phase 3 fix): the icon blinks with
+// the FINITE `animate-blink-alarm` (5 cycles ≈ 5 s, then solid) and never under
+// `prefers-reduced-motion`. It used to blink `animate-blink-red` forever with
+// no reduced-motion opt-out (WCAG 2.2.2). The class is applied only while
+// `urgent`, so the animation (re)starts exactly on mount-while-urgent and on
+// the not-urgent → urgent transition; the 60 s tick re-renders the same class
+// and does not restart it. The danger wrapper keeps carrying the urgency after
+// the blink ends.
 
 import { Clock } from 'lucide-react';
 import { useTranslations } from 'next-intl';
@@ -63,7 +72,9 @@ export function CountdownBanner({ deadline, onExpire }: CountdownBannerProps) {
     >
       <Clock
         size={16}
-        className={cn(urgent && 'animate-blink-red')}
+        className={cn(
+          urgent && 'animate-blink-alarm motion-reduce:animate-none',
+        )}
         aria-hidden
       />
       <span className="text-sm">

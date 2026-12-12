@@ -1,5 +1,6 @@
 import { forwardRef, Module } from '@nestjs/common';
 
+import { CarrierReadinessModule } from '../carriers/carrier-readiness.module';
 import { CarriersModule } from '../carriers/carriers.module';
 import { DelegationsModule } from '../delegations/delegations.module';
 import { DriversModule } from '../drivers/drivers.module';
@@ -27,6 +28,9 @@ import { NrZglService } from './nr-zgl.service';
   imports: [
     KmCalcModule,
     CarriersModule,
+    // docs/36 decision 10 — the «braki danych» block of a wniosek / reklamacja
+    // (`CarrierReadinessService.claimDataIncomplete`).
+    CarrierReadinessModule,
     VehiclesModule,
     DriversModule,
     TrailersModule,

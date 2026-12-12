@@ -11,6 +11,7 @@ import {
   type DelegationListFilters,
 } from './delegations.repository';
 import { DelegationsService } from './delegations.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
 
 const CARRIER_ID = 'carrier-1';
 const CARRIER_USER = 'user-1';
@@ -18,17 +19,16 @@ const CARRIER_USER = 'user-1';
 function auth(
   role: AuthUser['role'],
   sub: string,
-  teamId: string | null = 'team-1',
+  teamIds: readonly string[] = ['team-1'],
 ): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'actor',
     email: 'actor@example.com',
     name: 'Actor',
-    role,
     mustChangePassword: false,
-    teamId,
-  };
+    teamIds,
+  });
 }
 
 function baseFilters(
@@ -48,7 +48,7 @@ function makeService() {
     list: listSpy,
   } as unknown as DelegationsRepository;
   const carriers = {
-    list: jest.fn(async () => [{ id: CARRIER_ID, userId: CARRIER_USER }]),
+    findIdByUserId: jest.fn(async (userId: string) => (userId === CARRIER_USER ? CARRIER_ID : null)),
   } as unknown as CarriersRepository;
 
   const service = new DelegationsService(
@@ -176,9 +176,9 @@ describe('DelegationsService.list — regression: other roles unaffected by hist
 
   it('dyspozytor: scoped to own team (Phase 11), NO status floor', async () => {
     const { service, listSpy } = makeService();
-    await service.list(auth('dyspozytor', 'dys-1', 'team-1'), baseFilters());
+    await service.list(auth('dyspozytor', 'dys-1', ['team-1']), baseFilters());
     const passed = passedFilters(listSpy);
-    expect(passed.dispatchTeamId).toBe('team-1');
+    expect(passed.dispatchTeamIds).toEqual(['team-1']);
     expect(passed.statusIn).toBeUndefined();
     expect(passed.status).toBeUndefined();
   });

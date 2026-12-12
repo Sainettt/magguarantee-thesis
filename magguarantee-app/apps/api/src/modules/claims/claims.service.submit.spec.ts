@@ -25,10 +25,15 @@ import {
 } from '@nestjs/common';
 
 import type {
+  BoardDay,
   KmCalcResult,
   SubmitClaimDto,
+  WeekBreakdown,
 } from '@magguarantee/shared';
 
+import type { ConfigService } from '@nestjs/config';
+
+import type { Env } from '../../config/env.schema';
 import type { AuditWriter } from '../audit/audit.service';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import type { CarriersRepository } from '../carriers/carriers.repository';
@@ -38,6 +43,7 @@ import type {
 } from '../delegations/delegations.repository';
 import type { DriversRepository } from '../drivers/drivers.repository';
 import type { KmCalcService } from '../km-calc/km-calc.service';
+import type { MailService } from '../mail/mail.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { TrailersRepository } from '../trailers/trailers.repository';
 import type { VehicleDailyKmRepository } from '../vehicles/vehicle-daily-km.repository';
@@ -49,6 +55,8 @@ import type {
   CreateClaimData,
 } from './claims.repository';
 import type { NrZglService } from './nr-zgl.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
+import { makeWeekRow } from '../../common/testing/week-breakdown';
 
 /**
  * REWORK 2026-07-30 — the carrier DECLARES the period, the time window and the
@@ -69,6 +77,7 @@ function makeDelegation(overrides: Partial<DelegationRow> = {}): DelegationRow {
     vehicle: {
       id: 'v-1',
       plateNumber: 'WX12345',
+      sideNumber: null,
       // Guarantee gate (`_resolveDelegationContext`) accepts only
       // `agreement === true`. Default fixtures are guaranteed so the happy
       // path reaches the normal flow; not-guaranteed cases override this.
@@ -79,11 +88,16 @@ function makeDelegation(overrides: Partial<DelegationRow> = {}): DelegationRow {
       rateUe: null,
       rateExport: null,
       rateImport: null,
+      ratesPlusTolls: false,
+      agreementScans: [{ category: 'agreement', status: 'approved', expiresAt: null, deletedAt: null }],
+      gpsDeviceNumber: null,
       plannerId: null,
       dispatchTeamId: null,
       dispatchTeam: null,
       planner: null,
     },
+    plannerId: null,
+    planner: null,
     trailerId: 'trl-1',
     trailer: { id: 'trl-1', plateNumber: 'TR9999' },
     driverId: 'drv-1',
@@ -121,6 +135,21 @@ function makeDelegation(overrides: Partial<DelegationRow> = {}): DelegationRow {
     spedOrderNumber: null,
     notes: null,
     claimId: null,
+    cancelledAt: null,
+    cancelledById: null,
+    cancelledBy: null,
+    cancelReason: null,
+    restoredAt: null,
+    restoredById: null,
+    restoredBy: null,
+    gpsDeviceNumberAtDeparture: 'GPS-1',
+    // No departure snapshot (a pre-2026-11-18 trip): the porozumienie gate
+    // falls back to the vehicle mini above, the documents to «now».
+    agreementEffectiveAtDeparture: null,
+    carrierDocsCompleteAtDeparture: null,
+    breakAnchorAt: null,
+    breakDeadlineAt: null,
+    lateNotice: false,
     createdAt: new Date('2026-04-30T08:00:00.000Z'),
     updatedAt: new Date('2026-04-30T08:00:00.000Z'),
     deletedAt: null,
@@ -168,14 +197,13 @@ function makeAuth(
   role: AuthUser['role'],
   sub = 'u-carrier-1',
 ): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'carrier1',
     email: 'carrier@example.com',
     name: 'Carrier One',
-    role,
     mustChangePassword: false,
-  };
+  });
 }
 
 function makeClaimRow(data: CreateClaimData): ClaimRow {
@@ -188,7 +216,7 @@ function makeClaimRow(data: CreateClaimData): ClaimRow {
     carrier: { id: data.carrierId, login: 'carrier1', name: 'Carrier One' },
     vehicleId: data.vehicleId,
     vehicle: data.vehicleId
-      ? { id: data.vehicleId, plateNumber: data.vehiclePlateSnapshot }
+      ? { id: data.vehicleId, plateNumber: data.vehiclePlateSnapshot, sideNumber: null }
       : null,
     vehiclePlateSnapshot: data.vehiclePlateSnapshot,
     dateStart: data.dateStart,
@@ -207,10 +235,15 @@ function makeClaimRow(data: CreateClaimData): ClaimRow {
     statusChangedAt: data.statusChangedAt,
     decidedById: null,
     decidedBy: null,
+    // docs/42 stage 2 — the first decision stamp (null until decided).
+    decidedAt: null,
+    decidedFromAuthorization: false,
     verifiedAt: null,
     verifiedById: null,
     verifiedBy: null,
     comment: data.comment,
+    // A fresh wniosek carries no decision (`createWithin` writes NULL).
+    decisionComment: null,
     orderNumber: data.orderNumber,
     orderDate: data.orderDate,
     amountApproved: null,
@@ -245,6 +278,8 @@ function makeClaimRow(data: CreateClaimData): ClaimRow {
     delegationPlannedReturnAt: null,
     delegationActualReturnAt: null,
     delegationStatus: 'zjechal',
+    delegationBreakAnchorAt: null,
+    delegationBreakDeadlineAt: null,
     periodAdjustedByVerifier: false,
     autoRecalcState: 'none',
     createdAt: NOW,
@@ -283,9 +318,7 @@ function makeRepo(
 
 function makeCarriersRepo(): CarriersRepository {
   return {
-    list: jest.fn(async () => [
-      { id: 'c-1', userId: 'u-carrier-1' },
-    ]),
+    findIdByUserId: jest.fn(async (userId: string) => (userId === 'u-carrier-1' ? 'c-1' : null)),
   } as unknown as CarriersRepository;
 }
 
@@ -302,8 +335,17 @@ function makeVehiclesRepo(): VehiclesRepository {
   } as unknown as VehiclesRepository;
 }
 
-function makeKmCalc(result?: Partial<KmCalcResult>): KmCalcService {
+function makeKmCalc(
+  result?: Partial<KmCalcResult>,
+  /**
+   * Whether every ISO week of the period has a `WeeklyLimit` row. Consulted by
+   * `_noGuaranteeViolation` to tell "nothing configured" from "deliberately
+   * switched off" (feature «wyłączane limity gwarancji», 2026-09-20).
+   */
+  configured = true,
+): KmCalcService {
   return {
+    hasConfiguredLimits: jest.fn(async () => configured),
     // Default produces a non-trivial underrun (10_800 km guaranteed vs 8_000
     // supplied) so the tier-2 `paymentEur === 0` violation doesn't fire and
     // the success-path tests actually reach createWithin().
@@ -343,6 +385,8 @@ function makePrismaService(): PrismaService {
     user: { findFirst: jest.fn(async () => null) },
     carrier: { findFirst: jest.fn(async () => null) },
     vehicle: { findFirst: jest.fn(async () => null) },
+    delegation: { findFirst: jest.fn(async () => null) },
+    vehiclePlannerAssignment: { findMany: jest.fn(async () => []) },
   };
   return {
     client,
@@ -359,18 +403,27 @@ function makeAuditWriter(): AuditWriter {
 }
 
 /**
- * Daily-km repo fake. `sumDroveKm` returns the configured prefill value so the
- * `mileage` pre-fill path (Phase 7 REWORK #3) can be exercised. The spy is
- * returned so tests can assert the queried window.
+ * Daily-km repo fake. `sumDroveKm` is the board TOTAL (never read by submit);
+ * `listBoardDays` returns the per-day rows a MIXED period is settled on
+ * (docs/20 §0⁵). Both spies are returned so tests can assert who was read.
  */
-function makeDailyKmRepo(sum: number): {
+function makeDailyKmRepo(
+  sum: number,
+  board: BoardDay[] = [],
+): {
   repo: VehicleDailyKmRepository;
   sumSpy: jest.Mock;
+  boardSpy: jest.Mock;
 } {
   const sumSpy = jest.fn(async () => sum);
+  const boardSpy = jest.fn(async () => board);
   return {
-    repo: { sumDroveKm: sumSpy } as unknown as VehicleDailyKmRepository,
+    repo: {
+      sumDroveKm: sumSpy,
+      listBoardDays: boardSpy,
+    } as unknown as VehicleDailyKmRepository,
     sumSpy,
+    boardSpy,
   };
 }
 
@@ -519,7 +572,7 @@ describe('ClaimsService.submit — carrier submission gates', () => {
       repoFake.creates[0]!.data.paymentEur,
     );
     // The engine's boundary-day credited fractions are threaded onto the
-    // persisted `Claim.breakdown` JSONB so the web "Miesiąc" block can render
+    // persisted `Claim.breakdown` JSONB so the web breakdown block can render
     // "ile z pierwszego / ostatniego dnia zaliczono" from the stored claim.
     expect(repoFake.creates[0]!.data.breakdown.firstDay).toEqual({
       date: '2026-03-09',
@@ -667,12 +720,11 @@ describe('ClaimsService.submit — carrier submission gates', () => {
 
   // ── carrier-declared mileage (REWORK 2026-07-30) ──────────
 
-  it('7. mileage is the CARRIER-DECLARED value; the daily-km board is not consulted', async () => {
+  it('7. mileage is the CARRIER-DECLARED value; an all-active period never reads the board', async () => {
     const repoFake = makeRepo(null);
-    // Board sum deliberately DIFFERENT from the declared mileage: the two come
-    // from different external systems and never agree — that divergence is the
-    // whole reason the carrier declares its own number now.
-    const { repo: dailyKm, sumSpy } = makeDailyKmRepo(6_123);
+    // Board sum deliberately DIFFERENT from the declared mileage: an all-active
+    // period is paid on the carrier's own number, whatever the board says.
+    const { repo: dailyKm, sumSpy, boardSpy } = makeDailyKmRepo(6_123);
     const svc = makeService(repoFake, undefined, undefined, undefined, dailyKm);
 
     const dto: SubmitClaimDto = submitDto({ mileage: 8_000 });
@@ -684,9 +736,11 @@ describe('ClaimsService.submit — carrier submission gates', () => {
     // Persisted verbatim, both in the working column and the carrier snapshot.
     expect(repoFake.creates[0]!.data.mileage).toBe(8_000);
     expect(repoFake.creates[0]!.data.origMileage).toBe(8_000);
-    // The board is the weryfikator's reference for `pracownik`, NOT an input to
-    // submit — submit must not even read it.
+    // Every week of the default fixture is active (empty breakdown) — submit
+    // must not even read the board.
     expect(sumSpy).not.toHaveBeenCalled();
+    expect(boardSpy).not.toHaveBeenCalled();
+    expect(repoFake.creates[0]!.data.breakdown.mileageSource).toBe('declared');
   });
 
   it('8. a declared mileage of 0 → 422 (mileage must be > 0)', async () => {
@@ -851,6 +905,136 @@ describe('ClaimsService.submit — delegation link', () => {
       submitDto({ dateStart: '2026-05-01' }),
     );
     expect(repoFake.creates).toHaveLength(1);
+  });
+
+  // UWAGI #29 — the floor is the WARSAW day of the true-UTC `departureAt`
+  // (docs/19 #16), not its raw UTC day. A departure declared just after
+  // midnight Warsaw time still sits on the PREVIOUS UTC day, so a raw-UTC
+  // floor came out one day early and let the carrier declare a loading date
+  // before the day it said it would leave. Expectations are literals on purpose.
+
+  /** Service wired to an outing with the given anchors. */
+  function departureService(
+    repoFake: RepoFake,
+    delegOverrides: Partial<DelegationRow>,
+  ): ClaimsService {
+    return makeService(
+      repoFake,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeDelegationsRepo(makeDelegation(delegOverrides)),
+    );
+  }
+
+  async function catchSubmit(
+    svc: ClaimsService,
+    overrides: Partial<SubmitClaimDto>,
+  ): Promise<unknown> {
+    try {
+      await svc.submit(makeAuth('przewoznik'), submitDto(overrides));
+    } catch (e) {
+      return e;
+    }
+    return undefined;
+  }
+
+  // 2026-04-30T22:30Z = 01.05 00:30 Warsaw (CEST, UTC+2).
+  const CEST_AFTER_MIDNIGHT = new Date('2026-04-30T22:30:00.000Z');
+
+  it('UWAGI #29 CEST: a 00:30 Warsaw departure floors on the Warsaw day — the UTC day before is 422', async () => {
+    const repoFake = makeRepo(null);
+    const svc = departureService(repoFake, {
+      departureAt: CEST_AFTER_MIDNIGHT,
+    });
+
+    const v = readViolation(
+      await catchSubmit(svc, { dateStart: '2026-04-30' }),
+    );
+    expect(v).not.toBeNull();
+    expect(v!.extensions?.code).toBe('CLAIM_DATE_BEFORE_DEPARTURE');
+    expect(v!.extensions?.minDateStart).toBe('2026-05-01');
+    // The Polish message quotes the same (Warsaw) floor, not the UTC day.
+    expect(v!.violations).toHaveLength(1);
+    expect(v!.violations[0]).toContain('data wyjazdu (2026-05-01)');
+    expect(v!.violations[0]).not.toContain('data wyjazdu (2026-04-30)');
+    expect(repoFake.creates).toHaveLength(0);
+  });
+
+  it('UWAGI #29 CEST: a dateStart on the Warsaw departure day is accepted (boundary inclusive)', async () => {
+    const repoFake = makeRepo(null);
+    const svc = departureService(repoFake, {
+      departureAt: CEST_AFTER_MIDNIGHT,
+    });
+
+    await svc.submit(
+      makeAuth('przewoznik'),
+      submitDto({ dateStart: '2026-05-01' }),
+    );
+    expect(repoFake.creates).toHaveLength(1);
+  });
+
+  describe('UWAGI #29 CET (winter offset)', () => {
+    // 2026-01-14T23:30Z = 15.01 00:30 Warsaw (CET, UTC+1). The clock moves to
+    // 26.01 so the 7-day deadline from the 24.01 return stays open.
+    const CET_NOW = new Date('2026-01-26T10:00:00.000Z');
+    const cetOuting: Partial<DelegationRow> = {
+      departureAt: new Date('2026-01-14T23:30:00.000Z'),
+      actualReturnAt: new Date('2026-01-24T00:00:00.000Z'),
+      plannedReturnAt: new Date('2026-01-24T00:00:00.000Z'),
+    };
+
+    beforeEach(() => {
+      jest.setSystemTime(CET_NOW);
+    });
+    afterEach(() => {
+      // Restore the suite's anchor so subsequent tests aren't affected.
+      jest.setSystemTime(NOW);
+    });
+
+    it('a 00:30 Warsaw departure floors on the Warsaw day — the UTC day before is 422', async () => {
+      const repoFake = makeRepo(null);
+      const svc = departureService(repoFake, cetOuting);
+
+      const v = readViolation(
+        await catchSubmit(svc, {
+          dateStart: '2026-01-14',
+          dateEnd: '2026-01-24',
+        }),
+      );
+      expect(v).not.toBeNull();
+      expect(v!.extensions?.code).toBe('CLAIM_DATE_BEFORE_DEPARTURE');
+      expect(v!.extensions?.minDateStart).toBe('2026-01-15');
+      expect(v!.violations[0]).toContain('data wyjazdu (2026-01-15)');
+      expect(repoFake.creates).toHaveLength(0);
+    });
+
+    it('a dateStart on the Warsaw departure day is accepted (boundary inclusive)', async () => {
+      const repoFake = makeRepo(null);
+      const svc = departureService(repoFake, cetOuting);
+
+      await svc.submit(
+        makeAuth('przewoznik'),
+        submitDto({ dateStart: '2026-01-15', dateEnd: '2026-01-24' }),
+      );
+      expect(repoFake.creates).toHaveLength(1);
+    });
+  });
+
+  it('UWAGI #29 control: a daytime departure (UTC day == Warsaw day) keeps its floor', async () => {
+    const repoFake = makeRepo(null);
+    const svc = departureService(repoFake, {
+      departureAt: new Date('2026-04-30T06:30:00.000Z'),
+    });
+
+    const v = readViolation(
+      await catchSubmit(svc, { dateStart: '2026-04-29' }),
+    );
+    expect(v).not.toBeNull();
+    expect(v!.extensions?.code).toBe('CLAIM_DATE_BEFORE_DEPARTURE');
+    expect(v!.extensions?.minDateStart).toBe('2026-04-30');
+    expect(repoFake.creates).toHaveLength(0);
   });
 
   // ── deadline anchor (REWORK 2026-07-30) ──────────────────
@@ -1024,11 +1208,15 @@ describe('ClaimsService.submit — delegation link', () => {
         vehicle: {
           id: 'v-1',
           plateNumber: 'WX12345',
+          sideNumber: null,
           agreement: false,
           rateDe: null,
           rateUe: null,
           rateExport: null,
           rateImport: null,
+          ratesPlusTolls: false,
+          agreementScans: [{ category: 'agreement', status: 'approved', expiresAt: null, deletedAt: null }],
+          gpsDeviceNumber: null,
           plannerId: null,
           dispatchTeamId: null,
           dispatchTeam: null,
@@ -1063,11 +1251,15 @@ describe('ClaimsService.submit — delegation link', () => {
         vehicle: {
           id: 'v-1',
           plateNumber: 'WX12345',
+          sideNumber: null,
           agreement: null,
           rateDe: null,
           rateUe: null,
           rateExport: null,
           rateImport: null,
+          ratesPlusTolls: false,
+          agreementScans: [{ category: 'agreement', status: 'approved', expiresAt: null, deletedAt: null }],
+          gpsDeviceNumber: null,
           plannerId: null,
           dispatchTeamId: null,
           dispatchTeam: null,
@@ -1100,5 +1292,429 @@ describe('ClaimsService.submit — delegation link', () => {
     await svc.submit(makeAuth('przewoznik'), dto);
     // The default fixture is guaranteed (agreement=true) — the claim persists.
     expect(repoFake.creates).toHaveLength(1);
+  });
+
+  // User decision 2026-11-18 — the `w_trasie` snapshot decides, strictly.
+  it('on porozumienie at departure, scan deleted + flag off since → the claim persists', async () => {
+    const base = makeDelegation();
+    const repoFake = makeRepo(null);
+    const delegations = makeDelegationsRepo(
+      makeDelegation({
+        agreementEffectiveAtDeparture: true,
+        vehicle: {
+          ...base.vehicle!,
+          agreement: false,
+          agreementScans: [
+            {
+              category: 'agreement',
+              status: 'approved',
+              expiresAt: null,
+              deletedAt: new Date('2026-05-12T09:00:00.000Z'),
+            },
+          ],
+        },
+      }),
+    );
+    const svc = makeService(repoFake, undefined, undefined, undefined, undefined, delegations);
+    await svc.submit(makeAuth('przewoznik'), dto);
+    expect(repoFake.creates).toHaveLength(1);
+  });
+
+  it('NOT on porozumienie at departure, approved since → 422 VEHICLE_NOT_GUARANTEED, no write', async () => {
+    const repoFake = makeRepo(null);
+    const delegations = makeDelegationsRepo(
+      makeDelegation({ agreementEffectiveAtDeparture: false }),
+    );
+    const svc = makeService(repoFake, undefined, undefined, undefined, undefined, delegations);
+    let caught: unknown;
+    try {
+      await svc.submit(makeAuth('przewoznik'), dto);
+    } catch (e) {
+      caught = e;
+    }
+    expect(readExtensionsCode(caught)).toBe('VEHICLE_NOT_GUARANTEED');
+    expect(repoFake.creates).toHaveLength(0);
+  });
+});
+
+// ── Zero-guarantee violation texts (feature «wyłączane limity», 2026-09-20) ──
+
+describe('ClaimsService.submit — why is the guarantee zero?', () => {
+  beforeAll(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  /**
+   * The weeks of the default period 01.05–10.05.2026 — W18 (Fri 01.05, an
+   * EU-ban day, – Sun 03.05: no counted weekday) and W19 (04–10.05: 5) — with
+   * their weekday guarantee explicitly switched off (`kmPerDay = 0`). The
+   * fake's `totalDays` (12) only feeds the duration gate, which must pass.
+   */
+  function disabledWeeks(): WeekBreakdown[] {
+    return [
+      makeWeekRow('2026-W18', {
+        periodStart: '2026-05-01',
+        workingDays: 0,
+        kmPerDay: 0,
+        excludedDays: [{ date: '2026-05-01', label: 'Swieto Pracy' }],
+      }),
+      makeWeekRow('2026-W19', { periodEnd: '2026-05-10', kmPerDay: 0 }),
+    ];
+  }
+
+  it('every week switched off → «Gwarancja km jest wyłączona dla tego okresu.»', async () => {
+    const repoFake = makeRepo(null);
+    const svc = makeService(
+      repoFake,
+      undefined,
+      undefined,
+      makeKmCalc({
+        totalDays: 12,
+        rawTotalDays: 12,
+        kmGuaranteed: 0,
+        breakdown: disabledWeeks(),
+      }),
+    );
+
+    let caught: unknown;
+    try {
+      await svc.submit(makeAuth('przewoznik'), submitDto());
+    } catch (e) {
+      caught = e;
+    }
+    const v = readViolation(caught);
+    expect(v!.violations).toContain(
+      'Gwarancja km jest wyłączona dla tego okresu.',
+    );
+    expect(repoFake.creates).toHaveLength(0);
+  });
+
+  it('a week of the period has NO WeeklyLimit row → «Brak skonfigurowanych limitów…»', async () => {
+    const repoFake = makeRepo(null);
+    const svc = makeService(
+      repoFake,
+      undefined,
+      undefined,
+      makeKmCalc(
+        {
+          totalDays: 12,
+          rawTotalDays: 12,
+          // Zero guarantee even though a week is "active" — e.g. an active
+          // week whose credited days all fell away.
+          kmGuaranteed: 0,
+          breakdown: [
+            disabledWeeks()[0]!,
+            makeWeekRow('2026-W19', { kmPerDay: 540, kmInWeek: 0 }),
+          ],
+        },
+        /* configured */ false,
+      ),
+    );
+
+    let caught: unknown;
+    try {
+      await svc.submit(makeAuth('przewoznik'), submitDto());
+    } catch (e) {
+      caught = e;
+    }
+    const v = readViolation(caught);
+    expect(
+      v!.violations.some((x) => x.startsWith('Brak skonfigurowanych limitów km')),
+    ).toBe(true);
+  });
+
+  it('no counted days at all → the legacy generic wording (duration gate explains it)', async () => {
+    const repoFake = makeRepo(null);
+    const svc = makeService(
+      repoFake,
+      undefined,
+      undefined,
+      makeKmCalc({ totalDays: 0, rawTotalDays: 0, kmGuaranteed: 0, breakdown: [] }),
+    );
+
+    let caught: unknown;
+    try {
+      await svc.submit(makeAuth('przewoznik'), submitDto());
+    } catch (e) {
+      caught = e;
+    }
+    const v = readViolation(caught);
+    expect(v!.violations).toContain('Brak limitu km gwarantowanych w tym okresie.');
+  });
+
+  it('an all-active period with no under-run keeps the declared wording', async () => {
+    const repoFake = makeRepo(null);
+    const svc = makeService(
+      repoFake,
+      undefined,
+      undefined,
+      makeKmCalc({ kmGuaranteed: 5_000 }),
+    );
+
+    let caught: unknown;
+    try {
+      await svc.submit(makeAuth('przewoznik'), submitDto({ mileage: 8_000 }));
+    } catch (e) {
+      caught = e;
+    }
+    const v = readViolation(caught);
+    expect(v!.violations).toEqual([
+      'Km zrealizowane (8000) są równe lub wyższe niż km gwarantowane (5000). ' +
+        'Brak podstaw do dopłaty.',
+    ]);
+  });
+});
+
+// ─── mixed period settled on the daily-km board (docs/20 §0⁵) ──
+
+describe('ClaimsService.submit — mixed period settled on the daily-km board', () => {
+  beforeAll(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  // 27.04–11.05.2026 per ISO week: W18 (Mon 27.04 – Sun 03.05) guaranteed —
+  // 4 weekdays × 540 = 2160 km (Fri 01.05 is an EU-ban day); W19 (04–10.05)
+  // and W20 (Mon 11.05) switched off — 6 counted days. The outing departed on
+  // the 27th so the departure floor lets the carrier declare that start.
+  const MIXED_CALC: Partial<KmCalcResult> = {
+    totalDays: 10,
+    rawTotalDays: 10,
+    kmGuaranteed: 2_160,
+    ratePerKmEffective: 0.5,
+    breakdown: [
+      makeWeekRow('2026-W18', {
+        workingDays: 4,
+        excludedDays: [{ date: '2026-05-01', label: 'Swieto Pracy' }],
+      }),
+      makeWeekRow('2026-W19', { kmPerDay: 0 }),
+      makeWeekRow('2026-W20', { periodEnd: '2026-05-11', workingDays: 1, kmPerDay: 0 }),
+    ],
+  };
+
+  const MIXED_DTO = submitDto({ dateStart: '2026-04-27', dateEnd: '2026-05-11' });
+
+  /** The board of the guaranteed week W18 (every calendar day): idle unless `km` names it. */
+  function w18Board(km: Record<string, number>): BoardDay[] {
+    return [
+      '2026-04-27',
+      '2026-04-28',
+      '2026-04-29',
+      '2026-04-30',
+      '2026-05-01',
+      '2026-05-02',
+      '2026-05-03',
+    ].map(
+      (date): BoardDay =>
+        km[date] === undefined
+          ? { date, state: 'idle', km: null }
+          : { date, state: 'drove', km: km[date]! },
+    );
+  }
+
+  function mixedService(repoFake: RepoFake, board: BoardDay[]) {
+    const daily = makeDailyKmRepo(0, board);
+    const svc = makeService(
+      repoFake,
+      undefined,
+      undefined,
+      makeKmCalc(MIXED_CALC),
+      daily.repo,
+      makeDelegationsRepo(
+        makeDelegation({ departureAt: new Date('2026-04-27T06:30:00.000Z') }),
+      ),
+    );
+    return { svc, daily };
+  }
+
+  it('pays the guaranteed week on the board and persists mileageSource=board', async () => {
+    const repoFake = makeRepo(null);
+    const { svc, daily } = mixedService(
+      repoFake,
+      w18Board({ '2026-04-27': 400, '2026-04-28': 400 }),
+    );
+
+    const out = await svc.submit(makeAuth('przewoznik'), MIXED_DTO);
+
+    // 2_160 − 800 (board, W18 only) = 1_360 ⇒ 680 €. The declared 8_000 km
+    // would have wiped the dopłata out entirely.
+    expect(out.kmDifference).toBe(1_360);
+    expect(out.paymentEur).toBe(680);
+    const persisted = repoFake.creates[0]!.data;
+    expect(persisted.breakdown.mileageSource).toBe('board');
+    expect(persisted.breakdown.mileageEffective).toBe(800);
+    expect(persisted.breakdown.daysActive).toBe(4);
+    expect(persisted.breakdown.daysTotal).toBe(10);
+    // The persisted rows are the weekly ones the engine produced.
+    expect(persisted.breakdown.breakdown.map((w) => w.isoWeek)).toEqual([
+      '2026-W18',
+      '2026-W19',
+      '2026-W20',
+    ]);
+    expect(persisted.origPaymentEur).toBe(680);
+    // The per-week board detail is live data — never persisted.
+    expect('board' in persisted.breakdown).toBe(false);
+    // `mileage` / `drivenDays` / `kmPerDay` stay the declared, full-period facts.
+    expect(persisted.mileage).toBe(8_000);
+    expect(persisted.drivenDays).toBe(10);
+    expect(persisted.kmPerDay).toBe(800);
+    // ONE board read — the outing vehicle, [dateStart, dateEnd + 1d).
+    expect(daily.boardSpy).toHaveBeenCalledTimes(1);
+    expect(daily.boardSpy).toHaveBeenCalledWith(
+      'v-1',
+      new Date('2026-04-27T00:00:00.000Z'),
+      new Date('2026-05-12T00:00:00.000Z'),
+    );
+    expect(daily.sumSpy).not.toHaveBeenCalled();
+  });
+
+  it('a day not yet on the board does not block the submit (it blocks the accept later)', async () => {
+    const repoFake = makeRepo(null);
+    const { svc } = mixedService(
+      repoFake,
+      w18Board({ '2026-04-27': 400 }).filter((d) => d.date !== '2026-04-30'),
+    );
+
+    const out = await svc.submit(makeAuth('przewoznik'), MIXED_DTO);
+
+    // 2_160 − 400 = 1_760 ⇒ 880 €; the missing day counts 0 km, nothing guessed.
+    expect(out.paymentEur).toBe(880);
+    expect(repoFake.creates).toHaveLength(1);
+  });
+
+  it('no under-run on the board ⇒ the mixed wording, without quoting the carrier or board figure', async () => {
+    const repoFake = makeRepo(null);
+    const { svc } = mixedService(repoFake, w18Board({ '2026-04-27': 3_000 }));
+
+    let caught: unknown;
+    try {
+      await svc.submit(makeAuth('przewoznik'), MIXED_DTO);
+    } catch (e) {
+      caught = e;
+    }
+    const v = readViolation(caught);
+    expect(v!.violations).toEqual([
+      'W tygodniach objętych gwarancją przebieg jest równy lub wyższy niż km ' +
+        'gwarantowane (2160). Brak podstaw do dopłaty.',
+    ]);
+    expect(repoFake.creates).toHaveLength(0);
+  });
+});
+
+// ─── UWAGI #2 (2026-10-22) — staff deeplink of the submit notification ──────
+//
+// The only employee claim page is the list `/employee/claims`; `?nrZgl=` opens
+// the ClaimModal on arrival. The old `/employee/claims/{nrZgl}` link 404'd.
+// `_notifySubmit` is driven directly (as `claims.service.recipients.spec.ts`
+// drives `_collectClaimRecipients`): the submit pipeline fires it
+// fire-and-forget after the tx, and the gates above are not what is under test.
+
+describe('ClaimsService._notifySubmit — staff deeplink (UWAGI #2)', () => {
+  type SubmittedCall = [string, Record<string, unknown>];
+
+  function makeNotifyHarness(appUrl: string): {
+    svc: ClaimsService;
+    claimSubmitted: jest.Mock;
+  } {
+    const claimSubmitted = jest.fn(async () => undefined);
+    const client = {
+      user: {
+        findFirst: jest.fn(async () => null),
+        // admin + pracownik query → one opener; planista lookups → none.
+        findMany: jest.fn(async (args: { where?: { role?: unknown } }) =>
+          args.where?.role ? [{ email: 'pracownik@example.com' }] : [],
+        ),
+      },
+      carrier: {
+        findFirst: jest.fn(async () => ({
+          user: { email: 'carrier@example.com', login: 'pwz1', name: 'Pwz One' },
+          opiekun: { email: 'opiekun@example.com' },
+        })),
+      },
+      delegation: { findFirst: jest.fn(async () => null) },
+      vehiclePlannerAssignment: { findMany: jest.fn(async () => []) },
+    };
+    const prisma = {
+      client,
+      get tx() {
+        return client;
+      },
+    } as unknown as PrismaService;
+    const config = {
+      get: jest.fn((key: string) => (key === 'APP_URL' ? appUrl : undefined)),
+    } as unknown as ConfigService<Env, true>;
+    const svc = new ClaimsService(
+      {} as ClaimsRepository,
+      {} as CarriersRepository,
+      {} as VehiclesRepository,
+      {} as DriversRepository,
+      {} as TrailersRepository,
+      {} as KmCalcService,
+      {} as NrZglService,
+      prisma,
+      makeAuditWriter(),
+      { enqueueClaimSubmitted: claimSubmitted } as unknown as MailService,
+      config,
+    );
+    return { svc, claimSubmitted };
+  }
+
+  const row = {
+    nrZgl: 'GWA/100/05/26',
+    carrierId: 'c-1',
+    vehicleId: 'v-1',
+    delegationId: null,
+    vehiclePlateSnapshot: 'WX12345',
+    dateStart: new Date('2026-05-01T00:00:00.000Z'),
+    dateEnd: new Date('2026-05-10T00:00:00.000Z'),
+    mileage: 4_000,
+    kmGuaranteed: 5_400,
+    kmDifference: 1_400,
+    drivenDays: 10,
+    paymentEur: 700,
+  } as ClaimRow;
+
+  /** Runs the notification; returns the enqueued props keyed by recipient. */
+  async function notify(
+    appUrl: string,
+  ): Promise<Map<string, Record<string, unknown>>> {
+    const h = makeNotifyHarness(appUrl);
+    await (
+      h.svc as unknown as { _notifySubmit(r: ClaimRow): Promise<void> }
+    )._notifySubmit(row);
+    const calls = h.claimSubmitted.mock.calls as unknown as SubmittedCall[];
+    return new Map(calls.map(([to, props]) => [to, props]));
+  }
+
+  it('the opener (pracownik) gets /employee/claims?nrZgl=<encoded>', async () => {
+    const byRecipient = await notify('http://localhost:3000');
+
+    const deeplink = byRecipient.get('pracownik@example.com')?.deeplink;
+    expect(deeplink).toBe(
+      'http://localhost:3000/employee/claims?nrZgl=GWA%2F100%2F05%2F26',
+    );
+    expect(deeplink).not.toContain('/employee/claims/');
+  });
+
+  it('a trailing slash on APP_URL does not double the slash', async () => {
+    const byRecipient = await notify('https://gwarancje.example.com/');
+
+    expect(byRecipient.get('pracownik@example.com')?.deeplink).toBe(
+      'https://gwarancje.example.com/employee/claims?nrZgl=GWA%2F100%2F05%2F26',
+    );
+  });
+
+  it('non-openers (carrier receipt, opiekun) still get no deeplink', async () => {
+    const byRecipient = await notify('http://localhost:3000');
+
+    expect(byRecipient.get('carrier@example.com')).toBeDefined();
+    expect(byRecipient.get('carrier@example.com')).not.toHaveProperty('deeplink');
+    expect(byRecipient.get('opiekun@example.com')).toBeDefined();
+    expect(byRecipient.get('opiekun@example.com')).not.toHaveProperty('deeplink');
   });
 });

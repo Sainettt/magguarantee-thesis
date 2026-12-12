@@ -83,6 +83,16 @@ export const CommandEmpty = forwardRef<
   );
 });
 
+// The group heading recipe (docs/14 §26.2 «Заголовок группы»): small bold
+// uppercase `text-text-sub`, as the section headings of forms. Was a private
+// copy of `<GpsDeviceCombobox>`; now the default of every `<CommandGroup
+// heading>` — `<SearchSelect>` groups and the GPS device list share it. A
+// group without `heading` renders no heading, so the recipe is inert there.
+const GROUP_HEADING =
+  '[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] ' +
+  '[&_[cmdk-group-heading]]:font-bold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-wider ' +
+  '[&_[cmdk-group-heading]]:text-text-sub';
+
 export const CommandGroup = forwardRef<
   ElementRef<typeof CommandPrimitive.Group>,
   ComponentPropsWithoutRef<typeof CommandPrimitive.Group>
@@ -90,7 +100,7 @@ export const CommandGroup = forwardRef<
   return (
     <CommandPrimitive.Group
       ref={ref}
-      className={cn('overflow-hidden text-text', className)}
+      className={cn('overflow-hidden text-text', GROUP_HEADING, className)}
       {...props}
     />
   );
@@ -111,6 +121,21 @@ export const CommandItem = forwardRef<
         'data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50',
         className,
       )}
+      {...props}
+    />
+  );
+});
+
+// docs/31 stage 11 — the separator between the groups of `<GpsDeviceCombobox>`
+// (free devices · the unusable exact match · «Dodaj nowe»), as in shadcn.
+export const CommandSeparator = forwardRef<
+  ElementRef<typeof CommandPrimitive.Separator>,
+  ComponentPropsWithoutRef<typeof CommandPrimitive.Separator>
+>(function CommandSeparator({ className, ...props }, ref) {
+  return (
+    <CommandPrimitive.Separator
+      ref={ref}
+      className={cn('-mx-1 my-1 h-px bg-border', className)}
       {...props}
     />
   );

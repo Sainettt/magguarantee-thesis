@@ -2,6 +2,7 @@ import {
   CallHandler,
   ExecutionContext,
   Injectable,
+  Logger,
   NestInterceptor,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -16,6 +17,7 @@ import type {
   AuditEntryInput,
 } from '../../modules/audit/audit.types';
 import { PrismaService } from '../../modules/prisma/prisma.service';
+import { routeForLog, type RoutableRequest } from '../logging/request-path';
 import { clientIp } from '../utils/client-ip';
 import { AuditContext } from './audit-context';
 import { AUDIT_METADATA_KEY } from './audit.constants';
@@ -49,6 +51,8 @@ import { scrubForAudit } from './audit.scrub';
  */
 @Injectable()
 export class AuditInterceptor implements NestInterceptor {
+  private readonly logger = new Logger(AuditInterceptor.name);
+
   constructor(
     private readonly reflector: Reflector,
     private readonly auditWriter: AuditWriter,
@@ -94,22 +98,31 @@ export class AuditInterceptor implements NestInterceptor {
     // The handler runs without an ambient DB transaction (so S3 uploads /
     // service-managed transactions aren't held inside one) and the audit row
     // is written standalone on success. See `AuditConfig.manualTransaction`.
+    // `AuditContext.afterCommit(...)` callbacks of the handler — run once the
+    // mutation is durable (docs/39 §4.6: the «konto przywrócone» mail), never
+    // on a rollback.
+    const afterCommit: Array<() => void> = [];
+
     if (config.manualTransaction) {
-      return AuditContext.run({ actor, ipAddress }, async () => {
-        const result = await firstValueFrom(
+      const result = await AuditContext.run({ actor, ipAddress, afterCommit }, async () => {
+        const out = await firstValueFrom(
           next.handle().pipe(defaultIfEmpty(undefined as unknown)),
         );
-        await this._writeAuditRow({ config, req, result, actor, ipAddress });
-        return result;
+        await this._writeAuditRow({ config, req, result: out, actor, ipAddress });
+        return out;
       });
+      // The service committed its own transaction before returning.
+      this._runAfterCommit(afterCommit);
+      return result;
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      return AuditContext.run(
+    const inTransaction = async (tx: unknown): Promise<unknown> =>
+      AuditContext.run(
         {
-          tx: tx as unknown as Prisma.TransactionClient,
+          tx: tx as Prisma.TransactionClient,
           actor,
           ipAddress,
+          afterCommit,
         },
         async () => {
           // Convert the Observable returned by the next handler into a
@@ -127,18 +140,47 @@ export class AuditInterceptor implements NestInterceptor {
             result,
             actor,
             ipAddress,
-            tx: tx as unknown as Prisma.TransactionClient,
+            tx: tx as Prisma.TransactionClient,
           });
 
           return result;
         },
       );
-    });
+
+    // A route may need more than Prisma's default 5 s (see
+    // `AuditConfig.transactionTimeoutMs`); every other route keeps the
+    // one-argument call.
+    const result = await (config.transactionTimeoutMs === undefined
+      ? this.prisma.$transaction(inTransaction)
+      : this.prisma.$transaction(inTransaction, { timeout: config.transactionTimeoutMs }));
+    // Reached only after the commit — a throw above (handler, audit write,
+    // commit) skips the callbacks.
+    this._runAfterCommit(afterCommit);
+    return result;
+  }
+
+  /**
+   * Runs the `AuditContext.afterCommit` callbacks in registration order.
+   * Each is fire-and-forget by contract; a synchronous throw is logged and
+   * does not affect the response (the mutation is already committed) nor the
+   * callbacks after it.
+   */
+  private _runAfterCommit(callbacks: ReadonlyArray<() => void>): void {
+    for (const fn of callbacks) {
+      try {
+        fn();
+      } catch (err) {
+        this.logger.error({
+          msg: 'audit afterCommit callback failed',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
   }
 
   private async _writeAuditRow(args: {
     config: AuditConfig;
-    req: AuditableRequest;
+    req: AuditableRequest & RoutableRequest;
     result: unknown;
     actor: AuditActor;
     ipAddress: string | null;
@@ -171,14 +213,21 @@ export class AuditInterceptor implements NestInterceptor {
     const ambientMeta = AuditContext.current()?.metadata;
     const metadata: Record<string, unknown> = {
       method: req.method,
-      route: req.url,
+      // Route template (`/api/v1/claims/:nrZgl`), never the raw URL — a query
+      // string can carry personal data and the concrete id is already in
+      // `targetKey` (2026-09-14 logging audit, item 2).
+      route: routeForLog(req),
       userAgent,
       ...(ambientMeta ?? {}),
     };
 
     const entry: AuditEntryInput = {
-      action: config.action,
-      targetType: config.targetType,
+      // A service may rename the row for a route with two body-selected
+      // intents (`AuditContext.setAction`); otherwise the decorator's action.
+      action: AuditContext.current()?.action ?? config.action,
+      // Same for the target model of a route that serves several
+      // (`AuditContext.setTargetType`, e.g. `/document-verification/:kind/…`).
+      targetType: AuditContext.current()?.targetType ?? config.targetType,
       targetKey: targetKey,
       // `before` is opt-in: services that diff stash a pre-mutation snapshot
       // via `AuditContext.setBefore(...)` and the interceptor reads it on

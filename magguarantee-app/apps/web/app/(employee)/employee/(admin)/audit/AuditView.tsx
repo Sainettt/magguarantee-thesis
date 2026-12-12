@@ -29,8 +29,9 @@ import {
 } from '@/components/ui/DataTable';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/Input';
-import { Select } from '@/components/ui/Select';
+import { SearchSelect, type SearchSelectOption } from '@/components/ui/SearchSelect';
 import { useAudit } from '@/lib/hooks/useAudit';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
 import { useDebouncedValue } from '@/lib/hooks/useDebouncedValue';
 import { formatDateTime } from '@/lib/format/numbers';
 import { relativeTimeKey } from '@/lib/format/relative-time';
@@ -61,12 +62,17 @@ export function AuditView() {
   // A type without a translation falls back to its raw PascalCase name so a
   // newly tagged entity still shows up (and still filters) before the message
   // files catch up.
-  const targetTypeOptions = useMemo(
-    () =>
-      AUDIT_TARGET_TYPES.map((value) => {
+  // docs/41 stage 5c — a <SearchSelect>: «Wszystkie typy» a pinned row with
+  // `value=""` (SS3), the raw name a hidden keyword (found by «Vehicle» too).
+  const targetTypeOptions = useMemo<SearchSelectOption[]>(
+    () => [
+      { value: '', label: t('filters.allTargetTypes'), pinned: true },
+      ...AUDIT_TARGET_TYPES.map((value) => {
         const key = `targetTypes.${value}`;
-        return { value, label: t.has(key) ? t(key) : value };
+        const label = t.has(key) ? t(key) : value;
+        return { value, label, ...(label !== value ? { keywords: [value] } : {}) };
       }).sort((a, b) => a.label.localeCompare(b.label)),
+    ],
     [t],
   );
 
@@ -86,7 +92,8 @@ export function AuditView() {
     [targetType, user, debouncedAction, from, to, cursor],
   );
 
-  const { data, isLoading } = useAudit(filters);
+  const listQ = useAudit(filters);
+  const { data, isLoading } = listQ;
 
   const hasActiveFilters = Boolean(
     targetType || user || from || to || debouncedAction.trim().length >= 2,
@@ -207,22 +214,17 @@ export function AuditView() {
       </header>
 
       <div className="flex flex-wrap gap-3 mb-4 p-3 border border-border bg-input rounded-lg">
-        <Select
+        <SearchSelect
+          id="audit-target-type-filter"
+          ariaLabel={t('filters.targetType')}
           className="h-10 sm:max-w-[12rem] flex-1 min-w-[160px]"
           value={targetType}
-          onChange={(e) => {
-            setTargetType(e.target.value);
+          onChange={(next) => {
+            setTargetType(next);
             resetCursor();
           }}
-          aria-label={t('filters.targetType')}
-        >
-          <option value="">{t('filters.allTargetTypes')}</option>
-          {targetTypeOptions.map((tt) => (
-            <option key={tt.value} value={tt.value}>
-              {tt.label}
-            </option>
-          ))}
-        </Select>
+          options={targetTypeOptions}
+        />
         <div className="w-full sm:w-auto sm:min-w-[260px] sm:max-w-sm flex-1">
           <UserAutocomplete
             value={user?.id ?? null}
@@ -272,6 +274,7 @@ export function AuditView() {
         rowKey={(r) => r.id}
         onRowClick={openRow}
         isLoading={isLoading}
+        {...queryErrorProps(listQ)}
         hasActiveFilters={hasActiveFilters}
         empty={
           <EmptyState

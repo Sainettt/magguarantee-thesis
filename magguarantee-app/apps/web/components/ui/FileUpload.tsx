@@ -17,12 +17,20 @@
 // for future callers; the vehicle modal does NOT pass it (files travel with
 // the form submit). When `onUpload` is omitted the component never shows a
 // progress bar — new files are just staged.
+//
+// `keepExisting` (docs/14 §13.2.6, 2026-11-04) — for a viewer without
+// `carrier_documents.delete` (admin and opiekun hold it by role since
+// 2026-11-12; a staff member whose `.delete` was revoked does not):
+// `existing` items have no «×» and never leave the value, a single-file pick
+// is appended next to them, and «Dodaj nowy plik» replaces «Zmień» (with a
+// hint under the chips). The pure rules live in `./fileUploadState.ts`.
 
 import {
   AlertTriangle,
   FileText,
   Image as ImageIcon,
   Loader2,
+  Plus,
   UploadCloud,
   X,
 } from 'lucide-react';
@@ -36,6 +44,13 @@ import {
 } from 'react';
 
 import { cn } from '@/lib/utils';
+
+import {
+  canRemoveItem,
+  compactSlotView,
+  mergePickedFiles,
+  removeFileItem,
+} from './fileUploadState';
 
 // ─── Item model ──────────────────────────────────────────
 
@@ -84,6 +99,14 @@ export interface FileUploadLabels {
   /** Compact single-file «Zmień» / «Change» text-button. Optional — the block
    *  variant never renders it. */
   change?: string;
+  /** Accessible name of «Zmień» naming the slot («Zmień plik — Umowa GPS»). */
+  changeAria?: string;
+  /** §13.2.6 «Dodaj nowy plik» text-button (with `keepExisting`). */
+  addNew?: string;
+  /** Accessible name of «Dodaj nowy plik» naming the slot. */
+  addNewAria?: string;
+  /** §13.2.6 line under the chips: stored files stay, a new one is added. */
+  keepExistingHint?: string;
 }
 
 const DEFAULT_ACCEPT = [
@@ -127,6 +150,18 @@ export interface FileUploadProps {
    * any file change. No effect on the block variant.
    */
   invalid?: boolean;
+  /**
+   * docs/14 §13.2.6 — the viewer may not remove stored files (no
+   * `carrier_documents.delete`): `existing` items keep no «×», a single-file
+   * pick is ADDED next to them, «Dodaj nowy plik» instead of «Zmień».
+   */
+  keepExisting?: boolean;
+  /**
+   * Extra `aria-describedby` id(s) of the compact pick button (the strip /
+   * «Zmień» / «Dodaj nowy plik») — a «Do uzupełnienia» badge next to the slot's
+   * label (docs/14 §19.12.4).
+   */
+  describedBy?: string;
 }
 
 let localIdCounter = 0;
@@ -156,11 +191,14 @@ export function FileUpload({
   id,
   variant = 'block',
   invalid = false,
+  keepExisting = false,
+  describedBy,
 }: FileUploadProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const fallbackId = useId();
   const dropzoneId = id ?? fallbackId;
+  const keepExistingHintId = useId();
 
   // Object-URLs for image previews of locally-picked files; revoked on unmount
   // so we don't leak. Keyed by localId.
@@ -192,21 +230,15 @@ export function FileUpload({
         }
         return { kind: 'new', localId: nextLocalId(), file, error };
       });
-      const lastAdded = toAdd[toAdd.length - 1];
-      const next: FileUploadItem[] = multiple
-        ? [...valueRef.current, ...toAdd]
-        : // single-file: replace with the last picked file
-          lastAdded
-          ? [lastAdded]
-          : valueRef.current;
-      onChange(next);
+      // Single-file: the last pick replaces the value — or, with
+      // `keepExisting`, is added next to the stored files (§13.2.6).
+      onChange(mergePickedFiles(valueRef.current, toAdd, { multiple, keepExisting }));
     },
-    [accept, maxBytes, multiple, onChange],
+    [accept, maxBytes, multiple, keepExisting, onChange],
   );
 
   const removeItem = useCallback(
     (item: FileUploadItem) => {
-      const key = item.kind === 'new' ? item.localId : item.id;
       if (item.kind === 'new') {
         const url = previewUrls.current.get(item.localId);
         if (url) {
@@ -214,13 +246,9 @@ export function FileUpload({
           previewUrls.current.delete(item.localId);
         }
       }
-      onChange(
-        valueRef.current.filter((it) =>
-          it.kind === 'new' ? it.localId !== key : it.id !== key,
-        ),
-      );
+      onChange(removeFileItem(valueRef.current, item, keepExisting));
     },
-    [onChange],
+    [keepExisting, onChange],
   );
 
   const updateItem = useCallback(
@@ -275,12 +303,26 @@ export function FileUpload({
 
   // ── Compact variant ── (docs/14 §13.2.2) — the fleet-form default.
   if (variant === 'compact') {
-    // Single-file compact: once a file exists the strip collapses to one chip
-    // plus a «Zmień» text-button; empty → the strip.
-    const singleWithFile = !multiple && hasFiles;
+    // Single-file compact: once a file exists the strip collapses to the chip
+    // row plus a text-button («Zmień», or «Dodaj nowy plik» under
+    // `keepExisting`, §13.2.6); empty → the strip.
+    const view = compactSlotView({ value, multiple, readOnly, keepExisting });
+    const textButtonClass = cn(
+      'inline-flex items-center gap-1 rounded-sm text-xs font-semibold text-brand hover:underline max-sm:min-h-11',
+      'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand',
+      'disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline',
+    );
+    const hint = view.showKeepExistingHint ? labels.keepExistingHint : undefined;
+    // The ONE pick button on screen (the strip, or «Zmień» / «Dodaj nowy
+    // plik» once a file is there) is the jump target of a «Do uzupełnienia»
+    // slot (docs/14 §19.11.7, §19.12.4) — not the hidden file input above it,
+    // nor a chip's «×».
+    const pickDescribedBy =
+      [hint ? keepExistingHintId : null, describedBy ?? null].filter(Boolean).join(' ') ||
+      undefined;
     return (
       <div className="space-y-2">
-        {/* Hidden picker — shared by the strip button and the «Zmień» link. */}
+        {/* Hidden picker — shared by the strip button and the text-buttons. */}
         <input
           ref={inputRef}
           type="file"
@@ -295,12 +337,14 @@ export function FileUpload({
         />
 
         {/* Strip — hidden in read-only mode and for single-file-with-file. */}
-        {!readOnly && !singleWithFile && (
+        {view.showStrip && (
           <button
             type="button"
             id={id}
+            data-jump-target=""
             aria-label={labels.dropzoneAria}
             aria-invalid={invalid || undefined}
+            aria-describedby={describedBy}
             disabled={disabled}
             onClick={openPicker}
             onDragOver={(e) => {
@@ -338,25 +382,44 @@ export function FileUpload({
                 item={item}
                 labels={labels}
                 disabled={disabled}
-                readOnly={readOnly}
+                removable={canRemoveItem(item, { keepExisting, readOnly })}
                 onRemove={() => removeItem(item)}
               />
             ))}
-            {singleWithFile && !readOnly && labels.change && (
+            {view.action === 'change' && labels.change && (
               <button
                 type="button"
+                data-jump-target=""
                 disabled={disabled}
                 onClick={openPicker}
-                className={cn(
-                  'text-xs font-semibold text-brand hover:underline',
-                  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand rounded-sm',
-                  'disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline',
-                )}
+                aria-label={labels.changeAria}
+                aria-describedby={describedBy}
+                className={textButtonClass}
               >
                 {labels.change}
               </button>
             )}
+            {view.action === 'addNew' && labels.addNew && (
+              <button
+                type="button"
+                data-jump-target=""
+                disabled={disabled}
+                onClick={openPicker}
+                aria-label={labels.addNewAria}
+                aria-describedby={pickDescribedBy}
+                className={textButtonClass}
+              >
+                <Plus size={12} aria-hidden />
+                {labels.addNew}
+              </button>
+            )}
           </div>
+        )}
+
+        {hint && (
+          <p id={keepExistingHintId} className="text-xs text-text-sub">
+            {hint}
+          </p>
         )}
       </div>
     );
@@ -423,7 +486,7 @@ export function FileUpload({
               item={item}
               labels={labels}
               disabled={disabled}
-              readOnly={readOnly}
+              removable={canRemoveItem(item, { keepExisting, readOnly })}
               previewUrls={previewUrls.current}
               onRemove={() => removeItem(item)}
               onRetry={
@@ -445,7 +508,8 @@ interface FileRowProps {
   item: FileUploadItem;
   labels: FileUploadLabels;
   disabled: boolean;
-  readOnly: boolean;
+  /** The trailing «×» renders (not read-only, not a kept stored file). */
+  removable: boolean;
   previewUrls: Map<string, string>;
   onRemove: () => void;
   onRetry?: () => void;
@@ -455,7 +519,7 @@ function FileRow({
   item,
   labels,
   disabled,
-  readOnly,
+  removable,
   previewUrls,
   onRemove,
   onRetry,
@@ -568,8 +632,8 @@ function FileRow({
         )}
       </div>
 
-      {/* Remove (hidden in read-only mode) */}
-      {!readOnly && (
+      {/* Remove (hidden in read-only mode and for a kept stored file) */}
+      {removable && (
         <button
           type="button"
           aria-label={labels.removeAria(fileName)}
@@ -597,7 +661,8 @@ interface CompactChipProps {
   item: FileUploadItem;
   labels: FileUploadLabels;
   disabled: boolean;
-  readOnly: boolean;
+  /** The trailing «×» renders (not read-only, not a kept stored file). */
+  removable: boolean;
   onRemove: () => void;
 }
 
@@ -606,13 +671,14 @@ interface CompactChipProps {
  * (no 40px thumbnail — that block is what ate vertical space), the truncated
  * filename, and a trailing remove `×` (mirrors the <MultiSelect> chip-remove).
  * Client-side error files render in the danger variant so the user dismisses
- * them via `×` — never a toast.
+ * them via `×` — never a toast. A stored file kept under `keepExisting`
+ * (§13.2.6) has no `×` — the same chip, plain text, no second style.
  */
 function CompactChip({
   item,
   labels,
   disabled,
-  readOnly,
+  removable,
   onRemove,
 }: CompactChipProps) {
   const isNew = item.kind === 'new';
@@ -648,7 +714,7 @@ function CompactChip({
         <Icon size={14} className="shrink-0 text-text-sub" aria-hidden />
       )}
       <span className="truncate max-w-[18ch]">{fileName}</span>
-      {!readOnly && (
+      {removable && (
         <button
           type="button"
           aria-label={labels.removeAria(fileName)}

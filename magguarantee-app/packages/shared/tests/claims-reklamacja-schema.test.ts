@@ -9,6 +9,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ClaimDtoSchema,
+  ClaimListItemSchema,
   ReklamacjaResolutionSchema,
   SubmitReklamacjaSchema,
   UpdateClaimSchema,
@@ -161,5 +163,26 @@ describe('ReklamacjaResolutionSchema', () => {
     expect(ReklamacjaResolutionSchema.safeParse('ZAAKCEPTOWANO').success).toBe(
       false,
     );
+  });
+});
+
+// docs/42 stage 7 — the list row carries the kwota with the same wire type as
+// the detail DTO (required, nullable number), so the carrier CSV can add it to
+// «Kwota zatwierdzona» after an UZNANA outcome (docs/14 §27.25, decision 1).
+describe('ClaimListItemSchema.reklamacjaAmount', () => {
+  const field = ClaimListItemSchema.shape.reklamacjaAmount;
+
+  it('is a nullable number, required on the wire', () => {
+    expect(field.safeParse(150.5).success).toBe(true);
+    expect(field.safeParse(null).success).toBe(true);
+    expect(field.safeParse(undefined).success).toBe(false);
+    expect(field.safeParse('150.50').success).toBe(false);
+  });
+
+  it('accepts exactly what the detail DTO field accepts', () => {
+    const detail = ClaimDtoSchema.shape.reklamacjaAmount;
+    for (const value of [0, 150.5, null, undefined, '1']) {
+      expect(field.safeParse(value).success).toBe(detail.safeParse(value).success);
+    }
   });
 });

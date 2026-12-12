@@ -93,6 +93,9 @@
   --animate-modal-pop: modalPop 0.18s ease;
   --animate-slide-in: slideIn 0.2s ease;
   --animate-blink-red: blinkRed 1s ease-in-out infinite;
+  /* docs/31 / docs/14 §20.5 — FINITE alarm blink (5 cycles ≈ 5 s, then solid).
+     Always paired with `motion-reduce:animate-none` (rule §Анимации). */
+  --animate-blink-alarm: blinkRed 1s ease-in-out 5;
   --animate-shake: shake 0.3s ease-in-out;
 
   @keyframes modalIn {

@@ -9,11 +9,10 @@ import {
   Patch,
   Post,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 
 import {
-  CreateUserSchema,
+  CreateUserRequestSchema,
   ResetPasswordModeSchema,
   UpdateUserSchema,
   UserFiltersSchema,
@@ -28,22 +27,23 @@ import {
 
 import { Audit } from '../../common/audit';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
-import { Roles } from '../auth/decorators/roles.decorator';
-import { RolesGuard } from '../auth/guards/roles.guard';
+import { RequirePermission } from '../auth/decorators/require-permission.decorator';
 import { UsersService } from './users.service';
+import { LiveTopic, NoLiveTopic } from '../live/live-topic.decorator';
 
 /**
  * Admin user CRUD per docs/13-api-design.md#users-admin-only.
  *
- * The whole controller is gated to `role=admin` (RolesGuard at class level).
- * Mutating endpoints carry @Audit so each change lands in `audit_log`.
+ * The whole controller requires `users.manage` (class-level
+ * `@RequirePermission`, docs/25 §3 B2; global `PermissionsGuard`), held only
+ * by `admin`. Mutating endpoints carry @Audit so each change lands in
+ * `audit_log`.
  *
  * Note: przewoznik users are NOT created here — see CarriersController which
  * provisions a user + carrier row in the same transaction.
  */
 @Controller('users')
-@Roles('admin')
-@UseGuards(RolesGuard)
+@RequirePermission('users.manage')
 export class UsersController {
   constructor(private readonly users: UsersService) {}
 
@@ -62,6 +62,7 @@ export class UsersController {
   }
 
   @Post()
+  @LiveTopic('user')
   @HttpCode(HttpStatus.CREATED)
   @Audit({
     action: 'createUser',
@@ -69,12 +70,16 @@ export class UsersController {
     targetKey: (_req, result) => (result as { login?: string }).login,
   })
   async create(
-    @Body(new ZodValidationPipe(CreateUserSchema)) dto: CreateUserDto,
+    // `CreateUserRequestSchema` = the shape + the `(role, lider)` pair; a bad
+    // pair is 422 `USER_LIDER_REQUIRES_LIDER_ROLE` (docs/28), not a 400.
+    @Body(new ZodValidationPipe(CreateUserRequestSchema)) dto: CreateUserDto,
   ): Promise<UserWithTemporaryPasswordDto> {
     return this.users.create(dto);
   }
 
   @Patch(':id')
+  // `carrier`: a przewoźnik's real e-mail clears the carrier `email` pending mark (docs/36 stage 2).
+  @LiveTopic('user', 'carrier')
   @Audit({
     action: 'updateUser',
     targetType: 'User',
@@ -88,6 +93,7 @@ export class UsersController {
   }
 
   @Post(':id/deactivate')
+  @LiveTopic('user')
   @HttpCode(HttpStatus.OK)
   @Audit({
     action: 'deactivateUser',
@@ -101,6 +107,7 @@ export class UsersController {
   }
 
   @Post(':id/reactivate')
+  @LiveTopic('user')
   @HttpCode(HttpStatus.OK)
   @Audit({
     action: 'reactivateUser',
@@ -114,6 +121,7 @@ export class UsersController {
   }
 
   @Post(':id/reset-password')
+  @NoLiveTopic('password hash and the forced-change flag — not shown on any staff screen')
   @HttpCode(HttpStatus.OK)
   @Audit({
     action: 'resetUserPassword',
@@ -132,6 +140,7 @@ export class UsersController {
   }
 
   @Delete(':id')
+  @LiveTopic('user')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Audit({
     action: 'deleteUser',

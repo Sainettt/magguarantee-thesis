@@ -1,4 +1,6 @@
 // Phase 7.8 — deterministic carrier → accent assignment (docs/14 §7.8.2).
+// docs/31 (2026-11-04): the same hash colours planista blocks too («Grupuj:
+// planista», §7.8.1e) — it takes any id; see `groupAccent`.
 //
 // Carrier accents are computed CLIENT-SIDE from `carrier.id` so the API
 // contract is untouched and the same carrier always renders the same accent
@@ -61,4 +63,19 @@ export function carrierAccentIndex(carrierId: string): number {
 /** Convenience: the resolved accent class-pair for a carrier id. */
 export function carrierAccent(carrierId: string): CarrierAccent {
   return CARRIER_ACCENT_PALETTE[carrierAccentIndex(carrierId)]!;
+}
+
+/**
+ * The neutral slate rail (palette idx 4) — the «Bez planisty» block when the
+ * board is grouped by planista (docs/14 §20.7.4): no id to hash, and it must
+ * not look like some planner's colour.
+ */
+export const NEUTRAL_ACCENT: CarrierAccent = CARRIER_ACCENT_PALETTE[4]!;
+
+/**
+ * Accent of a grouped-board block (§7.8.1e) — the same hash for any id
+ * (carrier or planner), {@link NEUTRAL_ACCENT} for the block without one.
+ */
+export function groupAccent(id: string | null): CarrierAccent {
+  return id ? carrierAccent(id) : NEUTRAL_ACCENT;
 }

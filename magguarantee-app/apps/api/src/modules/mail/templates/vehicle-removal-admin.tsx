@@ -8,9 +8,13 @@
  * `do_usuniecia` bucket (a new wyjazd / deactivation / removal).
  *
  * Recipient resolves to the admin's PERSONAL `User.email`. Design:
- * docs/22-email-design.md.
+ * docs/22-email-design.md. Each row names the tractor with
+ * `formatVehicleLabel` («WGM1234 · 117», docs/32 / docs/22 §7.2 — was
+ * «WGM1234 (117)» until 2026-11-05).
  */
 import * as React from 'react';
+
+import { formatVehicleLabel } from '@magguarantee/shared';
 
 import { colors, eyebrowStyle, fontFamily } from './_theme';
 import { Block, MailLayout, Paragraph } from './MailLayout';
@@ -18,7 +22,7 @@ import { Block, MailLayout, Paragraph } from './MailLayout';
 /** One overdue-for-removal vehicle row. */
 export interface VehicleRemovalAdminRow {
   plateNumber: string;
-  /** Internal side number (`Vehicle.sideNumber`), or `null` when unset. */
+  /** Side number (`Vehicle.sideNumber`), or `null` when unset. */
   sideNumber: string | null;
   /** Display name of the owning carrier. */
   carrierName: string;
@@ -77,8 +81,7 @@ export function VehicleRemovalAdminEmail({
         </p>
         {rows.map((r) => (
           <p key={r.plateNumber} style={rowStyle}>
-            <span style={{ fontWeight: 'bold' }}>{r.plateNumber}</span>
-            {r.sideNumber ? ` (${r.sideNumber})` : ''}
+            <span style={{ fontWeight: 'bold' }}>{formatVehicleLabel(r)}</span>
             {' — '}
             {r.carrierName}
             {' · od '}

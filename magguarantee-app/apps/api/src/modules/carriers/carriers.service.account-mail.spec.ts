@@ -12,6 +12,7 @@
 
 import type { ConfigService } from '@nestjs/config';
 
+import { AuditContext, type AuditContextStore } from '../../common/audit/audit-context';
 import { PasswordService } from '../auth/password.service';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import type { MailService } from '../mail/mail.service';
@@ -19,11 +20,15 @@ import type { UserRow } from '../users/users.repository';
 import { UsersRepository } from '../users/users.repository';
 import { CarriersRepository, type CarrierRow } from './carriers.repository';
 import { CarriersService } from './carriers.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
+import { DOCS, FILES, makeCarrierFiles, makeGpsLink } from './testing/carrier-form.fixtures';
 
 const NOW = new Date('2026-07-30T10:00:00.000Z');
 
 function makeCarrier(overrides: Partial<CarrierRow> = {}): CarrierRow {
   return {
+    pendingFields: [],
+    pendingFleet: { vehicles: 0, trailers: 0, drivers: 0 },
     id: 'c-1',
     userId: 'u-c-1',
     login: 'pwz1',
@@ -43,8 +48,11 @@ function makeCarrier(overrides: Partial<CarrierRow> = {}): CarrierRow {
     accountPln: null,
     paymentTerms: 30,
     insuranceValue: 100000,
-    insuranceExpiry: NOW,
-    licenseExpiry: NOW,
+    cabotageDe: false,
+    registryKind: 'ceidg',
+    registryCountry: null,
+    registryDetails: null,
+    approvedDocuments: [],
     numberOfVehicle: null,
     companyAddress: 'ul. Testowa 1',
     counts: { vehicles: 1, trailers: 1, drivers: 1 },
@@ -66,8 +74,7 @@ function makeOpiekun(): UserRow {
     role: 'opiekun',
     name: 'Op One',
     active: true,
-    liderEmail: null,
-    teamId: null,
+    liderId: null,
     mustChangePassword: false,
     passwordChangedAt: null,
     failedAttempts: 0,
@@ -80,21 +87,39 @@ function makeOpiekun(): UserRow {
 }
 
 function makeAuth(role: AuthUser['role'], sub = 'u-actor'): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'actor',
     email: 'actor@example.com',
     name: 'Actor',
-    role,
     mustChangePassword: false,
-  };
+  });
 }
 
 function makeCarriersRepo(seed: CarrierRow[] = []): CarriersRepository {
+  // Live rows and archived rows (`deletedAt` set) apart, like the extension.
   const rows = new Map<string, CarrierRow>();
-  for (const r of seed) rows.set(r.id, r);
+  const archived = new Map<string, CarrierRow>();
+  for (const r of seed) (r.deletedAt ? archived : rows).set(r.id, r);
   return {
     findById: jest.fn(async (id: string) => rows.get(id) ?? null),
+    findArchivedById: jest.fn(async (id: string) => archived.get(id) ?? null),
+    findOpenWork: jest.fn(async () => ({ delegations: [], claims: [] })),
+    findArchiveRecords: jest.fn(async () => new Map()),
+    archive: jest.fn(async (id: string, _actorId: string | null, now: Date) => {
+      const cur = rows.get(id);
+      if (!cur) return null;
+      rows.delete(id);
+      archived.set(id, { ...cur, active: false, deletedAt: now });
+      return { vehicles: 0, drivers: 0, trailers: 0 };
+    }),
+    restore: jest.fn(async (id: string) => {
+      const cur = archived.get(id);
+      if (!cur) return null;
+      archived.delete(id);
+      rows.set(id, { ...cur, active: true, deletedAt: null });
+      return { vehicles: 0, drivers: 0, trailers: 0 };
+    }),
     create: jest.fn(async (data: Record<string, unknown>) => {
       const row = makeCarrier({
         id: 'c-new',
@@ -119,7 +144,7 @@ function makeCarriersRepo(seed: CarrierRow[] = []): CarriersRepository {
       rows.set(id, next);
       return next;
     }),
-    softDelete: jest.fn(async () => undefined),
+    transaction: jest.fn(async (fn: () => Promise<unknown>) => fn()),
   } as unknown as CarriersRepository;
 }
 
@@ -177,6 +202,8 @@ function makeService(seed: CarrierRow[] = []): {
     makeCarriersRepo(seed),
     makeUsersRepo(),
     makePasswords(),
+    makeCarrierFiles(),
+    makeGpsLink(),
     mail.mail,
     makeConfig() as never,
   );
@@ -194,12 +221,13 @@ const CREATE_DTO = {
   name: 'Pwz New',
   phone: '+48000000000',
   opiekunId: 'op-fixture',
+  ...DOCS,
 } as never;
 
 describe('CarriersService — account lifecycle emails', () => {
   it('create mails the temporary password to User.email, not ordersEmail', async () => {
     const { svc, mail } = makeService();
-    const out = await svc.create(makeAuth('admin'), CREATE_DTO);
+    const out = await svc.create(makeAuth('admin'), CREATE_DTO, FILES);
     await flush();
 
     expect(mail.enqueueAccountCreated).toHaveBeenCalledTimes(1);
@@ -220,7 +248,8 @@ describe('CarriersService — account lifecycle emails', () => {
     await svc.create(makeAuth('admin'), {
       ...(CREATE_DTO as object),
       password: 'Ustalone-Haslo-1',
-    } as never);
+      ...DOCS,
+    } as never, FILES);
     await flush();
 
     expect(mail.enqueueAccountCreated).toHaveBeenCalledTimes(1);
@@ -259,17 +288,65 @@ describe('CarriersService — account lifecycle emails', () => {
 
   it('deactivation sends NO email — deliberate asymmetry with internal users', async () => {
     const { svc, mail } = makeService([makeCarrier()]);
-    await svc.softDelete('c-1');
+    await svc.deactivate('c-1');
     await flush();
 
     expect(mail.enqueueAccountDeactivated).not.toHaveBeenCalled();
+  });
+
+  // docs/39 §4.5 — «Archiwizuj» closes the login silently: no mail at all.
+  it('the archive sends NO email', async () => {
+    const { svc, mail } = makeService([makeCarrier()]);
+    await svc.archive('c-1', makeAuth('admin'));
+    await flush();
+
+    expect(mail.enqueueAccountDeactivated).not.toHaveBeenCalled();
+    expect(mail.enqueueAccountReactivated).not.toHaveBeenCalled();
+    expect(mail.enqueueAccountCreated).not.toHaveBeenCalled();
+    expect(mail.enqueueAccountPasswordReset).not.toHaveBeenCalled();
+  });
+
+  // docs/39 §4.6 — «Przywróć» re-opens the login and says so, but only once
+  // the restore is committed (`AuditContext.afterCommit`).
+  it('the restore mails «konto przywrócone» to the login mailbox — after the commit only', async () => {
+    const { svc, mail } = makeService([makeCarrier({ active: false, deletedAt: NOW })]);
+    const store: AuditContextStore = { actor: 'system', ipAddress: null };
+
+    await AuditContext.run(store, () => svc.restore('c-1'));
+    await flush();
+    // Still inside the (uncommitted) request: nothing left the process.
+    expect(mail.enqueueAccountReactivated).not.toHaveBeenCalled();
+    expect(store.afterCommit).toHaveLength(1);
+
+    // The interceptor runs the callbacks after the commit.
+    for (const fn of store.afterCommit ?? []) fn();
+    await flush();
+    expect(mail.enqueueAccountReactivated).toHaveBeenCalledTimes(1);
+    const [to, props] = mail.enqueueAccountReactivated.mock.calls[0] as [
+      string,
+      { loginName: string; loginUrl: string },
+    ];
+    expect(to).toBe('login@przewoznik.pl');
+    expect(props.loginName).toBe('pwz1');
+    expect(props.loginUrl).toBe('https://app.example.com');
+  });
+
+  it('a rolled-back restore never mails (the callbacks are dropped with the request)', async () => {
+    const { svc, mail } = makeService([makeCarrier({ active: false, deletedAt: NOW })]);
+    const store: AuditContextStore = { actor: 'system', ipAddress: null };
+
+    await AuditContext.run(store, () => svc.restore('c-1'));
+    // No commit → the interceptor never runs `store.afterCommit`.
+    await flush();
+
+    expect(mail.enqueueAccountReactivated).not.toHaveBeenCalled();
   });
 
   it('a failing mail does not fail the admin action', async () => {
     const { svc, mail } = makeService();
     mail.enqueueAccountCreated.mockRejectedValueOnce(new Error('SMTP down'));
 
-    await expect(svc.create(makeAuth('admin'), CREATE_DTO)).resolves.toEqual(
+    await expect(svc.create(makeAuth('admin'), CREATE_DTO, FILES)).resolves.toEqual(
       expect.objectContaining({ login: 'pwz-new' }),
     );
     await flush();
@@ -280,8 +357,10 @@ describe('CarriersService — account lifecycle emails', () => {
       makeCarriersRepo(),
       makeUsersRepo(),
       makePasswords(),
+      makeCarrierFiles(),
+      makeGpsLink(),
     );
-    await expect(svc.create(makeAuth('admin'), CREATE_DTO)).resolves.toEqual(
+    await expect(svc.create(makeAuth('admin'), CREATE_DTO, FILES)).resolves.toEqual(
       expect.objectContaining({ login: 'pwz-new' }),
     );
   });

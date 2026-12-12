@@ -13,6 +13,10 @@ import type {
 } from '@magguarantee/shared';
 
 import type { Env } from '../../../config/env.schema';
+import {
+  dispatcherTeamIds,
+  isInDispatcherScope,
+} from '../../../common/authz/dispatcher-scope';
 import type { AuthUser } from '../../auth/decorators/current-user.decorator';
 import { RedisService } from '../../redis/redis.service';
 import { GPS_PROVIDER_TOKEN } from './gps.config';
@@ -157,6 +161,9 @@ export class GpsService {
   // ── role / ownership helpers ─────────────────────────────
 
   private _scopeFor(user: AuthUser): GpsScope {
+    // scope: which vehicles a GPS list covers — admin all, opiekun
+    // Carrier.opiekunId, planista Vehicle.plannerId, dyspozytor
+    // Vehicle.dispatchTeamId, przewoznik Carrier.userId; else 403 (docs/25 §0).
     switch (user.role) {
       case 'admin':
         return { kind: 'all' };
@@ -165,14 +172,16 @@ export class GpsService {
       case 'planista':
         return { kind: 'planista', userId: user.sub };
       case 'dyspozytor':
-        // Phase 11 — scope by the dyspozytor's TEAM (resolved into the JWT
-        // `teamId`). No team → 0 vehicles (the repo maps null → sentinel).
-        return { kind: 'dyspozytor', teamId: user.teamId ?? null };
+        // Phase 11 / T3 — scope by the dyspozytor's TEAMS (`AuthUser.teamIds`,
+        // resolved from his roster rows). No team → 0 vehicles (the repo maps
+        // `[]` → an impossible id).
+        return { kind: 'dyspozytor', teamIds: dispatcherTeamIds(user) };
       case 'przewoznik':
         return { kind: 'przewoznik', userId: user.sub };
-      // 'pracownik' / 'eksport' / 'weryfikator' filtered upstream by @Roles
-      // — keep an explicit defensive throw in case a future change misses
-      // that. pracownik has no fleet visibility per docs/03-roles.md#pracownik.
+      // 'pracownik' / 'eksport' / 'weryfikator' are refused upstream by the
+      // route's `@RequirePermission('gps.read')` — keep an explicit defensive
+      // throw in case a future change misses that. pracownik has no fleet
+      // visibility per docs/03-roles.md#pracownik.
       default:
         throw new ForbiddenException('Brak uprawnień do GPS');
     }
@@ -187,6 +196,9 @@ export class GpsService {
       dispatchTeamId: string | null;
     },
   ): void {
+    // scope: one vehicle's GPS — the same owner fields as `_scopeFor`
+    // (opiekunId / plannerId / dispatchTeamId / carrierUserId); else 403
+    // (docs/25 §0).
     switch (user.role) {
       case 'admin':
         return;
@@ -201,10 +213,10 @@ export class GpsService {
         }
         return;
       case 'dyspozytor':
-        // Phase 11 — dyspozytor may read GPS of a vehicle only if it is on
-        // THEIR team. A dyspozytor with no team (or a vehicle with no team)
-        // never matches → 403.
-        if (!user.teamId || owner.dispatchTeamId !== user.teamId) {
+        // Phase 11 / T3 — dyspozytor may read GPS of a vehicle only if it is
+        // on one of HIS teams. A dyspozytor with no team (or a vehicle with no
+        // team) never matches → 403.
+        if (!isInDispatcherScope(user, owner.dispatchTeamId)) {
           throw new ForbiddenException('Brak uprawnień do tego pojazdu');
         }
         return;

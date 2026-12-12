@@ -39,13 +39,26 @@
     "clearFilters": "Clear filters",
     "showPassword": "Show password",
     "hidePassword": "Hide password",
-    "refreshHint": "Click to refresh data"
+    "refreshHint": "Click to refresh data",
+    "isoWeek": {
+      "short": "Wk {week}",
+      "full": "Week {week}",
+      "withRange": "Wk {week} · {from}–{to}",
+      "withDay": "Wk {week} · {day}",
+      "fullWithRange": "Week {week} · {from}–{to}",
+      "count": "{count, plural, one {# week} other {# weeks}}",
+      "fullWeekTitle": "Full week: {from}–{to}"
+    },
+    "table": {
+      "sortBy": "Sort by: {column}",
+      "sortedAsc": "sorted ascending",
+      "sortedDesc": "sorted descending"
+    }
   },
   "formActive": {
     "vehicleConsequence": "An inactive vehicle disappears from selection lists and can't be used in new departures or claims.",
     "trailerConsequence": "An inactive trailer disappears from selection lists and can't be used in new departures.",
-    "driverConsequence": "An inactive driver disappears from selection lists and can't be assigned to new departures.",
-    "carrierConsequence": "An inactive carrier loses panel access, and its vehicles and drivers disappear from selection lists."
+    "driverConsequence": "An inactive driver disappears from selection lists and can't be assigned to new departures."
   },
   "confirmDelete": {
     "title": "Permanently delete — {entityLabel}",
@@ -67,7 +80,7 @@
       "driver": "driver",
       "trailer": "trailer",
       "trailerType": "trailer type",
-      "team": "leading team"
+      "team": "team"
     }
   },
   "users": {
@@ -87,19 +100,39 @@
       "activeLabel": "Filter by active status",
       "allActive": "All",
       "onlyActive": "Active only",
-      "onlyInactive": "Inactive only"
+      "onlyInactive": "Inactive only",
+      "onlyLiders": "Leads only"
     },
     "fields": {
       "login": "Login",
       "name": "Full name",
       "email": "E-mail",
       "role": "Role",
+      "lider": "Lead",
+      "liderHint": "The panel and data scope stay those of the role — the flag only adds lead permissions.",
+      "liderPendingSyncHint": "The lead flag can be set after the next sign-in or sync — that is when the hand-granted role replaces the account’s current role.",
       "password": "Temporary password",
       "passwordHint": "≥10 chars, ≥1 letter, ≥1 digit. Leave empty to auto-generate.",
-      "liderEmail": "Leader e-mail",
-      "liderEmailHint": "Only for the planista role — supervisor's address.",
       "active": "Active",
-      "createdAt": "Created"
+      "createdAt": "Created",
+      "managedBy": "Managed by",
+      "managedByHint": "MAGSpace — role and active flag follow terminations and position changes. Local — you manage the account here (this is how admin accounts work).",
+      "local": "Local",
+      "magspace": "MAGSpace",
+      "managedHint": "Managed in MAGSpace — a change here would be overwritten by the next sync.",
+      "roleOverride": "Hand-granted role",
+      "roleOverrideHint": "For positions with no mapping (e.g. Controlling, Handel). The sync will not change this role, but the account still switches off on the termination date.",
+      "roleOverrideNone": "None — role from the position",
+      "roleOverrideShort": "by hand",
+      "roleOverrideHintShort": "Role granted by hand by an administrator",
+      "liderId": "Reports to (lead)",
+      "liderIdHint": "Approves this planner's vehicle transfers and receives a copy (CC) of claim decisions for their vehicles.",
+      "liderIdNone": "— none (an administrator decides) —",
+      "liderIdNoOptions": "No active planner leads — first give the “Lead” flag to one of the planners.",
+      "liderIdStaleNotLider": "{name} (no longer a lead)",
+      "liderIdStaleInactive": "{name} (inactive)",
+      "liderIdStaleHint": "The selected supervisor is not an active lead — this planner's requests are decided by an administrator. Choose another lead.",
+      "carrierLocked": "Locked — a carrier account has a fixed role and is managed locally."
     },
     "actions": {
       "resetPassword": "Reset password…",
@@ -130,7 +163,56 @@
     },
     "tempPasswordToast": "Temporary password: {password}",
     "deactivatedToast": "User deactivated",
-    "reactivatedToast": "User reactivated"
+    "reactivatedToast": "User reactivated",
+    "errors": {
+      "liderRequiresLiderRole": "The lead flag can only be given to these roles: {roles}.",
+      "liderManagedByMagspace": "This account’s lead flag comes from the MAGSpace position mapping. Set a hand-granted role or switch the account to local management.",
+      "liderIdInvalid": "The supervisor must be an active planner with the “Lead” flag, other than this user.",
+      "carrierRoleLocked": "A carrier's role can't be changed — the account is bound to the carrier company. Reload the form and try again."
+    },
+    "permissions": {
+      "title": "Individual permissions",
+      "description": "Exceptions to the role for this account. The role still decides the panel and the data scope.",
+      "magspaceHint": "MAGSpace sync doesn't change these settings. If it changes the account's role, exceptions that no longer fit are removed.",
+      "roleOverridePendingHint": "After the next sign-in the role becomes {role} — rights that do not fit it will be removed.",
+      "empty": "No exceptions — the account has exactly the {role} role's permissions.",
+      "extra": {
+        "title": "Added",
+        "hint": "Permissions on top of the {role} role.",
+        "autoAdded": "Also ticked: {list} — it's required.",
+        "autoRemoved": "Also cleared: {list} — it doesn't work without the cleared permission."
+      },
+      "denied": {
+        "title": "Removed",
+        "hint": "Tick the role permissions this user should not have.",
+        "summary": "{count, plural, =0 {Nothing removed} one {# permission removed} other {# permissions removed}}",
+        "toggleShow": "Show role permissions ({count})",
+        "toggleHide": "Hide role permissions",
+        "dependentsHint": "Without it, these won't work: {list}.",
+        "dependentsApply": "Remove these too"
+      },
+      "effective": {
+        "title": "Effective permissions",
+        "hint": "After saving: role + added − removed.",
+        "count": "{count, plural, one {# permission} other {# permissions}}",
+        "extraAria": "added",
+        "none": "No permissions — the user will see an empty panel."
+      },
+      "drop": {
+        "title": "Will be removed on save — they don't fit the new role:",
+        "extraTag": "added",
+        "deniedTag": "removed"
+      },
+      "auditNote": "Takes effect from the user's next action and is recorded in the audit log.",
+      "listMarkerAria": "Individual permissions: {extra} added, {denied} removed",
+      "errors": {
+        "notGrantable": "These permissions can't be granted to the {role} role: {list}. Reload the form and try again.",
+        "notGrantableGeneric": "Some permissions can't be granted to the {role} role. Reload the form and try again.",
+        "notRevocable": "These permissions can't be removed from the {role} role: {list}.",
+        "notRevocableGeneric": "Some permissions can't be removed from the {role} role.",
+        "adminCannotBeDenied": "An administrator's permissions can't be removed. Reload the form and try again."
+      }
+    }
   },
   "forms": {
     "country": {
@@ -176,6 +258,90 @@
     "pl": "Polish",
     "en": "English"
   },
+  "bugbot": {
+    "report": "Report a problem",
+    "idea": "Suggest an idea",
+    "error": "Couldn't open the form. Please try again."
+  },
+  "browserNotifications": {
+    "title": "Browser notifications",
+    "description": {
+      "eksport": "About new trips awaiting approval — even with the app's tab closed.",
+      "weryfikator": "About trips ready to be marked \"In transit\" — even with the app's tab closed.",
+      "generic": "About trips — even with the app's tab closed."
+    },
+    "status": {
+      "on": "On",
+      "off": "Off",
+      "blocked": "Blocked",
+      "unsupported": "Unavailable"
+    },
+    "trigger": {
+      "label": "Browser notifications: {status, select, on {on} off {off} blocked {blocked} other {unavailable}}"
+    },
+    "actions": {
+      "enable": "Turn on notifications",
+      "enabling": "Turning on…",
+      "retry": "Try again",
+      "disable": "Turn off",
+      "disabling": "Turning off…",
+      "test": "Send a test",
+      "reconnect": "Reconnect"
+    },
+    "off": {
+      "promptHint": "Your browser will ask for permission.",
+      "grantedHint": "This browser already allows them — notifications turn on right away.",
+      "dismissed": "The browser didn't record an answer. If you see a crossed-out bell in the address bar, click it and choose \"Allow\". Or try again."
+    },
+    "on": {
+      "scope": "For {name} in this browser. Signing out, or someone else signing in here, turns them off."
+    },
+    "unsupported": {
+      "body": "This browser or window doesn't support notifications (for example, a private window). Open the app in a regular Chrome, Edge or Firefox window on a computer."
+    },
+    "blocked": {
+      "intro": "Notifications for this site are blocked in your browser settings. To unblock them:",
+      "chrome": {
+        "step1": "Click the icon to the left of the page address.",
+        "step2": "Turn on the \"Notifications\" switch, or choose \"Site settings\" → \"Notifications\" → \"Allow\"."
+      },
+      "edge": {
+        "step1": "Click the padlock icon to the left of the page address.",
+        "step2": "Choose \"Permissions for this site\" → \"Notifications\" → \"Allow\"."
+      },
+      "firefox": {
+        "step1": "Click the icon to the left of the page address (a crossed-out bell or a padlock).",
+        "step2": "Next to \"Send notifications\", click ×, then click \"Turn on notifications\" here."
+      },
+      "other": {
+        "step1": "Open this site's settings in your browser (usually the icon to the left of the address).",
+        "step2": "Allow notifications."
+      },
+      "footnote": "Your browser's menus may look slightly different. The change will show up here by itself."
+    },
+    "errors": {
+      "browser": "The browser couldn't turn on notifications. The company network or the browser's privacy settings may be blocking the notification service.",
+      "brave": "In Brave: Settings → Privacy and security → turn on \"Use Google services for push messaging\".",
+      "save": "Couldn't save the setting. Check your connection and try again.",
+      "serviceNotSupported": "This browser can't be connected. Use Chrome, Edge or Firefox.",
+      "disable": "Couldn't turn off. Try again.",
+      "unavailable": "Browser notifications are unavailable right now. Try again later."
+    },
+    "test": {
+      "waiting": "Sent. Waiting for the notification to reach this browser…",
+      "received": "It reached this browser.",
+      "receivedHint": "Not seeing it on screen? Check in Windows:",
+      "windowsDnd": "turn off \"Do not disturb\" (Windows 10: \"Focus assist\"),",
+      "windowsApp": "Settings → System → Notifications: turn notifications on for this browser.",
+      "browserClosed": "Notifications don't arrive while the browser is closed.",
+      "timeout": "Didn't arrive within 30 seconds.",
+      "timeoutHint": "Click \"Reconnect\" and send a test again. If it still doesn't arrive, the company network or the browser's privacy settings may be blocking notifications — tell your administrator.",
+      "reconnected": "Reconnected. Send a test again.",
+      "rateLimited": "Too many tests in a short time. Try again in a minute.",
+      "failed": "Couldn't send the test. Try again.",
+      "relinkFailed": "Couldn't link this browser to your account. Click \"Reconnect\"."
+    }
+  },
   "login": {
     "title": "MAGGuarantee",
     "subtitle": "Sign in to continue",
@@ -189,7 +355,18 @@
     "submitting": "Signing in...",
     "forgotPassword": "Forgot password",
     "errorWrong": "Invalid login or password",
-    "errorNetwork": "No connection. Please try again."
+    "errorNetwork": "No connection. Please try again.",
+    "sso": {
+      "divider": "or sign in with a password",
+      "errorDomain": "Sign in with your @example.com account.",
+      "errorNotEmployee": "We could not find you in MAGSpace. Contact your manager.",
+      "errorInactive": "Your employee account is inactive.",
+      "errorNoRole": "Your position does not have access to MAGGuarantee yet. An administrator has been notified.",
+      "errorCarrier": "Carriers sign in with a login and password.",
+      "errorUnavailable": "MAGSpace is temporarily unavailable. Try again shortly or sign in with a password.",
+      "errorScript": "Google sign-in could not be loaded. Please sign in with a password.",
+      "errorNetwork": "Google sign-in failed. Try again or sign in with a password."
+    }
   },
   "verify": {
     "title": "MAGGuarantee",
@@ -256,7 +433,146 @@
     "dyspozytor": "Dispatcher",
     "przewoznik": "Carrier",
     "eksport": "Export",
-    "weryfikator": "Verifier"
+    "weryfikator": "Verifier",
+    "lider": {
+      "planista": "Planners lead",
+      "dyspozytor": "Dispatchers lead",
+      "opiekun": "DAF lead",
+      "pracownik": "Employees lead",
+      "eksport": "Export lead"
+    }
+  },
+  "permissions": {
+    "liderSuffix": "(lead)",
+    "groups": {
+      "claims": "Claims",
+      "carriers": "Carriers",
+      "fleet": "Fleet",
+      "delegations": "Trips and mileage",
+      "panels": "Panels",
+      "integrations": "Lookups and integrations",
+      "notifications": "Notifications",
+      "administration": "Administration"
+    },
+    "labels": {
+      "claims": {
+        "read": "View claims",
+        "submit": "Submit claims",
+        "verify": "Verify claims",
+        "verify_pending_authorization": "Verify claims awaiting authorisation"
+      },
+      "dashboard": {
+        "read": "View dashboard"
+      },
+      "carriers": {
+        "read": "View carriers",
+        "write": "Edit carriers",
+        "delete": "Delete carriers",
+        "archive": "Archive carriers",
+        "read_own": "View own company data"
+      },
+      "carrier_documents": {
+        "read": "View company and fleet documents",
+        "add": "Add carrier documents",
+        "delete": "Delete carrier documents",
+        "verify": "Verify carrier documents",
+        "edit_expiry": "Edit document expiry date"
+      },
+      "vehicles": {
+        "read": "View vehicles",
+        "rates": {
+          "read": "View vehicle rates"
+        },
+        "fuel_card": {
+          "read": "View fuel card"
+        },
+        "planner_transfer": {
+          "request": "Request vehicle transfers",
+          "decide": "Decide on vehicle transfers"
+        },
+        "planner_history": {
+          "read": "View vehicle planner history"
+        }
+      },
+      "drivers": {
+        "read": "View drivers"
+      },
+      "trailers": {
+        "read": "View trailers"
+      },
+      "fleet": {
+        "write": "Edit fleet (vehicles, drivers, trailers)",
+        "hard_delete": "Permanently delete drivers and trailers",
+        "carrier_fields": {
+          "write": "Fill in carrier-owned fields (trailer mats)"
+        }
+      },
+      "gps": {
+        "read": "View GPS positions",
+        "refresh": "Refresh GPS positions"
+      },
+      "gps_devices": {
+        "read": "View the GPS device registry",
+        "manage": "Manage the GPS device registry",
+        "rename": "Change GPS device numbers"
+      },
+      "delegations": {
+        "read": "View trips",
+        "create": "Report trips",
+        "cancel": "Cancel trips",
+        "mark_ready": "Mark trips as loaded",
+        "transit": "Mark trips in transit and returned",
+        "restore": "Restore auto-cancelled trips"
+      },
+      "km": {
+        "read": "View mileage",
+        "verify": "Verify daily mileage",
+        "explain": "Explain low-mileage days"
+      },
+      "panel": {
+        "opiekun": "Carrier-success manager panel",
+        "planista": "Planner panel",
+        "dyspozytor": "Dispatcher panel",
+        "carrier": "Carrier panel"
+      },
+      "lookups": {
+        "staff": "Pick staff from a list",
+        "carriers": "Pick carriers from a list"
+      },
+      "integrations": {
+        "external": "Check the VIES and White List registers"
+      },
+      "bugbot": {
+        "submit_idea": "Suggest ideas"
+      },
+      "live": {
+        "subscribe": "Get live data updates"
+      },
+      "push": {
+        "subscribe": "Get browser notifications about trips"
+      },
+      "users": {
+        "manage": "Manage users"
+      },
+      "sso": {
+        "manage": "Manage Google sign-in"
+      },
+      "teams": {
+        "manage": "Manage teams"
+      },
+      "trailer_types": {
+        "manage": "Manage trailer types"
+      },
+      "limits": {
+        "manage": "Manage km guarantee limits"
+      },
+      "audit": {
+        "read": "View audit log"
+      },
+      "diagnostics": {
+        "manage": "Manage diagnostics"
+      }
+    }
   },
   "landing": {
     "welcome": "Welcome, {name}",
@@ -267,16 +583,20 @@
   "nav": {
     "dashboard": "Dashboard",
     "claims": "Claims",
+    "documentVerification": "Document verification",
+    "documentVerificationBadge": "{count, plural, one {# document awaiting verification} other {# documents awaiting verification}}",
     "opieka": "My carriers",
     "carriers": "Carriers",
     "vehicles": "Vehicles",
     "drivers": "Drivers",
     "trailers": "Trailers",
     "trailerTypes": "Trailer types",
-    "teams": "Leading teams",
+    "gpsDevices": "GPS devices",
+    "teams": "Teams",
     "delegations": "Trips",
     "limits": "Limits",
     "users": "Users",
+    "sso": "Google sign-in",
     "audit": "Audit log",
     "diagnostics": "Diagnostics",
     "openMenu": "Open menu",
@@ -284,12 +604,15 @@
     "sectionLabel": "Panel sections",
     "opiekaAttentionBadge": "{count, plural, one {# carrier requires attention} other {# carriers require attention}}",
     "alerts": "Alerts",
-    "alertsBadge": "{count, plural, one {# document needs attention} other {# documents need attention}}"
+    "alertsBadge": "{count, plural, one {# document needs attention} other {# documents need attention}}",
+    "transfers": "Transfers",
+    "transfersBadge": "{count, plural, one {# request awaits a decision} other {# requests await a decision}}",
+    "settings": "Settings"
   },
   "forbidden": {
     "title": "Access denied",
     "message": "You don't have permission to view this section. Contact your administrator if you believe this is a mistake.",
-    "backToDashboard": "Back to dashboard"
+    "backToDashboard": "Back to home"
   },
   "wizard": {
     "ariaLabel": "Carrier onboarding progress",
@@ -341,7 +664,12 @@
     "groupLabel": "Missing onboarding items",
     "vehicle": "Missing: Vehicle",
     "trailer": "Missing: Trailer",
-    "driver": "Missing: Driver"
+    "driver": "Missing: Driver",
+    "addAction": {
+      "vehicle": "Add vehicle",
+      "trailer": "Add trailer",
+      "driver": "Add driver"
+    }
   },
   "carriers": {
     "title": "Carriers",
@@ -357,9 +685,6 @@
       "searchPlaceholder": "Search login / name / NIP",
       "opiekun": "Account manager",
       "allOpiekun": "All managers",
-      "allActive": "All",
-      "onlyActive": "Active only",
-      "onlyInactive": "Inactive only",
       "onboardingLabel": "Filter by onboarding status",
       "allOnboarding": "Onboarding: all",
       "onlyIncomplete": "Incomplete only",
@@ -371,11 +696,12 @@
       "company": "Company",
       "email": "E-mail",
       "password": "Temporary password (optional)",
+      "passwordHint": "At least 10 characters. Leave empty — a password is generated automatically.",
       "phone": "Phone",
       "contactPerson": "Contact person",
       "ordersEmail": "Orders e-mail",
       "nip": "NIP / Tax ID",
-      "nipHint": "10 digits for PL NIP, or 5–20 alphanumeric for foreign tax IDs",
+      "nipHint": "10 digits for PL NIP, or 5–20 alphanumeric for foreign tax IDs. A Polish NIP fills Company, Address and EUR account from the MF White List.",
       "vatId": "VAT-ID",
       "vatHint": "Select country and enter the number",
       "vatCountry": "VAT country",
@@ -385,23 +711,40 @@
       "paymentTerms": "Payment terms (days)",
       "insuranceValue": "Insurance value OCP",
       "insuranceMinHint": "Min. 250,000 EUR",
-      "insuranceExpiry": "Insurance expiry",
-      "licenseExpiry": "License expiry",
       "numberOfVehicle": "Vehicle count",
       "companyAddress": "Company address",
       "opiekun": "Account manager",
-      "active": "Active"
+      "cabotageDe": "Cabotage DE",
+      "cabotageDeHint": "The carrier performs cabotage in Germany."
     },
     "sections": {
       "account": "Account & contact",
       "company": "Company data",
       "finance": "Finance",
       "permits": "Permits",
-      "assignment": "Assignment"
+      "assignment": "Assignment",
+      "requiredDocuments": "Required documents"
     },
     "accountSelector": {
       "label": "Multiple accounts found in the MF registry. Choose the EUR account:",
       "placeholder": "Choose EUR account"
+    },
+    "nipLookup": {
+      "whitelistLoading": "MF White List: checking NIP…",
+      "whitelistFound": "MF White List: {name}",
+      "whitelistFoundStatus": "MF White List: {name} (VAT: {status})",
+      "whitelistFoundNoName": "MF White List: NIP is on the list",
+      "whitelistNotFound": "MF White List: NIP not on the list — enter the data by hand",
+      "whitelistUnavailable": "MF White List not responding — enter the data by hand",
+      "viesLoading": "VIES (EU VAT): checking…",
+      "viesValid": "VIES (EU VAT): number active",
+      "viesInvalid": "VIES (EU VAT): number not active",
+      "viesUnavailable": "VIES (EU VAT) not responding",
+      "fieldLoading": "Fetching registry data for the NIP…",
+      "sourceWhitelist": "From the MF White List, as of {date}",
+      "sourceVies": "From VIES (EU VAT), as of {date}",
+      "editedWhitelist": "Changed by hand — differs from the MF White List",
+      "editedVies": "Changed by hand — differs from VIES"
     },
     "paymentTermsValue": "{n} days",
     "tempPasswordToast": "Temporary password: {password}",
@@ -417,6 +760,134 @@
       "passwordLabel": "Temporary password",
       "copyAria": "Copy temporary password",
       "errorToast": "Could not reset the password."
+    },
+    "documents": {
+      "insurance": "Insurance/OCP",
+      "registry": "Company register",
+      "registryCeidg": "CEIDG",
+      "registryKrs": "KRS",
+      "registryForeign": "Foreign",
+      "registryHint": "CEIDG — sole proprietorships and civil partnerships; KRS — commercial companies; Foreign — a company registered outside Poland.",
+      "registryFileCeidg": "CEIDG printout",
+      "registryFileKrs": "KRS extract",
+      "registryFileForeign": "Foreign register document",
+      "registryRequired": "Choose the register type.",
+      "registryCountry": "Register country",
+      "registryCountryRequired": "Choose the register country.",
+      "registryDetails": "Register name and number",
+      "registryDetailsHint": "Register name, entry number and registering authority — as in the document.",
+      "registryDetailsPlaceholder": "e.g. HRB 19445, Amtsgericht Frankfurt (Oder)",
+      "registryDetailsRequired": "Enter the register name and number.",
+      "registryDetailsTooLong": "At most 200 characters.",
+      "registryDetailsNotAllowed": "The register country and number apply only to a foreign register. Refresh the form and try again.",
+      "registryChangeWarning": "After saving, these existing files will be removed: {from}.",
+      "registryChangeWarningForeignData": "After saving, the foreign register's country, name and number will be removed.",
+      "registryChangedNeedsFile": "{kind, select, ceidg {Register changed — attach the CEIDG printout.} krs {Register changed — attach the KRS extract.} other {Register changed — attach the foreign register document.}}",
+      "registryKindMismatch": "The register file doesn't match the carrier's register type.",
+      "cabotageInsurance": "Cabotage insurance DE",
+      "required": {
+        "insurance": "An OCP policy file is required.",
+        "registry": "{kind, select, ceidg {A CEIDG printout is required.} krs {A KRS extract is required.} other {A foreign register document is required.}}",
+        "cabotage": "Cabotage insurance DE is required."
+      },
+      "current": "Current:",
+      "currentValidUntil": "valid until {date}",
+      "noCurrent": "No approved file",
+      "pendingMore": "{count, plural, one {+ # file awaiting verification} other {+ # files awaiting verification}}",
+      "addHint": "Add a new file only if the document has changed."
+    },
+    "documentUpload": {
+      "title": "Add document: {document}",
+      "success": "Document added"
+    },
+    "view": {
+      "ariaLabel": "Carrier list view",
+      "working": "Working",
+      "archive": "Archive"
+    },
+    "archive": {
+      "columns": {
+        "archivedAt": "Archived",
+        "reason": "Reason"
+      },
+      "by": "by {name}",
+      "rowAria": "Show the archived carrier’s card: {name}",
+      "empty": {
+        "title": "The archive is empty",
+        "message": "Carriers archived with “Archive” end up here. Their claims and trips stay in the system."
+      },
+      "action": "Archive",
+      "openCard": "Open card",
+      "back": "Back",
+      "badge": "Archive",
+      "badgeTitle": "Carrier is archived",
+      "dialog": {
+        "title": "Archive this carrier?",
+        "description": "{carrier} will stop showing up in day-to-day work. You can restore it at any time.",
+        "hidden": "The carrier and its whole fleet disappear from lists, alerts, km reports and “To complete”.",
+        "account": "The account is closed: the carrier can’t log in and gets no more e-mails from the system (none about the archiving either).",
+        "gps": "GPS devices in its tractors go back to “Free”.",
+        "transfers": "Pending handover requests for its tractors are cancelled.",
+        "historyStays": "Claims, trips and km stay — lists mark them “Archive”.",
+        "loginKept": "The login {login} stays taken while the carrier is archived.",
+        "reasonLabel": "Reason (optional)",
+        "reasonPlaceholder": "E.g. cooperation ended",
+        "reasonCount": "{count}/500",
+        "confirm": "Archive",
+        "pending": "Archiving…",
+        "toast": "Carrier {carrier} moved to the archive",
+        "alreadyArchived": "This carrier is already archived.",
+        "errorToast": "Could not archive the carrier. Please try again."
+      },
+      "openWork": {
+        "title": "Can’t archive yet",
+        "description": "{carrier} has unfinished work. Archiving becomes possible once the trips have returned or been cancelled and the claims have been decided.",
+        "tripsHeading": "Unfinished trips ({count})",
+        "claimsHeading": "Undecided claims ({count})",
+        "departure": "departs {date}",
+        "showTrip": "Show trip",
+        "showTripAria": "Show the trip of {vehicle} on {date}",
+        "showClaim": "Show claim",
+        "showClaimAria": "Show claim {nrZgl}",
+        "claimsNoAccess": "Claims are decided by the verification team."
+      }
+    },
+    "hardDelete": {
+      "details": {
+        "gone": "Its tractors, trailers, drivers, all files and the login account go with the carrier.",
+        "gps": "GPS devices in its tractors go back to “Free”.",
+        "login": "The login {login} becomes free again.",
+        "onlyEmpty": "Works only for a carrier with no trips, claims or agreement episodes. Otherwise it can only be archived."
+      },
+      "toast": "Carrier {carrier} permanently deleted",
+      "history": {
+        "title": "Can’t delete permanently",
+        "description": "{carrier} has history in the system. Such data is not deleted.",
+        "delegations": "{count, plural, one {# trip} other {# trips}}",
+        "claims": "{count, plural, one {# claim} other {# claims}}",
+        "episodes": "{count, plural, one {# agreement episode} other {# agreement episodes}}",
+        "archiveHint": "You can archive the carrier — it leaves day-to-day work and the history stays.",
+        "alreadyArchived": "The carrier is already archived and stays there."
+      }
+    },
+    "restore": {
+      "action": "Restore",
+      "title": "Restore this carrier?",
+      "description": "{carrier} returns to work together with the fleet archived with it.",
+      "fleet": "Coming back: {vehicles, plural, one {# tractor} other {# tractors}}, {trailers, plural, one {# trailer} other {# trailers}}, {drivers, plural, one {# driver} other {# drivers}} — each with its old status (switched-off ones stay off).",
+      "fleetGeneric": "The fleet archived with it comes back — each record with its old status.",
+      "account": "The account is unlocked with the same login and password. The carrier gets an e-mail that the account is back.",
+      "notBack": "Not coming back: GPS device mounts and cancelled tractor handover requests — redo them if needed.",
+      "deletedEarlier": "Tractors, trailers and drivers deleted before the archiving stay deleted.",
+      "confirm": "Restore",
+      "pending": "Restoring…",
+      "toast": "Carrier {carrier} restored",
+      "notArchived": "This carrier is no longer archived.",
+      "errorToast": "Could not restore the carrier. Please try again."
+    },
+    "form": {
+      "loginArchivedAdmin": "This login belongs to an archived carrier. Restore it or delete it permanently (Carriers → Archive).",
+      "loginArchivedOpiekun": "This login belongs to an archived carrier. Restore it (Carriers → Archive) or ask an administrator to delete it permanently."
     }
   },
   "entityDetail": {
@@ -424,7 +895,7 @@
     "close": "Close",
     "createdAt": "Created",
     "updatedAt": "Updated",
-    "gpsDeviceId": "GPS device ID"
+    "back": "Back"
   },
   "fileUpload": {
     "prompt": "Drag files here or click to choose",
@@ -432,6 +903,11 @@
     "constraints": "JPG, PNG, PDF · max. 10 MB",
     "constraintsPdf": "PDF only · max. 10 MB",
     "change": "Change",
+    "changeAria": "Change file — {label}",
+    "addNew": "Add new file",
+    "addNewAria": "Add new file — {label}",
+    "keepExistingHint": "Existing files can't be removed — a new file will be added next to them.",
+    "removeForbidden": "You don't have permission to delete files.",
     "errTooLarge": "File exceeds 10 MB",
     "errWrongType": "Unsupported file type",
     "errUploadFailed": "Upload failed",
@@ -441,16 +917,20 @@
     "fields": {
       "gps": "GPS contract",
       "agreement": "Agreement scan",
-      "cabotageDeInsurance": "Cabotage insurance",
       "certXl": "XL certificate (PDF)",
       "adr": "ADR certificate",
       "adrHint": "Attach a scan or photo of the driver's ADR certificate."
     },
     "required": {
-      "gps": "GPS contract scan required when a GPS number is set.",
-      "cabotage_de_insurance": "DE cabotage insurance required.",
+      "gps": "A GPS agreement scan is required when a GPS device is mounted or changed.",
       "cert_xl": "XL certificate scan (PDF) required.",
       "adr": "ADR certificate scan required when ADR is checked."
+    },
+    "expiry": {
+      "label": "Valid until",
+      "required": "Enter the document's expiry date.",
+      "pickFileFirst": "Choose a file first.",
+      "pastHint": "This date has passed — the document will be invalid right away."
     }
   },
   "multiSelect": {
@@ -462,6 +942,25 @@
     "wastePlaceholder": "Choose waste countries…",
     "adrPlaceholder": "Choose ADR classes…",
     "langPlaceholder": "Choose languages…"
+  },
+  "searchSelect": {
+    "placeholder": "Choose…",
+    "searchPlaceholder": "Search…",
+    "noResults": "No results for “{query}”",
+    "empty": "Nothing to choose from",
+    "unknownValue": "Unavailable item",
+    "loadError": "Could not load the list.",
+    "retry": "Try again",
+    "selectedSr": "— selected",
+    "resultsCount": "{count, plural, one {# result} other {# results}}",
+    "nip": "NIP {nip}",
+    "plannerTeam": "team {team}",
+    "plannerNoTeam": "no team",
+    "liderBadge": "Lead",
+    "carrierSearch": "Search: company, login, NIP",
+    "plannerSearch": "Search: name, login, team",
+    "vehicleSearch": "Search: plate, side number",
+    "countrySearch": "Search country or code"
   },
   "countries": {
     "AT": "Austria",
@@ -498,6 +997,7 @@
   "vehicles": {
     "title": "Vehicles",
     "newVehicle": "New vehicle",
+    "newVehicleForCarrier": "New vehicle — {carrier}",
     "editVehicle": "Edit vehicle",
     "emptyTitle": "No vehicles yet",
     "emptyMessage": "No vehicles have been added yet.",
@@ -506,12 +1006,29 @@
       "message": "No vehicles match the selected filters."
     },
     "filters": {
-      "searchPlaceholder": "Search by plate number",
+      "searchPlaceholder": "Search by plate or side number",
       "carrier": "Carrier",
       "carrierLabel": "Filter by carrier",
       "allCarriers": "All carriers",
       "statusLabel": "Filter by status",
-      "allStatuses": "All statuses"
+      "allStatuses": "All statuses",
+      "inRoute": {
+        "0": "Not on the road",
+        "1": "On the road"
+      },
+      "gps": {
+        "0": "Without GPS",
+        "1": "With GPS"
+      },
+      "agreement": {
+        "0": "Not on agreement",
+        "1": "On agreement"
+      },
+      "removeChipAria": "Remove filter: {label}",
+      "activeFlagsLabel": "Active filters"
+    },
+    "columns": {
+      "vehicle": "Tractor"
     },
     "fields": {
       "carrier": "Carrier",
@@ -522,8 +1039,20 @@
       "certificateL": "Certificate L",
       "opiekun": "Caretaker",
       "planner": "Planner",
-      "dispatchTeam": "Leading team",
-      "gpsMobilePhone": "GPS number",
+      "dispatchTeam": "Team",
+      "teamPickPlannerFirst": "The team follows the planner — choose the planner first.",
+      "teamFromPlanner": "Locked — the vehicle belongs to its planner's team.",
+      "teamManualHint": "The planner isn't in any team — choose the team manually.",
+      "teamManualHintInactive": "The planner's team ({team}) is inactive — choose the team manually.",
+      "choosePlaceholder": "Choose…",
+      "plannerNone": "No planner (for now)",
+      "teamNone": "No team (for now)",
+      "plannerChoiceRequired": "Choose a planner or “No planner (for now)”.",
+      "teamChoiceRequired": "Choose a team or “No team (for now)”.",
+      "teamNoPlannerHint": "No planner is selected — choose the team manually.",
+      "plannerAssignedMeanwhile": "Nothing was saved: the vehicle got a planner in the meantime. The vehicle data has been refreshed — check it and save again.",
+      "gpsDevice": "GPS device number",
+      "gpsDeviceDetail": "GPS device",
       "fuelCard": "Fuel card",
       "fuelCardNumber": "Card number",
       "fuelCardExpiry": "Expiry date",
@@ -533,10 +1062,9 @@
       "rateUe": "Rate UE",
       "rateExport": "Rate export",
       "rateImport": "Rate import",
+      "ratesPlusTolls": "+ road tolls",
       "wasteAllowed": "Waste allowed",
       "wasteCountries": "Waste countries",
-      "cabotageDe": "Cabotage DE",
-      "cabotageFr": "Cabotage FR",
       "adr": "ADR",
       "adrClasses": "ADR classes",
       "gb": "GB",
@@ -545,6 +1073,29 @@
       "lastDroveAt": "Last drove",
       "notes": "Notes",
       "active": "Active"
+    },
+    "gpsDevice": {
+      "freeGroup": "Free devices",
+      "addNew": "Add new: “{number}”",
+      "statusFree": "Free device from the registry — it will be mounted on save.",
+      "statusNew": "New device — on save it will be added to the registry as “In use”.",
+      "statusRemoved": "Device {number} will be unmounted and returned to the registry as “Free”.",
+      "statusReplaced": "The previous device {number} will return to the registry as “Free”.",
+      "errorMounted": "The device is mounted in vehicle {vehicle}. Unmount it first in “GPS devices”.",
+      "errorMountedUnknown": "The device is mounted in another vehicle. Unmount it first in “GPS devices”.",
+      "errorService": "The device is in service. Change its status in “GPS devices”.",
+      "errorIsGpsId": "“{value}” is the ID of device {number}. Pick it from the list — this field stores the number.",
+      "errorRace": "The device registry changed while saving. Check the number and save again.",
+      "idLine": "ID: {gpsId}",
+      "unavailable": "unavailable",
+      "mountedIn": "in vehicle {vehicle}",
+      "showInRegistry": "Show in registry",
+      "newTab": "(opens in a new tab)",
+      "openList": "Show devices from the registry",
+      "noFree": "No free devices",
+      "current": "current device",
+      "searching": "Searching the registry…",
+      "lookupError": "Could not check the registry. The number will be checked on save."
     },
     "euroBadge": "EURO VI",
     "fuelCardAgreementRequired": "A fuel card requires the porozumienie (agreement) to be checked",
@@ -555,6 +1106,17 @@
       "blockedReason": "Requires an active agreement and an uploaded scan"
     },
     "agreementScanMissing": "Agreement scan missing",
+    "gpsAgreement": {
+      "missingHint": "No approved GPS agreement — until the agreement is added and approved, the carrier can't choose this vehicle for a trip."
+    },
+    "awaitingAssignment": "Awaiting assignment",
+    "awaitingAssignmentMessage": "This vehicle is awaiting assignment at myfloat — you'll be able to report a trip once it's assigned. Please contact your account manager.",
+    "awaitingAssignmentRowLabel": "Assignment at myfloat",
+    "unassigned": {
+      "warning": "Without a planner and a team, the carrier can't report a trip with this vehicle.",
+      "warningHint": "You can add them later by editing the vehicle.",
+      "noPlanner": "No planner"
+    },
     "wasteCountryOptions": {
       "DE": "Germany",
       "NL": "Netherlands",
@@ -577,7 +1139,6 @@
       "fuelCard": "Fuel card",
       "agreement": "Agreement",
       "waste": "Waste",
-      "cabotage": "Cabotage",
       "adr": "ADR",
       "permissions": "Permissions",
       "specialCountries": "Special countries",
@@ -585,13 +1146,13 @@
       "gbHint": "United Kingdom — ECMT permit (post-Brexit)",
       "itHint": "Italy — transit / weekend restrictions",
       "frHint": "France — Loi Macron / SIPSI",
+      "ratesPlusTollsHint": "Applies to all four rates — road tolls are charged on top of the rate.",
       "other": "Other",
       "attachments": "Attachments"
     },
     "attachmentCategory": {
       "gps": "GPS contract",
-      "agreement": "Agreement",
-      "cabotage_de_insurance": "DE cabotage insurance"
+      "agreement": "Agreement"
     },
     "attachmentOpen": "Open",
     "attachmentOpenError": "Could not open the file. Please try again.",
@@ -600,6 +1161,7 @@
   "drivers": {
     "title": "Drivers",
     "newDriver": "New driver",
+    "newDriverForCarrier": "New driver — {carrier}",
     "editDriver": "Edit driver",
     "emptyTitle": "No drivers yet",
     "emptyMessage": "No drivers have been added yet.",
@@ -667,6 +1229,7 @@
   "trailers": {
     "title": "Trailers",
     "newTrailer": "New trailer",
+    "newTrailerForCarrier": "New trailer — {carrier}",
     "editTrailer": "Edit trailer",
     "emptyTitle": "No trailers yet",
     "emptyMessage": "No trailers have been added yet.",
@@ -691,12 +1254,12 @@
       "innerWidth": "Inner width (m)",
       "innerHeight": "Inner height (m)",
       "capacity": "Capacity (t)",
-      "sideClearanceCm": "Side load clearance (cm)",
+      "sideClearance": "Side load clearance (m)",
       "belts": "Belts",
       "beltsCount": "Belts count",
       "mats": "Mats",
       "matsCount": "Mats count",
-      "beams": "Securing beams",
+      "beams": "Cross beams",
       "beamsCount": "Beams count",
       "liftingRoof": "Lifting roof",
       "slidingRoof": "Sliding roof",
@@ -706,6 +1269,13 @@
       "multilock": "Multilock",
       "notes": "Notes",
       "active": "Active"
+    },
+    "certXl": {
+      "none": "None",
+      "valid": "Present, valid",
+      "invalid": "Present, not valid",
+      "present": "Present",
+      "chooseError": "Choose one of the options."
     },
     "sections": {
       "identification": "Identification",
@@ -720,7 +1290,41 @@
     "attachmentCategory": {
       "cert_xl": "XL certificate"
     },
-    "attachmentOpen": "Open"
+    "attachmentOpen": "Open",
+    "errors": {
+      "stdTypeMissing": "There is no “STD” trailer type in the catalogue. Choose a trailer type or ask an administrator to add the STD type.",
+      "matsCarrierOwned": "Mats are filled in by the carrier — you may not change them. Reload the page and save again."
+    },
+    "securing": {
+      "short": {
+        "belts": "Belts",
+        "mats": "Mats",
+        "beams": "Beams"
+      },
+      "badgeItem": "{label} {count}/{target}",
+      "badgeAria": "Not enough equipment ({target} pcs required): {items}",
+      "missing": "{missing} short of {target}",
+      "formHint": "{missing} short of the required {target}. You can save — the shortfall will show in red.",
+      "countRequired": "Enter the count.",
+      "countMin": "At least {min}. If there are none, untick the box."
+    },
+    "carrierMats": {
+      "staffCaption": "Filled in by the carrier",
+      "notFilled": "Not filled in",
+      "adminHint": "Filled in by the carrier — change only to correct a mistake.",
+      "adminNotFilled": "The carrier has not filled this in yet. With no choice the field stays empty.",
+      "adminUndo": "Undo choice",
+      "hint": "Fill in mats",
+      "tabCount": "{count, plural, one {# trailer without mats filled in} other {# trailers without mats filled in}}",
+      "change": "Change",
+      "changeAria": "Change mats",
+      "dialogTitle": "Trailer mats",
+      "question": "Does the trailer have mats?",
+      "chooseError": "Choose “Yes” or “No”.",
+      "saved": "Mats saved for trailer {plate}",
+      "saveError": "Could not save the mats. Please try again.",
+      "notFound": "This trailer is no longer available."
+    }
   },
   "trailerTypes": {
     "title": "Trailer types",
@@ -741,37 +1345,51 @@
   },
   "team": {
     "emptyMembers": "No dispatchers in this team",
-    "noTeam": "No leading team assigned",
+    "noTeam": "No team assigned",
     "inactiveBadge": "Inactive",
     "leadingTeamHeader": "LEADING TEAM",
     "planista": "Planner",
     "eksport": "Export",
-    "codeAria": "Team code: {code}",
-    "membersAria": "Dispatchers of team {code}"
+    "nameAria": "Team: {name}",
+    "membersAria": "Dispatchers of team {name}",
+    "planistaNow": "Now planned by: {name}",
+    "emptyPlanners": "No planners in this team",
+    "plannersAria": "Planners of team {name}",
+    "memberInactive": "(inactive)",
+    "showMore": "+{count} more",
+    "showLess": "Show less"
   },
   "teams": {
-    "title": "Leading teams",
-    "subtitle": "Numbered dispatcher teams that vehicles are assigned to.",
+    "title": "Teams",
+    "subtitle": "Teams bring together dispatchers and planners. A vehicle belongs to its planner's team.",
     "newTeam": "New team",
     "editTeam": "Edit team",
     "emptyTitle": "No teams yet",
-    "emptyMessage": "No leading teams have been defined yet.",
+    "emptyMessage": "No teams have been defined yet.",
     "emptyFiltered": {
       "title": "No results",
       "message": "No teams match your search."
     },
     "filters": {
-      "searchPlaceholder": "Search by code or name"
+      "searchPlaceholder": "Search teams"
     },
     "fields": {
-      "code": "Code",
-      "codeHint": "Format N.N.N, e.g. 1.1.13",
-      "name": "Name",
+      "name": "Team name",
       "dispatchers": "Dispatchers",
       "dispatchersHint": "Dispatchers see vehicles assigned to this team.",
       "dispatchersPlaceholder": "Select dispatchers…",
       "dispatchersEmpty": "No dispatcher found",
       "dispatchersSelected": "Dispatchers, {count} selected",
+      "dispatcherAlsoIn": "also in: {teams}",
+      "planners": "Planners",
+      "plannersHint": "A planner belongs to one team only and still sees only their own vehicles.",
+      "plannersPlaceholder": "Select planners…",
+      "plannersEmpty": "No planner found",
+      "plannersSelected": "Planners, {count} selected",
+      "plannerCurrentTeam": "currently: {team}",
+      "plannerMove": "{name} is currently in team {team}; after saving they will move to this team.",
+      "plannerRemoved": "{name} won't be in any team. This planner's vehicles stay in team {team}.",
+      "inactiveNoMove": "The team is inactive — the planners' vehicles will move to it only once it's activated.",
       "vehicleCount": "Vehicles",
       "active": "Active"
     },
@@ -781,9 +1399,19 @@
     },
     "confirmToggle": {
       "deactivateTitle": "Deactivate team?",
-      "deactivateBody": "Team {code} will no longer be available for assignment, but its data stays in the system.",
+      "deactivateBody": "Team {name} will no longer be available for assignment, but its data stays in the system.",
       "reactivateTitle": "Activate team?",
-      "reactivateBody": "Team {code} will be available for assignment again."
+      "reactivateBody": "Team {name} will be available for assignment again.",
+      "reactivateVehicles": "{count, plural, one {# vehicle} other {# vehicles}} of this team's planners will move to team {name}."
+    },
+    "moveVehicles": {
+      "title": "Move vehicles to team {team}?",
+      "intro": "These planners' vehicles will move to team {team}.",
+      "line": "{name} — {count, plural, one {# vehicle} other {# vehicles}} from team {from}",
+      "lineNoTeam": "{name} — {count, plural, one {# vehicle} other {# vehicles}} without a team",
+      "confirm": "Save and move",
+      "success": "Saved. Vehicles moved to team {team}.",
+      "previewError": "Couldn't check which vehicles would be moved. Please try again."
     }
   },
   "validation": {
@@ -799,6 +1427,7 @@
       "stringMax": "Maximum {max} characters",
       "numberMin": "Value must be at least {min}",
       "numberMax": "Value must be at most {max}",
+      "numberDecimals": "At most {decimals, plural, one {# decimal place} other {# decimal places}}",
       "arrayMin": "Select at least {min}",
       "arrayMax": "Maximum {max} items",
       "dateMin": "Date is too early",
@@ -848,7 +1477,7 @@
       "overdueTitle": "Overdue",
       "dueSoonTitle": "Deadline approaching",
       "allClear": "No claims need attention",
-      "rowAria": "Claim {nrZgl} — {status}, open verification",
+      "rowAria": "Claim {nrZgl}{kind, select, reklamacja {, reclamation} other {}} — {status}, open claim",
       "countdown": {
         "overdue": "{days, plural, one {# day overdue} other {# days overdue}}",
         "lastDay": "last day today",
@@ -897,8 +1526,27 @@
         "title": "How the guarantee agreement works",
         "obligation": "After each return, report the next wyjazd within 10 Polish working days.",
         "reminders": "Reminders are sent 3 days and 1 day before the deadline.",
-        "silence": "An active wyjazd pauses the counter — nothing to do on the road.",
+        "silence": "A reported trip pauses the counter only if its date is within the deadline. A trip on the road always pauses it.",
+        "notice": "Report a trip at least {hours} h before it starts — a later report is not covered by the guarantee.",
+        "gps": "The tractor must have a GPS device at departure — without it the trip is not covered.",
+        "autoCancel": "A trip still “Reported” at the end of the next working day after its reported date is cancelled automatically.",
         "restart": "A vehicle's return restarts the counter (10 working days)."
+      }
+    },
+    "lateDelegation": {
+      "line": "Trip reported for {date} — past the deadline",
+      "cta": "Report an earlier trip",
+      "dialog": {
+        "title": "Trip reported past the deadline",
+        "body": "Tractor {vehicle} has a trip reported for {date}, but the break deadline is {deadline}. Such a trip does not pause the counter — reminders and the violation notice come as if the tractor were idle.",
+        "howTo": "To make it in time, cancel this trip and report an earlier one. A tractor can have only one active trip.",
+        "irreversible": "Cancelling cannot be undone.",
+        "loaded": "This trip already has a load (status “Loaded”) — you cannot cancel it. Contact your account manager.",
+        "back": "Back",
+        "show": "Show trip",
+        "cancelAndReport": "Cancel and report a new one",
+        "cancelling": "Cancelling…",
+        "cancelledToast": "Trip of {date} cancelled — report a new date"
       }
     },
     "episodes": {
@@ -938,7 +1586,7 @@
       "sectionWatched": "Under watch",
       "showAllWatched": "Show all watched",
       "allClear": "All carriers are on time",
-      "searchPlaceholder": "Search by plate or carrier",
+      "searchPlaceholder": "Search by plate, side number or carrier",
       "filterState": "Filter by state",
       "stateAll": "All states",
       "deadline": "due: {date}",
@@ -952,7 +1600,9 @@
         "watched": "Under watch"
       },
       "emptyFilteredTitle": "No results",
-      "emptyFilteredMessage": "Adjust your search criteria or clear the filters."
+      "emptyFilteredMessage": "Adjust your search criteria or clear the filters.",
+      "tabKontrola": "Control",
+      "tabAlarmSr": "— alert"
     },
     "history": {
       "tab": "Agreements",
@@ -991,16 +1641,45 @@
   },
   "limits": {
     "title": "KM guarantee limits",
-    "subtitle": "km/day and €/km rates for every month of the year",
+    "subtitle": "Km/day, km/Saturday and €/km rate for every ISO week",
+    "isoHint": "ISO weeks (Mon–Sun). A week belongs to the month and year of its Thursday.",
+    "yearSpan": "{weeks} · {from} – {to}",
     "prevYear": "Previous year",
     "nextYear": "Next year",
+    "currentWeek": "This week",
+    "currentBadge": "current",
+    "quarter": "Q{q} · weeks {from}–{to}",
+    "legend": {
+      "kmPerDay": "km/day",
+      "saturday": "Saturday",
+      "rate": "€/km"
+    },
+    "valueDefault": "{value} def.",
+    "valueOff": "off",
+    "tileAria": "Week {week}, {range}: daily guarantee {kmPerDay}, Saturday {saturday}, rate {rate}{current, select, true {, current week} other {}}",
+    "sr": {
+      "km": "{value} km",
+      "rate": "{value} €",
+      "default": "{value} (default)",
+      "off": "off",
+      "saturdayNone": "no guarantee"
+    },
     "saveError": "Failed to save",
+    "toggleDay": "Daily km guarantee — {week}",
+    "toggleSaturday": "Saturday guarantee — {week}",
+    "unsaved": "Not saved — 0 km applies",
+    "unsavedHint": "Enter a value to enable the guarantee. An empty field means the week stays disabled.",
+    "unsavedRevertedSr": "The guarantee stays disabled",
+    "disabledRateHint": "Rate kept — it will be used again when the guarantee is re-enabled.",
+    "independenceHint": "The daily and Saturday guarantees are independent — a week can have only its Saturday enabled.",
+    "defaultsNotice": "{count, plural, one {# week has no configuration} other {# weeks have no configuration}} — {kmPerDay} km/day and {rate} €/km apply.",
+    "defaultsSelect": "Select these weeks",
+    "placeholderDefault": "{value} (default)",
+    "placeholderNoChange": "no change",
     "columns": {
-      "month": "Month",
       "kmPerDay": "Km / day",
       "kmPerSaturday": "Km / Saturday",
-      "ratePerKm": "Rate € / km",
-      "updatedAt": "Updated"
+      "ratePerKm": "Rate € / km"
     },
     "months": {
       "1": "January",
@@ -1015,6 +1694,69 @@
       "10": "October",
       "11": "November",
       "12": "December"
+    },
+    "panel": {
+      "enabled": "Enabled",
+      "weekdays": "Km / day (Mon–Fri)",
+      "saturday": "Km / Saturday ({date})",
+      "notConfigured": "Not configured — {value} applies",
+      "maxWeekly": "Weekly maximum (excl. holidays): {formula} = {total} km",
+      "copyPrev": "Copy from wk {week}",
+      "copySkipped": "Skipped: {fields} — week {week} has no value.",
+      "pastWeek": "This week is over. The change does not recalculate submitted claims — use “Recalculate with current limits” on the claim.",
+      "saving": "Saving…",
+      "saved": "All changes saved · last {time}",
+      "failed": "Not saved — ",
+      "retry": "Retry",
+      "keysHint": "Enter — next week · Shift+Enter — previous",
+      "prevWeek": "Wk {week}",
+      "nextWeek": "Wk {week}",
+      "prevWeekAria": "Previous week — Wk {week}",
+      "nextWeekAria": "Next week — Wk {week}",
+      "emptyTitle": "Select a week",
+      "emptyBody": "Click a week to edit it. Shift+click selects a range, a month name selects the whole month.",
+      "lastWeekOfYear": "Last week of the year"
+    },
+    "selection": {
+      "title": "{count, plural, one {# week} other {# weeks}} selected",
+      "weeks": "wk {list}",
+      "from": "From wk",
+      "to": "to",
+      "selectQuarter": "Select",
+      "selectQuarterAria": "Select weeks: {quarter}",
+      "selectMonthAria": "Select the weeks of {month}",
+      "selectYear": "Select whole year",
+      "clear": "Clear selection"
+    },
+    "bulk": {
+      "valuesLegend": "Values",
+      "actionNoChange": "No change",
+      "actionSet": "Enable and set a value",
+      "actionDisable": "Disable (0 km)",
+      "kmPerDayAction": "Km / day",
+      "kmPerSaturdayAction": "Km / Saturday",
+      "ratePerKm": "Rate € / km",
+      "rateHint": "Empty field = no change. The rate is kept even when the guarantee is disabled.",
+      "fillFrom": "Fill with week {week} values",
+      "errorValueRequired": "Enter a value, or choose “No change” or “Disable (0 km)”.",
+      "errorNoChanges": "No change selected.",
+      "summaryLegend": "Summary",
+      "summaryHeadline": "You are changing {changed} of {total} weeks.",
+      "summaryOverwrite": "{count, plural, one {# week already has values — it will be overwritten} other {# weeks already have values — they will be overwritten}}.",
+      "summaryNoop": "{count, plural, one {# week unchanged} other {# weeks unchanged}}.",
+      "summaryIrreversible": "This cannot be undone. Previous values remain visible in the audit log.",
+      "changesTable": "Changes table ({count})",
+      "colWeek": "Week",
+      "colCurrent": "Current",
+      "colNew": "After the change",
+      "arrowSr": "changes to",
+      "valueNone": "none (default)",
+      "valueDisabled": "disabled",
+      "valueNoChange": "no change",
+      "valueDefaultShort": "def.",
+      "apply": "{count, plural, one {Apply to # week} other {Apply to # weeks}}",
+      "applying": "Saving…",
+      "successToast": "{count, plural, one {# week updated} other {# weeks updated}}"
     }
   },
   "audit": {
@@ -1042,7 +1784,7 @@
       "Carrier": "Carrier",
       "CarrierAttachment": "Carrier attachment",
       "User": "User",
-      "Team": "Leading team",
+      "Team": "Team",
       "Vehicle": "Vehicle",
       "VehicleAttachment": "Vehicle attachment",
       "Trailer": "Trailer",
@@ -1050,8 +1792,12 @@
       "TrailerType": "Trailer type",
       "Driver": "Driver",
       "DriverAttachment": "Driver attachment",
+      "WeeklyLimit": "Weekly limit",
       "MonthlyLimit": "Monthly limit",
-      "MailJob": "Email message"
+      "MailJob": "Email message",
+      "VehicleDailyKm": "Vehicle daily mileage",
+      "AppConfig": "System settings",
+      "GpsDevice": "GPS device"
     },
     "columns": {
       "createdAt": "When",
@@ -1106,6 +1852,11 @@
     "db": {
       "postgres": "PostgreSQL",
       "redis": "Redis",
+      "magspace": "MAGSpace",
+      "magspaceNotConfigured": "not configured",
+      "magspaceDown": "unavailable",
+      "magspaceNeverSynced": "never synced",
+      "magspaceLastSync": "synced {at}",
       "tablesTitle": "Table sizes",
       "tableName": "Name",
       "tableSize": "Size",
@@ -1122,7 +1873,7 @@
         "message": "No claims match the selected filters."
       },
       "filters": {
-        "searchPlaceholder": "Search claim number / NIP / plate",
+        "searchPlaceholder": "Search claim number / NIP / plate / side no.",
         "status": "Status",
         "allStatuses": "All statuses",
         "dateFrom": "Period from",
@@ -1149,7 +1900,7 @@
       },
       "modal": {
         "title": "Claim {nrZgl}",
-        "carrierAndPlate": "{carrier} · {plate}",
+        "carrierAndVehicle": "{carrier}<archived></archived> · {vehicle}",
         "submittedAt": "Submitted {date}",
         "unified": {
           "edycja": "Edit",
@@ -1176,7 +1927,18 @@
           "verifiedBadge": "Verified {date} by {name}",
           "weryfikatorHeader": "Verifier data",
           "weryfikatorHint": "From the outing and the km board — for comparison.",
-          "weryfikatorCaption": "Figures recorded by the weryfikator"
+          "weryfikatorCaption": "Figures recorded by the weryfikator",
+          "idleHint": {
+            "title": "The carrier did not drive for {count, plural, one {# day} other {# days}} ({dates})",
+            "date": "{weekday, select, mon {Mon} tue {Tue} wed {Wed} thu {Thu} fri {Fri} sat {Sat} other {Sun}} {date}",
+            "more": "+{n}",
+            "source": "per the km board — guarantee days marked “not driving”",
+            "saturday": "{count, plural, one {Saturday {dates} is not included} other {Saturdays {dates} are not included}} — your call.",
+            "apply": "Insert correction {n} × 24 h",
+            "applied": "Correction inserted",
+            "appliedNote": "Save the verification to apply it.",
+            "replaces": "Replaces the current value of {h, number} h."
+          }
         },
         "approverGate": {
           "bannerTitle": "Awaiting authorization",
@@ -1203,11 +1965,41 @@
           "actionsBlockedHint": "Actions are blocked while the trip is in transit. Wait for the return.",
           "blockedToast": "The trip is still in transit — wait for the return to verify or decide."
         },
+        "boardGate": {
+          "title": "{count, plural, =0 {No data on the km board} one {No data for # day} other {No data for # days}}",
+          "body": "The verifier has not yet entered mileage on the km board for the days below in guaranteed weeks. The claim can be accepted only once the data is complete; it can be rejected at any time.",
+          "datesLabel": "Days without mileage on the km board",
+          "showAll": "Show all ({count})",
+          "showLess": "Show less",
+          "returnDayHint": "The last day of the period is usually the return day — it can only be entered on the km board the following day.",
+          "incompleteToast": "The claim cannot be accepted — {count, plural, =0 {mileage is missing on the km board for guaranteed days} one {mileage is missing on the km board for # day} other {mileage is missing on the km board for # days}}. Wait until the verifier completes the data.",
+          "changedToast": "The compensation amount differs from the one saved at verification — the km board or the claim data has changed. Save the verification again, then make the decision.",
+          "changedHint": "The compensation amount changed since the verification was saved — save the verification again to make a decision.",
+          "changedHintNoEdit": "The compensation amount changed since the verification was saved — an administrator must save the verification again."
+        },
+        "shortfall": {
+          "line": "{scope, select, board {In the guaranteed weeks the vehicle drove} other {The vehicle drove}} <b>{km} km less</b> than guaranteed.",
+          "formula": "Shortfall: {guaranteed} guaranteed km − {driven} {scope, select, board {km per verifier} other {km driven}} = {km} km × {rate} €/km",
+          "metEqual": "{scope, select, board {In the guaranteed weeks the vehicle drove} other {The vehicle drove}} exactly the guaranteed distance ({guaranteed} km). Guarantee met — no compensation is due.",
+          "metOver": "{scope, select, board {In the guaranteed weeks the vehicle drove} other {The vehicle drove}} {driven} km against {guaranteed} guaranteed km — {km} km more. Guarantee met — no compensation is due."
+        },
         "linkedDelegation": {
           "heading": "Linked trip",
           "vehicle": "Vehicle",
           "planned": "Planned return",
-          "actual": "Actual return"
+          "actual": "Actual return",
+          "break": {
+            "title": "Break before departure (limit {limit} working days)",
+            "since": "counted from {date}",
+            "planned": "plan.",
+            "actual": "act.",
+            "days": "{n, plural, one {# working day} other {# working days}}",
+            "departure": "departure {date}",
+            "aria": "{prefix} Break before departure: {n, plural, one {# working day} other {# working days}} (limit {limit}), departure {date}",
+            "warnPlanLate": "Trip reported past the break deadline ({deadline}).",
+            "warnActualLate": "Trip reported on time, but actually left past the break deadline ({deadline}).",
+            "warnNote": "For information — does not block the decision. Decide whether the guarantee applies."
+          }
         },
         "tabs": {
           "edit": "Edit",
@@ -1239,6 +2031,8 @@
           "doplata": "Guarantee payout",
           "comment": "Comment",
           "commentRejected": "Rejection reason",
+          "decisionCommentAccepted": "Decision rationale (optional)",
+          "decisionCommentVisibleHint": "Visible to the carrier",
           "reklamacjaOrderNumber": "Order number",
           "reklamacjaOrderNumberHint": "It can be a corrected number of the previous order or an entirely new one — enter the order number the reclamation amount will be paid against.",
           "reklamacjaPayoutAmount": "Amount to pay (from the reclamation)",
@@ -1259,6 +2053,13 @@
           "verifyDirtyHint": "You have unsaved corrections — save the verification",
           "boardSumHint": "Per mileage board: {km} km",
           "boardSumApply": "Apply"
+        },
+        "notes": {
+          "carrierComment": "Carrier's note",
+          "carrierAuthor": "carrier",
+          "decisionCommentAccepted": "Decision rationale",
+          "decisionCommentRejected": "Rejection reason",
+          "myfloatAuthor": "myfloat"
         },
         "locked": {
           "factsPendingAuthorization": "Verification data is locked — the claim is awaiting the approver's authorisation. Only an administrator can make changes.",
@@ -1301,6 +2102,32 @@
           "ODRZUCONO": "Reject",
           "REKLAMACJA_ZAAKCEPTOWANO": "Uphold reclamation",
           "REKLAMACJA_ODRZUCONO": "Reject reclamation"
+        },
+        "recalcLimits": {
+          "button": "Recalculate with current limits",
+          "buttonHint": "Fetch the current limits and recalculate the claim amounts.",
+          "snapshotNote": "Amounts were calculated with the limits in force on the submission date ({date}).",
+          "dialogTitle": "Recalculate with current limits",
+          "dialogBody": "Compare the amounts calculated at submission with the amounts under the current limits. Saving overwrites the claim amounts.",
+          "colBefore": "Claim (current)",
+          "colAfter": "With current limits",
+          "rowKmGuaranteed": "Guaranteed km",
+          "rowPayment": "Compensation",
+          "delta": "Difference: {value}",
+          "noChange": "The limits have not changed — the amounts stay the same.",
+          "toZero": "After recalculation the claim generates no compensation — it can only be rejected.",
+          "confirm": "Apply the new amounts",
+          "loading": "Recalculating…",
+          "success": "Recalculated with current limits",
+          "error": "Could not recalculate the claim",
+          "changedWeeks": "Changed limits ({count, plural, one {# week} other {# weeks}})",
+          "unchangedWeeks": "{count, plural, one {The other week is unchanged.} other {The other # weeks are unchanged.}}",
+          "showAll": "Show all ({count})",
+          "showLess": "Show less",
+          "fieldKmPerDay": "Km/day",
+          "fieldSaturday": "Saturday",
+          "fieldRate": "€/km",
+          "valueOff": "off"
         }
       }
     }
@@ -1310,6 +2137,14 @@
     "subtitle": "Overview of assigned carriers and their fleet",
     "emptyTitle": "No carriers assigned",
     "emptyMessage": "Once an administrator assigns carriers to you, they will appear here.",
+    "search": {
+      "ariaLabel": "Carrier search",
+      "label": "Search carriers by name, login or NIP",
+      "placeholder": "Search: name, login, NIP",
+      "count": "Showing {shown} of {total, plural, one {# carrier} other {# carriers}}",
+      "noResultsTitle": "Nothing found",
+      "noResultsMessage": "No carrier matches your search. We search company name, login and NIP."
+    },
     "totals": {
       "carriers": "Carriers",
       "vehicles": "Vehicles",
@@ -1330,7 +2165,7 @@
       "openDetailAria": "Open details for carrier {firma}"
     },
     "card": {
-      "aktywne": "Active",
+      "aktywne": "On trip",
       "stojace": "Parked",
       "nieaktywne": "Long idle",
       "doUsuniecia": "To remove",
@@ -1339,8 +2174,12 @@
     "attention": {
       "title": "Requires attention",
       "reason": {
-        "incompleteFleet": "Incomplete fleet (missing vehicle / trailer / driver)"
-      }
+        "incompleteFleet": "Incomplete fleet (missing vehicle / trailer / driver)",
+        "pendingData": "Missing data",
+        "pendingFleet": "Gaps in the fleet"
+      },
+      "pendingFleetTitle": "Some vehicles, trailers or drivers have missing data — those can't be chosen for a trip. The carrier reports trips with the rest as usual.",
+      "pendingFleetAria": "Gaps in the fleet: {firma} — show the fleet"
     },
     "detail": {
       "backToList": "← Back to list",
@@ -1366,8 +2205,7 @@
       "emptyTitle": "No vehicles",
       "emptyMessage": "This carrier has no vehicles registered yet.",
       "columns": {
-        "plate": "Plate number",
-        "side": "Side number",
+        "vehicle": "Tractor",
         "type": "Type",
         "euro": "EURO",
         "adr": "ADR",
@@ -1424,19 +2262,21 @@
         "insurance": "Insurance/OCP",
         "license": "License",
         "kreptd": "KREPTD",
-        "other": "Other"
+        "other": "Other",
+        "ceidg": "CEIDG",
+        "krs": "KRS",
+        "foreign": "Foreign register",
+        "cabotage_de_insurance": "Cabotage insurance DE"
       },
       "group": {
         "company": "Company documents",
-        "vehicles": "Vehicle documents",
-        "adrVehicles": "Vehicle ADR",
+        "vehicles": "Tractor documents",
         "trailers": "Trailer documents",
         "drivers": "Driver documents"
       },
       "type": {
         "gps": "GPS agreement",
         "agreement": "Guarantee agreement",
-        "cabotage_de_insurance": "Cabotage insurance DE",
         "cert_xl": "XL certificate",
         "driverAdr": "Driver ADR certificate"
       },
@@ -1446,36 +2286,233 @@
         "trailers": "{count, plural, one {# trailer} other {# trailers}}",
         "drivers": "{count, plural, one {# driver} other {# drivers}}",
         "summary": "{files} · {entities}",
-        "noFiles": "No files",
-        "adrVehiclesCount": "{count, plural, one {# vehicle with ADR} other {# vehicles with ADR}}",
-        "noAdrVehicles": "No ADR vehicles"
+        "noFiles": "No files"
       },
       "columns": {
         "fileName": "File name",
-        "size": "Size",
         "uploadedAt": "Uploaded at",
         "actions": "Actions",
         "entityVehicle": "Vehicle",
         "entityTrailer": "Trailer",
-        "entityDriver": "Driver"
+        "entityDriver": "Driver",
+        "expiresAt": "Valid until",
+        "status": "Status"
       },
       "sheet": {
-        "manageInVehicle": "Managed in the vehicle window.",
-        "manageInTrailer": "Managed in the trailer window.",
-        "manageInDriver": "Managed in the driver window.",
-        "uploadHint": "Upload a document for this category.",
+        "uploadHint": "Upload a new file. Files added by myfloat staff are approved right away.",
+        "uploadHintAddOnly": "You can add a new file — myfloat will check it before approval. Added files can't be deleted or replaced; if you make a mistake, contact your manager.",
+        "uploadHintNoDelete": "Upload a new file. Files added by myfloat staff are approved right away; only an administrator can delete them.",
+        "companyByOpiekun": "Your manager adds company documents.",
+        "fleetByOpiekun": "Your manager keeps fleet documents up to date.",
         "openAria": "Open list: {type}"
       },
       "empty": {
         "title": "No documents",
         "message": "No documents of this type have been uploaded yet."
+      },
+      "registry": {
+        "unsetTitle": "Company register",
+        "unsetLine": "Registry type not selected",
+        "unsetHintStaff": "Choose the register type in the carrier details.",
+        "unsetHintCarrier": "Your manager sets the registry type."
+      },
+      "chip": {
+        "pending": "Pending: {count}",
+        "missing": "Missing"
+      },
+      "status": {
+        "pending": "Awaiting verification",
+        "rejected": "Rejected",
+        "approvedSr": "Approved",
+        "reasonLabel": "Reason:"
+      },
+      "expiry": {
+        "none": "no date",
+        "edit": "Change expiry date — {fileName}",
+        "inputAria": "Expiry date — {fileName}",
+        "save": "Save date",
+        "savedToast": "Expiry date saved"
+      },
+      "upload": {
+        "pickVehicle": "Choose a tractor",
+        "pickTrailer": "Choose a trailer",
+        "pickDriver": "Choose a driver",
+        "noVehicles": "No active tractors",
+        "noTrailers": "No active trailers",
+        "noDrivers": "No active drivers"
+      },
+      "uploadedPendingToast": "Document uploaded — awaiting verification",
+      "registryMismatchToast": "The carrier's register type has changed — the list has been refreshed.",
+      "deleteMarkWarning": "{kind, select, vehicle {This is the vehicle's last approved GPS agreement and a GPS device is mounted. After deleting it the vehicle gets a “To complete” mark, and the carrier can't choose it for a trip until a new agreement is approved.} trailer {This is the last approved XL certificate of a trailer marked as having one (“Present”). After deleting it the trailer gets a “To complete” mark, and the carrier can't choose it for a trip until a new certificate is approved.} driver {This is the driver's last approved ADR certificate and ADR is ticked. After deleting it the driver gets a “To complete” mark, and the carrier can't choose them for a trip until a new certificate is approved.} other {After deleting it the record gets a “To complete” mark.}}"
+    },
+    "kontrola": {
+      "title": "Fleet control",
+      "subtitle": {
+        "opiekun": "Indicators and vehicles to follow up — your carriers",
+        "admin": "Indicators and vehicles to follow up — all carriers"
+      },
+      "strip": {
+        "title": "Control",
+        "meta": "as of now · week {week}",
+        "open": "Open control",
+        "openShort": "Open",
+        "ariaLabel": "Fleet control — summary",
+        "cellAria": "{label}: {value} — open control",
+        "cellAlarmAria": "{label}: {value}, below the {pct}% threshold — open control"
+      },
+      "metric": {
+        "obsadzenie": "Utilisation",
+        "gps": "Vehicles with GPS",
+        "porozumienie": "On agreement",
+        "postoj": "Idle > {days, plural, one {# day} other {# days}}",
+        "porPostoj": "Agreement — idle > {days, plural, one {# day} other {# days}}",
+        "ponizej": "Days below threshold"
+      },
+      "metricShort": {
+        "obsadzenie": "Util.",
+        "gps": "GPS",
+        "porozumienie": "Agreem.",
+        "postoj": "Idle>{days}",
+        "porPostoj": "Agr.>{days}",
+        "ponizej": "Below thr."
+      },
+      "groups": {
+        "indicators": "Indicators · as of now",
+        "toExplain": "To follow up"
+      },
+      "tile": {
+        "inRouteSub": "{n} of {total} on the road",
+        "ofTotal": "{n} of {total}",
+        "ratio": "{n} / {total}",
+        "fleetShare": "{pct}% of the fleet",
+        "threshold": "threshold {pct}%",
+        "belowThreshold": "below the {pct}% threshold",
+        "thresholdShort": "< {pct}%",
+        "freeDevices": "Free devices: {n}",
+        "overdue": "{n} overdue",
+        "weekUnexplained": "{week} · unexplained: {n}",
+        "noData": "no data for {week}",
+        "noVehicles": "no vehicles",
+        "sortAria": "{label} {value} — sort carriers by this indicator",
+        "sortAlarmAria": "{label} {value}, below the {pct}% threshold — sort carriers by this indicator",
+        "sectionAria": "{label}: {value} — go to the list"
+      },
+      "filters": {
+        "search": "Search: plate, side no., carrier",
+        "carrier": "Carrier",
+        "carrierAll": "All carriers",
+        "planista": "Planner",
+        "planistaAll": "All planners",
+        "noPlanista": "No planner",
+        "opiekun": "Account manager",
+        "opiekunAll": "All account managers",
+        "noOpiekun": "No account manager",
+        "clear": "Clear filters",
+        "ariaLabel": "Control filters",
+        "unknownCleared": "{count, plural, one {Cleared a filter that is not on the list} other {Cleared filters that are not on the list}}: {filters}."
+      },
+      "section": {
+        "ponizej": {
+          "title": "Days below threshold",
+          "sub": "< {km} km on a guarantee day",
+          "planners": "Planners:",
+          "chip": "{name} · {count}",
+          "onlyUnexplained": "Unexplained only",
+          "notFilled": "The verifier has not filled in mileage for week {week} yet.",
+          "allClear": "No days below threshold this week"
+        },
+        "porPostoj": {
+          "title": "Agreement — idle > {days, plural, one {# day} other {# days}}",
+          "boardLink": "Agreement board",
+          "allClear": "No agreement vehicles idle for more than {days, plural, one {# day} other {# days}}"
+        },
+        "postoj": {
+          "title": "Idle > {days, plural, one {# day} other {# days}}",
+          "allClear": "No vehicles idle for more than {days, plural, one {# day} other {# days}}"
+        },
+        "planners": {
+          "title": "Planners — week {week}",
+          "allClear": "No planner has days below threshold this week"
+        },
+        "compare": {
+          "title": "Carriers — comparison"
+        },
+        "countAria": "{count, plural, one {# item} other {# items}}",
+        "sort": "Sort",
+        "sortOptionAsc": "{column} — ascending",
+        "sortOptionDesc": "{column} — descending",
+        "filteredEmptyTitle": "No results",
+        "filteredEmptyMessage": "Nothing matches the selected filters."
+      },
+      "col": {
+        "vehicle": "Vehicle",
+        "day": "Day",
+        "carrier": "Carrier",
+        "planista": "Planner",
+        "opiekun": "Account manager",
+        "km": "Km",
+        "explanation": "Explanation",
+        "postoj": "Idle",
+        "lastReturn": "Last return",
+        "deadline": "Deadline",
+        "left": "Remaining",
+        "status": "Status",
+        "vehicles": "Vehicles",
+        "daysBelow": "Days below threshold",
+        "unexplained": "Unexplained",
+        "obsadzenie": "Utilisation",
+        "gps": "GPS",
+        "porozumienie": "Agreement",
+        "ponizej": "Below threshold",
+        "porPostoj": "Agr. idle"
+      },
+      "value": {
+        "days": "{n, plural, one {# day} other {# days}}",
+        "pct": "{pct}%",
+        "explained": "Explained",
+        "unexplained": "Missing",
+        "unexplainedShort": "{n} unexpl.",
+        "onAgreementSr": "on agreement",
+        "overdueTitle": "including {n} overdue",
+        "noPlanista": "No planner",
+        "noOpiekun": "—",
+        "vehiclesCount": "Vehicles: {n}",
+        "km": "{km} km"
+      },
+      "row": {
+        "ponizejAria": "{vehicle}, {day}: {km} km — open the month's mileage",
+        "porPostojAria": "{vehicle} ({carrier}) — open the carrier's agreements",
+        "postojAria": "{vehicle} ({carrier}) — open the vehicle at the carrier"
+      },
+      "compare": {
+        "listAria": "{carrier}, {label}: {value} — open the vehicles outside this indicator",
+        "sectionAria": "{carrier}, {label}: {value} — filter by this carrier and go to the list"
+      },
+      "planners": {
+        "filterAria": "Filter by planner: {name}"
       }
+    },
+    "archived": {
+      "backToArchive": "Back to the archive",
+      "bannerBy": "Archived on {date} by {name}",
+      "bannerNoActor": "Archived on {date}",
+      "reasonLabel": "Reason:",
+      "bannerNote": "The carrier and its fleet are hidden from lists, alerts and reports, and the account is closed. The data is read-only.",
+      "tabs": {
+        "company": "Company details",
+        "claims": "Claims"
+      },
+      "statusAfterRestore": "Status after restore",
+      "emptyVehicles": "No tractors were archived with this carrier.",
+      "emptyDrivers": "No drivers were archived with this carrier.",
+      "emptyTrailers": "No trailers were archived with this carrier.",
+      "claimsEmpty": "The carrier has no claims."
     }
   },
   "planista": {
     "title": "Planner panel",
     "subtitle": "Overview of the planned fleet — vehicles, drivers and trailers",
-    "readOnlyBanner": "Data is read-only — managed by an administrator.",
+    "readOnlyBanner": "Fleet data is edited by the carrier's caretaker. You can hand a truck over to another planner with a request under “My requests”.",
     "tabs": {
       "ariaLabel": "Planner fleet sections",
       "vehicles": "Vehicles",
@@ -1487,8 +2524,7 @@
       "emptyTitle": "No vehicles",
       "emptyMessage": "No vehicles assigned to this planner.",
       "columns": {
-        "plate": "Plate",
-        "side": "Side no.",
+        "vehicle": "Tractor",
         "type": "Type",
         "euro": "EURO",
         "adr": "ADR",
@@ -1536,6 +2572,13 @@
         "period": "Period",
         "status": "Status"
       }
+    },
+    "nav": {
+      "ariaLabel": "Planner panel sections",
+      "fleet": "Fleet",
+      "myTransfers": "My requests",
+      "approvals": "To approve",
+      "approvalsBadge": "{count, plural, one {# request awaits a decision} other {# requests await a decision}}"
     }
   },
   "dyspozytor": {
@@ -1562,8 +2605,7 @@
       "emptyTitle": "No vehicles",
       "emptyMessage": "No vehicles assigned to this dispatcher.",
       "columns": {
-        "plate": "Plate",
-        "side": "Side no.",
+        "vehicle": "Tractor",
         "type": "Type",
         "euro": "EURO",
         "adr": "ADR",
@@ -1607,11 +2649,62 @@
   "carrier": {
     "tabs": {
       "ariaLabel": "Carrier sections",
+      "start": "Home",
       "claims": "Claims",
-      "newClaim": "New",
       "fleet": "Fleet",
       "delegations": "Trips",
-      "porozumienie": "Agreement"
+      "porozumienie": "Agreement",
+      "company": "My company",
+      "documents": "Documents"
+    },
+    "nav": {
+      "more": "More",
+      "moreAria": "More sections",
+      "moreAriaCount": "More sections, {count} urgent"
+    },
+    "start": {
+      "title": "Home",
+      "attention": {
+        "title": "Needs attention",
+        "empty": "All good — nothing is waiting for you.",
+        "companyPending": "Your company data is waiting to be completed by myfloat — until then you can't report trips or file claims.",
+        "violated": "{vehicle}: trip deadline passed ({date})",
+        "dueSoon": "{vehicle}: report a trip by {date}",
+        "returnOverdue": "{vehicle}: planned return {date} has passed",
+        "claimable": "{vehicle}: trip {from} – {to} has no claim",
+        "fleetPending": "{count, plural, one {# fleet item is} other {# fleet items are}} waiting for data from myfloat",
+        "docsExpiring": "{count, plural, one {# document expires} other {# documents expire}} soon",
+        "docsExpired": "{count, plural, one {# document has expired} other {# documents have expired}}",
+        "reportTrip": "Report a trip",
+        "fileClaim": "File a claim",
+        "view": "View",
+        "more": "+ {count} more"
+      },
+      "inTransit": {
+        "title": "On a trip now",
+        "meta": "since {date} · return {planned}",
+        "empty": "No tractor is on a trip right now.",
+        "all": "All on a trip ({count})"
+      },
+      "claims": {
+        "title": "Claims",
+        "all": "All claims"
+      },
+      "preview": {
+        "title": "Carrier panel preview",
+        "message": "Your account doesn't belong to a carrier company, so there is nothing to show here. The other tabs work as before."
+      }
+    },
+    "opiekun": {
+      "title": "Your account manager",
+      "writeEmail": "Send e-mail",
+      "mailSubject": "MAGGuarantee — {company}",
+      "contact": "Contact your account manager"
+    },
+    "documents": {
+      "title": "Documents",
+      "subtitleAdd": "Your company and fleet documents. You can add new files — every uploaded file waits for verification by myfloat.",
+      "subtitleRead": "Your company and fleet documents — view only."
     },
     "fleetTabs": {
       "ariaLabel": "Fleet sections",
@@ -1625,7 +2718,7 @@
       "submit": "Submit claim",
       "submitting": "Submitting…",
       "backToList": "Back to list",
-      "searchPlaceholder": "Search claim number",
+      "searchPlaceholder": "Search: number, tractor, order",
       "filterByStatus": "Filter by status",
       "filterByVehicle": "Filter by vehicle",
       "allStatuses": "All statuses",
@@ -1652,35 +2745,27 @@
         "kmGuaranteed": "Guaranteed km",
         "payment": "Guarantee payout",
         "submitReklamacja": "Submit reclamation",
-        "monthlyBreakdown": "Monthly breakdown",
+        "weeklyBreakdown": "Weekly breakdown",
         "details": "Details",
-        "amountRequested": "Amount requested",
-        "amountApproved": "Amount approved",
-        "totalPaid": "Total paid",
         "orderNumber": "Order number",
         "orderDate": "Order date",
-        "comment": "Comment",
-        "moneyLabelApproved": "amount approved",
-        "moneyLabelCalc": "calculation",
-        "moneyLabelTotalPaid": "total paid",
-        "totalBreakdown": "including decision: {approved} € · reclamation: {reklamacja} €",
-        "moneyRequested": "Requested",
-        "moneyAfterVerification": "After verification",
+        "comment": "Your note",
+        "decisionCommentAccepted": "myfloat rationale",
+        "decisionCommentRejected": "Rejection reason",
         "vehiclePlate": "Vehicle",
         "submittedAt": "Submitted",
-        "decidedAt": "Decision date",
         "reklamacjaOutcome": {
           "title": "Reclamation",
           "bannerPending": "The reclamation has been filed and is awaiting a decision.",
-          "bannerUznana": "Reclamation upheld — {amount} € will be paid.",
+          "bannerUznana": "Reclamation upheld.",
           "bannerOdrzucona": "Reclamation rejected.",
-          "amount": "Reclamation amount",
           "submittedAt": "Filed on",
           "text": "Reclamation text",
           "orderNumber": "Order number",
           "decidedAt": "Decided on",
           "response": "myfloat response"
-        }
+        },
+        "howWeCount": "How we calculate"
       },
       "form": {
         "sectionVehicleAndDriver": "Vehicle and driver",
@@ -1716,17 +2801,107 @@
       "wyjazdPicker": {
         "section": "Trip",
         "label": "Select a trip",
-        "help": "A claim can only be filed against a finished trip (marked “returned”) that doesn't have a claim yet.",
+        "help": "A claim can only be filed for a finished trip (“Returned”) that has no claim yet. Trips without a guarantee are listed but cannot be selected.",
         "placeholder": "— select a trip —",
-        "loading": "Loading trips…",
-        "empty": "No trips available to file a claim against. A claim can be filed once a vehicle is marked “returned”.",
         "selectedStatus": "Selected trip status:",
-        "noGuaranteeMarker": "(no guarantee)"
+        "groupEligible": "Claim possible",
+        "groupIneligible": "No guarantee — no claim possible",
+        "ineligibleMarker": "no guarantee: {reason}",
+        "reason": {
+          "notGuaranteed": "no agreement at departure",
+          "noGps": "no GPS at departure",
+          "lateNotice": "reported < {hours} h before departure"
+        }
       },
       "noGuarantee": {
-        "title": "This vehicle is not covered by the guarantee",
-        "message": "You cannot file a claim for this vehicle. To have it covered by the guarantee, contact your account manager.",
-        "toast": "This vehicle is not covered by the guarantee — the claim was not submitted."
+        "title": "Trip without an agreement — no guarantee",
+        "message": "At departure the tractor was not on a guarantee agreement — this trip is not covered by the guarantee. An agreement concluded after the departure does not change that. If you think this is a mistake, contact your account manager.",
+        "toast": "Trip without an agreement — the claim was not filed."
+      },
+      "noGps": {
+        "title": "Trip without GPS — no guarantee",
+        "message": "There was no GPS device in the tractor at departure. Under the agreement (§3.5) such a trip is not covered.",
+        "toast": "Trip without GPS — the claim was not filed."
+      },
+      "lateNotice": {
+        "title": "Trip reported too late — no guarantee",
+        "message": "The trip was reported less than {hours} h before it started. Under the agreement (§3.4) such a trip is not covered.",
+        "toast": "Trip reported too late — the claim was not filed."
+      },
+      "dataIncomplete": {
+        "title": "Claim cannot be submitted",
+        "message": "Submitting a claim for this trip is not possible because not all required data is filled in the system. Please contact your account manager to complete the missing information.",
+        "toast": "Cannot submit — please contact your account manager."
+      },
+      "periodLabel": "Claim period",
+      "sort": {
+        "label": "Sort",
+        "newest": "Newest",
+        "oldest": "Oldest"
+      },
+      "kmLine": "Mileage {mileage} km · guarantee {guaranteed} km",
+      "viewTrip": "View trip",
+      "summary": {
+        "awaitingDecision": "Awaiting decision",
+        "awaitingDecisionTitle": "Total calculated amount of claims in verification and awaiting authorisation",
+        "awaitingAuthorisation": "of which {count} awaiting authorisation",
+        "acceptedMonth": "Accepted — {month}",
+        "acceptedMonthTitle": "Total approved in decisions made this month",
+        "count": "{count, plural, one {# claim} other {# claims}}"
+      },
+      "newEmpty": {
+        "noTripsTitle": "No trips you can file a claim for",
+        "noTripsMessage": "You file a claim for a finished trip (status “Returned”) that has no claim yet. When the tractor is back, the trip will show up here.",
+        "allIneligibleTitle": "None of your finished trips is covered by the guarantee",
+        "allIneligibleMessage": "The reason is shown next to each trip in the “Trips” tab — in the “Claim” column.",
+        "goToTrips": "Go to trips",
+        "preselectIneligible": "The selected trip doesn't qualify for a claim: {reason}"
+      },
+      "exportCsv": "Download CSV",
+      "exportError": "Couldn't download the file. Try again.",
+      "history": {
+        "title": "Claim history",
+        "submitted": "Submitted",
+        "verification": "Verification",
+        "inProgress": "in progress",
+        "authorisation": "Authorisation",
+        "decision": "Decision",
+        "accepted": "Accepted",
+        "rejected": "Rejected",
+        "pending": "— pending",
+        "reklamacja": "Reclamation",
+        "reklamacjaDecision": "Reclamation decision",
+        "reklamacjaUpheld": "Reclamation upheld",
+        "reklamacjaRejected": "Reclamation rejected"
+      },
+      "amounts": {
+        "title": "Claim amounts",
+        "requested": "Requested",
+        "afterVerification": "After verification",
+        "approved": "Approved",
+        "reklamacja": "Reclamation amount",
+        "approvedInReklamacja": "Approved in reclamation",
+        "total": "Total approved"
+      },
+      "csv": {
+        "number": "Number",
+        "vehicle": "Tractor",
+        "periodFrom": "Period from",
+        "periodTo": "Period to",
+        "mileage": "Mileage km",
+        "guarantee": "Guarantee km",
+        "status": "Status",
+        "amountRequested": "Requested amount EUR",
+        "amountAfterVerification": "Amount after verification EUR",
+        "amountApproved": "Approved amount EUR",
+        "reklamacjaAmount": "Reclamation EUR",
+        "reklamacjaResult": "Reclamation — outcome",
+        "reklamacjaResultPending": "in progress",
+        "reklamacjaResultUpheld": "upheld",
+        "reklamacjaResultRejected": "rejected",
+        "total": "Total approved EUR",
+        "submittedAt": "Submitted on",
+        "decidedAt": "Decision date"
       }
     },
     "preview": {
@@ -1744,13 +2919,14 @@
       "paymentEur": "Guarantee payout (EUR)"
     },
     "breakdown": {
-      "month": "Month",
+      "week": "Week",
       "workingDays": "Work days",
       "kmPerDay": "Km/day",
+      "saturday": "Sat.",
       "ratePerKm": "€/km",
-      "kmInMonth": "Km/mo",
-      "saturdays": "Saturdays",
-      "saturdaysDetail": "{count} × {perSaturday} = {total} km",
+      "kmInWeek": "Km/wk",
+      "saturdayNoneTitle": "No Saturday guarantee this week",
+      "saturdayNotCountedTitle": "Guaranteed Saturday not counted — outside the claim period or an excluded day.",
       "empty": "No data to break down",
       "totalKmGuaranteed": "Total (guaranteed km)",
       "excludedDays": "Excluded days (holidays / EU ban)",
@@ -1765,7 +2941,24 @@
       "boundarySingle": "Single day",
       "boundaryCounted": "{value} days",
       "boundaryExcluded": "{value} days · not counted",
-      "boundaryHint": "Boundary days are credited in proportion to the departure and arrival times."
+      "boundaryHint": "Boundary days are credited in proportion to the departure and arrival times.",
+      "guaranteeDisabled": "Guarantee disabled",
+      "guaranteeSaturdayOnly": "Saturday only",
+      "guaranteeDisabledShort": "Off",
+      "guaranteeSaturdayOnlyShort": "Sat. only",
+      "rateNoneTitle": "No rate — the guarantee is disabled for this week",
+      "mixedPeriodNotice": "The period includes {count, plural, one {a week} other {weeks}} without a mileage guarantee. In that case the compensation depends on the vehicle's mileage on the guaranteed days, not on the total mileage entered in the claim. <b>The final amount is set once the claim has been verified.</b>",
+      "boardNotice": "The period includes {count, plural, one {a week} other {weeks}} without a mileage guarantee. The compensation is calculated from the verifier's km board — only days in guaranteed weeks count. <b>The mileage entered by the carrier does not affect the amount — it is for comparison only.</b>",
+      "boardKm": "Km per verifier",
+      "boardDays": "Days entered",
+      "boardDaysValue": "{filled} of {required}",
+      "boardSaturdaysValue": "{filled} of {required} Sat.",
+      "boardDaysMissingSr": "no data for {count, plural, one {# day} other {# days}}",
+      "boardOffTitle": "Not counted — the guarantee is disabled for this week",
+      "total": "Total",
+      "boardTotalKm": "Total (km per verifier)",
+      "allDisabledTitle": "No guarantee in this period",
+      "allDisabledBody": "The mileage guarantee is disabled for every week of this period, so the claim generates no compensation. Contact your account manager if this is a mistake."
     },
     "reklamacja": {
       "sheetTitle": "Submit reclamation",
@@ -1780,12 +2973,12 @@
       "fieldText": "Reclamation text",
       "fieldTextHint": "Describe the reason for the reclamation — up to 4000 characters.",
       "fieldAmount": "Reclamation amount (EUR)",
-      "maxHint": "Maximum: {max} € — amount requested ({requested} €) minus amount paid ({paid} €).",
-      "maxHintRejected": "Maximum: {max} € — the entire amount requested (the claim was rejected, nothing was paid).",
+      "maxHint": "Maximum: {max} € — amount requested ({requested} €) minus amount approved ({paid} €).",
+      "maxHintRejected": "Maximum: {max} € — the entire amount requested (the claim was rejected, nothing was approved).",
       "deadlinePassed": "The reclamation window has closed (48 hours from the decision).",
-      "noDelta": "A reclamation is not possible — the amount paid covers the entire amount requested.",
+      "noDelta": "A reclamation is not possible — the amount approved covers the entire amount requested.",
       "noDeltaZero": "A reclamation is not possible — this claim contained no amount to pay out.",
-      "noDeltaTitle": "A reclamation concerns the unpaid remainder; this claim has none (requested {requested} €, paid {paid} €).",
+      "noDeltaTitle": "A reclamation concerns the unapproved remainder; this claim has none (requested {requested} €, approved {paid} €).",
       "submit": "Send reclamation",
       "submitting": "Sending…",
       "submittedToast": "Reclamation sent",
@@ -1793,8 +2986,13 @@
       "errorAlreadySubmitted": "A reclamation for this claim has already been filed.",
       "errorNotDecided": "This claim has not been decided yet — a reclamation can be filed after the decision.",
       "errorWindowExpired": "The reclamation window has closed (48 hours from the decision).",
-      "errorNoDelta": "A reclamation is not possible — the amount paid covers the entire amount requested.",
+      "errorNoDelta": "A reclamation is not possible — the amount approved covers the entire amount requested.",
       "errorExceedsCap": "The reclamation amount cannot exceed {max} €.",
+      "dataIncomplete": {
+        "title": "Complaint cannot be submitted",
+        "message": "Submitting a complaint is not possible because not all required data is filled in the system. Please contact your account manager to complete the missing information.",
+        "toast": "Cannot submit — please contact your account manager."
+      },
       "countdownExpired": "Reclamation window expired",
       "countdownRemainingLabel": "Remaining:"
     },
@@ -1810,7 +3008,7 @@
       "emptyMessage": "Register your first trip.",
       "emptyFiltered": {
         "title": "No results",
-        "message": "No trips with the selected status."
+        "message": "No trips match the selected filters."
       },
       "columns": {
         "vehicle": "Vehicle",
@@ -1818,7 +3016,8 @@
         "departure": "Departure",
         "plannedReturn": "Planned return",
         "status": "Status",
-        "actions": "Actions"
+        "actions": "Actions",
+        "claim": "Claim"
       },
       "cancel": "Cancel",
       "cancelAriaLabel": "Cancel trip",
@@ -1852,7 +3051,16 @@
         "verifiedBy": "Verified by",
         "verifiedAt": "Verified at",
         "notes": "Notes",
-        "comment": "Comment"
+        "comment": "Comment",
+        "lateNoticeWarning": "Reported less than {hours} h before departure — this trip will not be covered by the guarantee.",
+        "noGpsWarning": "Tractor without GPS — the trip will not be covered by the guarantee.",
+        "noGpsHint": "What counts is the device fitted at departure. Contact your account manager about fitting one.",
+        "activeConflict": "This tractor already has an active trip. To report another date, cancel that one in the trip list.",
+        "activeConflictLink": "Go to trips",
+        "vehicleAwaitingReason": "awaiting assignment",
+        "someAwaitingHint": "Vehicles marked “awaiting assignment” become available once assigned at myfloat. Please contact your account manager.",
+        "recordUnavailableReason": "waiting for myfloat to complete the data",
+        "someUnavailableHint": "{kind, select, vehicle {Vehicles} trailer {Trailers} driver {Drivers} other {Items}} marked “waiting for myfloat to complete the data” become available once the data is completed. Please contact your account manager."
       },
       "sections": {
         "vehicleAndDriver": "Vehicle and driver",
@@ -1860,7 +3068,8 @@
         "return": "Return",
         "audit": "Status history",
         "notes": "Notes",
-        "route": "Route"
+        "route": "Route",
+        "guarantee": "Guarantee and deadlines"
       },
       "audit": {
         "registeredBy": "Registered by",
@@ -1868,19 +3077,28 @@
         "readiedCaption": "load accepted",
         "confirmedInTransit": "Confirmed in transit",
         "spedOrderNumber": "Sped order number",
-        "pending": "— pending"
+        "pending": "— pending",
+        "autoCancelled": "Cancelled automatically",
+        "cancelledBy": "Cancelled by",
+        "restoredBy": "Restored by",
+        "system": "System"
       },
       "status": {
         "zgloszony": "Reported",
         "gotowy": "Loaded",
         "w_trasie": "In transit",
         "zjechal": "Returned",
-        "anulowany": "Cancelled"
+        "anulowany": "Cancelled",
+        "anulowanyAuto": "Cancelled automatically"
       },
       "blocked": {
         "title": "Trip cannot be registered",
         "message": "Registering a trip is not possible because not all required data is filled in the system. Please contact your account manager to complete the missing information.",
         "toast": "Trip cannot be registered — please contact your account manager."
+      },
+      "awaiting": {
+        "title": "Your vehicles are awaiting assignment",
+        "message": "All your vehicles are awaiting assignment at myfloat — you'll be able to report a trip once they're assigned. Please contact your account manager."
       },
       "routeCard": {
         "aria": "Trip route from {from} to {to}",
@@ -1894,19 +3112,79 @@
         "postalPrefix": "postal:"
       },
       "strip": {
-        "trailer": "Trailer {plate}"
-      }
+        "trailer": "Trailer {plate}",
+        "gps": "GPS {number}"
+      },
+      "flags": {
+        "lateNotice": "< {hours} h",
+        "lateNoticeTitle": "Reported {notice} h before departure ({hours} h required) — no guarantee",
+        "noGps": "No GPS",
+        "noGpsTitle": "No GPS device in the tractor at departure — no guarantee",
+        "pastBreak": "Past break deadline",
+        "pastBreakTitle": "Break deadline {deadline} · plan. {planned} · act. {actual}",
+        "restored": "Restored",
+        "restoredTitle": "Restored {date} — will not be cancelled automatically",
+        "autoCancelledTitle": "Stayed “Reported” more than 1 working day after {date} — cancelled {cancelledAt}",
+        "returnOverdue": "Return delayed",
+        "returnOverdueTitle": "Planned return {date} has passed and the trip is still “On a trip”. If the tractor is already back, myfloat has not recorded the return yet."
+      },
+      "notice": {
+        "autoCancelled": "Cancelled automatically {cancelledAt}: it was still “Reported” at the end of the next working day after the reported date ({date}).",
+        "autoCancelledCarrier": "If this is a mistake, contact your account manager.",
+        "autoCancelledAdmin": "You can restore it — it will then not be cancelled automatically again.",
+        "restored": "Restored {date} ({name}) — will not be cancelled automatically.",
+        "lateNotice": "Reported {notice} h before departure — the agreement requires at least {hours} h. The trip is not covered by the guarantee.",
+        "noGps": "There was no GPS device in the tractor at departure. The trip is not covered by the guarantee.",
+        "pastBreakPlanOk": "Reported within the break deadline ({deadline}), but actually left on {actual} — past the deadline.",
+        "pastBreakPlanLate": "Reported for {planned} — past the break deadline ({deadline}); actually left on {actual}.",
+        "pastBreakNote": "For information — the people in charge decide."
+      },
+      "restore": {
+        "action": "Restore",
+        "title": "Restore the trip?",
+        "description": "Trip {vehicle} of {date} will return to “Reported”.",
+        "noAutoCancel": "It will not be cancelled automatically again — even if it again does not leave on time.",
+        "datesKept": "The departure and report dates do not change — the 48 h rule counts from the original report.",
+        "departurePast": "The reported departure day ({date}) has already passed.",
+        "planner": "Trip planner: {name} (the tractor’s current planner).",
+        "mail": "The carrier, account manager and planner will get an e-mail.",
+        "back": "Back",
+        "confirm": "Restore trip",
+        "pending": "Restoring…",
+        "toast": "Trip restored — it will not be cancelled automatically",
+        "errorActive": "Cannot restore: tractor {vehicle} already has another active trip. It must be cancelled or finished first.",
+        "errorVehicle": "Cannot restore: tractor {vehicle} or its carrier is inactive or deleted.",
+        "errorAwaiting": "Cannot restore: tractor {vehicle} has {missing, select, planner {no planner} team {no team} both {neither a planner nor a team} other {no planner or no team}}. Complete the assignment by editing the tractor.",
+        "errorStale": "This trip can no longer be restored — the data has changed. Refresh the list.",
+        "errorToast": "Could not restore the trip"
+      },
+      "registeredLateToast": "Trip registered — no guarantee (reported less than {hours} h before departure)",
+      "unavailable": {
+        "title": "A trip can't be reported right now",
+        "message": "A trip needs a vehicle, a trailer and a driver. Right now none of your {list} are available. {assignment, select, yes {They're waiting for myfloat to complete the data or the assignment} other {They're waiting for myfloat to complete the data}} — you can report a trip once they're available. Please contact your account manager.",
+        "kinds": {
+          "vehicle": "vehicles",
+          "trailer": "trailers",
+          "driver": "drivers"
+        }
+      },
+      "searchPlaceholder": "Search: tractor, side number, driver",
+      "periodLabel": "Trip period",
+      "claim": {
+        "file": "File a claim",
+        "noGuarantee": "No guarantee",
+        "none": "No claim",
+        "openAria": "Open claim {nr}"
+      },
+      "rowAria": "Trip details: {vehicle}, {date}"
     },
     "fleet": {
       "vehicles": {
         "title": "Vehicles",
-        "contactOpiekun": "Contact your manager",
-        "contactOpiekunSubject": "Vehicle data change",
         "emptyTitle": "No vehicles",
         "emptyMessage": "Contact your manager to add a vehicle.",
         "columns": {
-          "plate": "Plate number",
-          "side": "Side number",
+          "vehicle": "Tractor",
           "type": "Type",
           "status": "Status",
           "euro": "EURO",
@@ -1915,12 +3193,15 @@
           "it": "IT",
           "fr": "FR",
           "lastDroveAt": "Last drove"
+        },
+        "searchPlaceholder": "Search: plate, side number",
+        "emptyFiltered": {
+          "title": "No results",
+          "message": "No tractors match your search."
         }
       },
       "drivers": {
         "title": "Drivers",
-        "contactOpiekun": "Contact your manager",
-        "contactOpiekunSubject": "Driver data change",
         "searchPlaceholder": "Search by first / last name",
         "emptyTitle": "No drivers",
         "emptyMessage": "Contact your manager to add a driver.",
@@ -1937,8 +3218,6 @@
       },
       "trailers": {
         "title": "Trailers",
-        "contactOpiekun": "Contact your manager",
-        "contactOpiekunSubject": "Trailer data change",
         "searchPlaceholder": "Search plate number",
         "filterByType": "Filter by type",
         "allTypes": "All types",
@@ -1956,25 +3235,74 @@
       },
       "title": "Fleet",
       "subtitle": "Your vehicles, drivers and trailers. Data is read-only — managed by your account manager.",
-      "contactOpiekun": "Contact account manager",
-      "contactOpiekunSubject": "Fleet data change",
       "kpi": {
         "vehicles": "Vehicles"
       },
       "resources": "{drivers, plural, one {# driver} other {# drivers}} · {trailers, plural, one {# trailer} other {# trailers}}",
       "needsAttention": {
-        "removeTitle": "Vehicles to remove (idle ≥ 29 days):",
-        "longIdleTitle": "Long-idle vehicles (15–28 days):",
-        "days": "{days, plural, one {# day} other {# days}}"
+        "days": "{days, plural, one {# day} other {# days}}",
+        "longIdleTitleCarrier": "Long-idle tractors (15 days or more):"
+      },
+      "idle29": {
+        "badge": "Idle 29+ days",
+        "tooltip": "The tractor has had no trip for 29 days or more."
+      },
+      "withTrip": {
+        "label": "With a trip",
+        "tooltip": "Has an unfinished trip (reported, loaded or on a trip)"
+      },
+      "porozumienie": {
+        "column": "Agreement",
+        "okActive": "On a trip / reported",
+        "inactive": "Inactive"
       }
+    },
+    "filters": {
+      "period": "Period",
+      "periodAll": "All time",
+      "periodThisMonth": "This month",
+      "periodLastMonth": "Last month",
+      "periodLast3": "Last 3 months",
+      "periodThisYear": "This year",
+      "periodCustom": "Custom range…",
+      "from": "From",
+      "to": "To"
+    },
+    "list": {
+      "loadMore": "Show more",
+      "loadedMore": "Loaded {count} more"
+    },
+    "legend": {
+      "title": "What do the labels mean?",
+      "returnOverdue": "The planned return has passed and the trip is still “On a trip”. If the tractor is already back, myfloat has not recorded the return yet.",
+      "lateNotice": "Reported less than {hours} h before departure — no guarantee.",
+      "restored": "The trip was restored after an automatic cancellation — it will not be cancelled automatically again.",
+      "adr": "The tractor is equipped to carry dangerous goods (ADR)."
+    },
+    "company": {
+      "title": "My company",
+      "subtitle": "Your company data as recorded by myfloat. Ask your account manager to change it.",
+      "sections": {
+        "company": "Company",
+        "contact": "Contact",
+        "finance": "Finance",
+        "fleet": "Fleet"
+      },
+      "pendingNotice": "Some data is waiting to be completed by myfloat. Until then you can't report trips or file claims.",
+      "registryForeign": "Foreign register — {country}"
     }
   },
   "vehicleStatus": {
     "daysCount": "{days, plural, one {# day} other {# days}}",
     "aktywna": {
-      "badge": "Active",
-      "tile": "Active",
-      "tooltip": "Has an active delegation"
+      "badge": "On a trip",
+      "tile": "On a trip",
+      "tooltip": "Has an unfinished trip (reported, ready or on the road)"
+    },
+    "bez_wyjazdu": {
+      "badge": "No trip yet",
+      "tile": "No trip yet",
+      "tooltip": "No completed trip yet — idle time counts from the first return"
     },
     "stojaca": {
       "badge": "Parked",
@@ -2032,6 +3360,10 @@
         "roof": "Roof",
         "equipment": "Equipment"
       }
+    },
+    "recordUnavailable": {
+      "badge": "Waiting for myfloat to complete the data",
+      "message": "{kind, select, vehicle {This vehicle is} trailer {This trailer is} driver {This driver is} other {This item is}} waiting for myfloat to complete the data — until then {kind, select, driver {they} other {it}} can't be chosen for a trip. Please contact your account manager."
     }
   },
   "delegations": {
@@ -2042,9 +3374,10 @@
         "status": "Status",
         "allStatuses": "All statuses",
         "search": "Search",
-        "searchPlaceholder": "Search carrier / plate…",
+        "searchPlaceholder": "Search carrier / plate / side no.…",
         "dateFrom": "Date from",
-        "dateTo": "Date to"
+        "dateTo": "Date to",
+        "autoCancelled": "Cancelled automatically"
       },
       "table": {
         "emptyTitle": "No trips",
@@ -2069,7 +3402,7 @@
         "status": "Status",
         "allStatuses": "All statuses",
         "search": "Search",
-        "searchPlaceholder": "Search carrier / plate…",
+        "searchPlaceholder": "Search carrier / plate / side no.…",
         "dateFrom": "Date from",
         "dateTo": "Date to"
       },
@@ -2119,12 +3452,12 @@
         "markReady": "Mark as loaded",
         "rollback": "Roll back to: reported",
         "advanceTitle": "Mark as loaded",
-        "advanceDescription": "Trip {plate} will be marked as loaded (load found, order issued).",
+        "advanceDescription": "Trip {vehicle} will be marked as loaded (load found, order issued).",
         "spedOrderNumberLabel": "Sped order number",
         "spedOrderNumberPlaceholder": "e.g. ZL12345/01/26",
         "spedOrderNumberRequired": "Sped order number is required.",
         "rollbackTitle": "Roll back to: reported",
-        "rollbackDescription": "Trip {plate} will return to the reported status. Only possible before it sets off.",
+        "rollbackDescription": "Trip {vehicle} will return to the reported status. Only possible before it sets off.",
         "rollbackConfirm": "Roll back status",
         "cancel": "Cancel",
         "readyToast": "Marked as loaded",
@@ -2167,13 +3500,13 @@
         "markInTransit": "Mark in transit",
         "markReturned": "Mark returned",
         "inTransitTitle": "Mark as in transit",
-        "inTransitDescription": "Enter the actual departure date and time for trip {plate}.",
+        "inTransitDescription": "Enter the actual departure date and time for trip {vehicle}.",
         "inTransitDateLabel": "Actual departure date and time",
         "inTransitRequired": "Enter the departure date and time",
         "inTransitFuture": "The departure date and time cannot be in the future",
         "inTransitBeforeDeparture": "Date cannot be earlier than the reported departure date",
         "returnedTitle": "Mark as returned",
-        "returnedDescription": "Enter the actual return date and time for trip {plate}.",
+        "returnedDescription": "Enter the actual return date and time for trip {vehicle}.",
         "returnedDateLabel": "Return date and time",
         "returnedRequired": "Enter the return date and time",
         "returnedFuture": "The return date and time cannot be in the future",
@@ -2182,7 +3515,10 @@
         "cancel": "Cancel",
         "inTransitToast": "Marked as in transit",
         "returnedToast": "Marked as returned",
-        "errorToast": "Failed to change the trip status"
+        "errorToast": "Failed to change the trip status",
+        "inTransitNoGps": "Tractor without GPS — the trip will not be covered by the guarantee.",
+        "inTransitNoGpsHint": "If the device is in the tractor but not in the “GPS devices” register, ask the account manager to add it before confirming.",
+        "inTransitGps": "GPS device: {number}"
       }
     },
     "km": {
@@ -2197,12 +3533,16 @@
         "inMotion": "In motion",
         "idle": "Not driving",
         "sumKm": "Σ km",
-        "notes": "Notes"
+        "notes": "Notes",
+        "belowThreshold": "Below threshold",
+        "belowThresholdSub": "unexplained: {n}",
+        "belowThresholdAria": "Days below the {km} km threshold: {count} — sort by days below threshold",
+        "sumKmExact": "Σ km this week: {km} km"
       },
       "col": {
         "vehicle": "Vehicle",
-        "sideShort": "side {side}",
         "carrier": "Carrier",
+        "planista": "Planner",
         "opiekun": "Account manager",
         "dispatcher": "Dispatcher",
         "sumKm": "Σ km",
@@ -2224,30 +3564,63 @@
         "empty": "Not checked",
         "kmPlaceholder": "km",
         "locked": "locked",
-        "lockedHint": "Can only be filled in the next day."
+        "lockedHint": "Can only be filled in the next day.",
+        "explained": "explained",
+        "unexplained": "unexplained",
+        "lowTitle": "Below the {km} km threshold · {state}",
+        "explanationTitle": "Explanation ({by}, {at}): {text}",
+        "idleDefault": "Not driving",
+        "idleDefaultState": "not driving (default)",
+        "idleDefaultTitle": "Sunday without an entry — “not driving” by default (0 km).",
+        "idleDefaultEditHint": "Click to enter mileage if the tractor drove."
       },
       "modal": {
-        "title": "{plate} · side {side}",
         "desc": "{carrier} · {weekday}, {date}",
         "stateLabel": "Day status",
         "stateDrove": "Drove",
         "stateIdle": "Not driving",
         "kmLabel": "Mileage (km)",
         "kmRequired": "Enter km",
-        "kmZeroHint": "0 km? mark “not driving”",
+        "kmZeroHintActive": "On a trip — 0 km is myfloat's fault (the guarantee is paid).",
+        "kmZeroHintNoTrip": "No active trip — consider “not driving”.",
+        "explanationLabel": "Planner's explanation",
+        "explanationKept": "The explanation is kept when the mileage changes.",
         "notesLabel": "Note",
         "notesPlaceholder": "Note for this day…",
         "save": "Save",
         "cancel": "Cancel",
-        "saveError": "Failed to save km"
+        "saveError": "Failed to save km",
+        "kmPlaceholder": "e.g. 632.7",
+        "sundayDefaultNote": "Sunday without an entry — counted as “not driving” (0 km). Save the mileage if the tractor drove.",
+        "gpsImportEditNote": "After saving, the entry becomes manual — a re-import of this day overwrites it only when “Overwrite” is ticked."
       },
       "clear": {
         "action": "Clear this day",
         "confirmTitle": "Clear this day?",
-        "confirmBody": "Are you sure you want to clear the km record for {plate}, {weekday} {date}? The day will return to “Not checked”.",
+        "confirmBody": "Are you sure you want to clear the km record for {vehicle}, {weekday} {date}? The day will return to “Not checked”.",
+        "confirmBodyExplanation": "The planner's explanation will be removed too.",
         "confirm": "Clear",
         "cancel": "Cancel",
         "error": "Failed to clear the day"
+      },
+      "explain": {
+        "action": "Explain",
+        "desc": "{carrier} · {weekday}, {date} · {km} km (threshold {threshold} km)",
+        "label": "Explanation",
+        "placeholder": "Why did the vehicle drive less? E.g. it waited for loading…",
+        "by": "Explained by {name}, {at}",
+        "visibility": "The explanation is visible to the account manager, the verifier and administrators.",
+        "none": "No explanation",
+        "counter": "{n} / {max}",
+        "save": "Save",
+        "remove": "Remove explanation",
+        "cancel": "Cancel",
+        "close": "Close",
+        "saved": "Explanation saved",
+        "removed": "Explanation removed",
+        "error": "Failed to save the explanation",
+        "errorForbidden": "Only the vehicle's planner or an administrator can explain this day.",
+        "errorNotRecorded": "This day no longer has a mileage record — there is nothing to explain."
       },
       "nav": {
         "prev": "Previous week",
@@ -2259,6 +3632,19 @@
       "progress": "{checked} of {total} vehicles filled this week",
       "filter": {
         "inMotionOnly": "In-motion only"
+      },
+      "group": {
+        "label": "Group by",
+        "none": "No grouping",
+        "carrier": "Carrier",
+        "planista": "Planner",
+        "noPlanista": "No planner",
+        "lowSummary": "{count} below threshold"
+      },
+      "sort": {
+        "label": "Sort",
+        "default": "Default",
+        "low": "Most days below threshold"
       },
       "search": {
         "placeholder": "Search vehicle (plate / side no. / carrier)",
@@ -2274,23 +3660,161 @@
         "noMotion": "No vehicle moved this week"
       },
       "month": {
-        "title": "Mileage — {plate} · side {side}",
+        "title": "Mileage — {vehicle}",
         "desc": "{carrier}",
         "prev": "Previous month",
         "next": "Next month",
         "gridLabel": "Mileage calendar — {month}",
         "sumLabel": "Σ km this month",
         "range": "Range: {from}–{to}",
-        "emptyMonth": "No km records for this month"
+        "emptyMonth": "No km records for this month",
+        "lowDays": {
+          "title": "Days below threshold this month",
+          "row": "{date} · {km} km"
+        }
       },
       "notesPopover": {
         "title": "Notes this week",
         "empty": "No notes"
       },
       "aria": {
-        "cell": "{plate}, {weekday} {date}: {state}",
-        "cellLocked": "{plate}, {weekday} {date}: {state} — locked (today or a future day)",
+        "cell": "{vehicle}, {weekday} {date}: {state}",
+        "cellLocked": "{vehicle}, {weekday} {date}: {state} — locked (today or a future day)",
+        "cellLow": "{vehicle}, {weekday} {date}: {km} km — below the {threshold} km threshold, {state}",
         "grid": "Weekly km board"
+      },
+      "source": {
+        "line": "Source: {label} · {who} · {when}",
+        "lineNoAuthor": "Source: {label} · {when}",
+        "gpsImport": "GPS (import)",
+        "gps": "GPS",
+        "manual": "entered manually"
+      },
+      "input": {
+        "format": "Enter a number, e.g. 632 or 632.7",
+        "decimals": "At most one decimal place",
+        "max": "At most {max} km"
+      },
+      "import": {
+        "action": "Import from Frame",
+        "title": "Import km from Frame",
+        "desc": "Frame vehicle operation report (.xlsx) for one day.",
+        "pick": {
+          "prompt": "Drag the report here or click to choose",
+          "constraints": ".xlsx only · one-day report · max 2 MB",
+          "help": "Generate the “Raport eksploatacji pojazdów” in Frame for one day and save it as Excel.",
+          "aria": "Choose a Frame report (.xlsx)"
+        },
+        "loading": "Reading the report…",
+        "changeFile": "Change file",
+        "reportDay": "Report for: {weekday}, {date}",
+        "reportMeta": "week {week} · {rows, plural, one {# tractor} other {# tractors}} in the file",
+        "reimport": "This day was already imported ({who}, {when}). Values from that import will be replaced; manual entries change only where you tick “Overwrite”.",
+        "reimportNoAuthor": "This day was already imported ({when}). Values from that import will be replaced; manual entries change only where you tick “Overwrite”.",
+        "summary": {
+          "label": "Report summary",
+          "km": "Km",
+          "zeroKm": "0 km (on a trip)",
+          "idle": "Not driving",
+          "noData": "No data",
+          "notFound": "Not found",
+          "skipped": "Skipped",
+          "conflicts": "Conflicts",
+          "filterHint": "Show only these rows",
+          "clearHint": "Show all rows",
+          "listHint": "Go to the list below the table"
+        },
+        "filter": {
+          "label": "Show rows",
+          "all": "All ({n})",
+          "conflicts": "Conflicts ({n})",
+          "outsideTrip": "Outside a trip ({n})"
+        },
+        "col": {
+          "vehicle": "Tractor",
+          "gps": "GPS (file)",
+          "fileKm": "Km in file",
+          "write": "Write",
+          "current": "Now",
+          "overwrite": "Overwrite"
+        },
+        "tableLabel": "Report rows matched to the fleet",
+        "matchedByPlate": "by reg. no.",
+        "kmValue": "{km} km",
+        "write": {
+          "onTrip": "on a trip",
+          "idle": "Not driving",
+          "noData": "no data",
+          "unchanged": "unchanged",
+          "conflictKept": "will not be saved",
+          "conflictOverwrite": "overwrites the manual entry"
+        },
+        "outsideTrip": "drove outside a trip",
+        "outsideTripTitle": "Km > 0, but the tractor was not on a trip that day (no actual departure). The km will be saved.",
+        "current": {
+          "manual": "manual",
+          "gpsImport": "GPS (import)",
+          "gps": "GPS"
+        },
+        "overwriteAria": "Overwrite the manual entry: {vehicle}",
+        "overwriteAllAria": "Overwrite all conflicts",
+        "noMatched": "No tractor in the report matches the fleet",
+        "notFoundTitle": "Not found ({n})",
+        "skippedTitle": "Skipped ({n})",
+        "reason": {
+          "notFound": "not in “GPS devices” or among reg. numbers",
+          "ambiguous": "matches several tractors",
+          "deleted": "tractor deleted",
+          "inactive": "tractor disabled",
+          "duplicate": "several report rows for this tractor — none will be saved"
+        },
+        "notFoundHint": "Add the device in “GPS devices” (or fix the number) and import the report again — saved days will not be duplicated.",
+        "mobile": {
+          "fileLine": "{gps} · file {km} → {write}",
+          "now": "now: {value}"
+        },
+        "willWrite": "{n, plural, one {# day will be saved} other {# days will be saved}}",
+        "nothingToWrite": "Nothing to save — the board already has these values.",
+        "save": "Save",
+        "saving": "Saving…",
+        "cancel": "Cancel",
+        "toast": "{n, plural, one {Saved # day} other {Saved # days}}",
+        "toastConflictsKept": "· conflicts kept: {n}",
+        "error": {
+          "notXlsx": {
+            "title": "This is not an .xlsx file",
+            "body": "Choose a Frame report saved as Excel (.xlsx)."
+          },
+          "tooLarge": {
+            "title": "The file is too large",
+            "body": "The maximum size is 2 MB. A one-day report is much smaller — check that this is the right file."
+          },
+          "notFrame": {
+            "title": "This is not a Frame report",
+            "body": "The “Nr rejestracyjny” and “wg GPS [km]” columns were not found. Choose the “Raport eksploatacji pojazdów”."
+          },
+          "multiDay": {
+            "title": "The report covers more than one day",
+            "body": "Report period: {from} – {to}. Generate a one-day report in Frame."
+          },
+          "multiDayNoDates": "Generate a one-day report in Frame.",
+          "notPast": {
+            "title": "This day is not over yet",
+            "body": "The report for {date} is incomplete. Import a report for a day that has passed."
+          },
+          "noData": {
+            "title": "The report contains no data",
+            "body": "The file has no tractor with mileage."
+          },
+          "readFailed": {
+            "title": "Could not read the report",
+            "body": "Please try again."
+          },
+          "saveFailed": {
+            "title": "Could not save the import",
+            "body": "Nothing was saved. Please try again."
+          }
+        }
       }
     }
   },
@@ -2301,7 +3825,7 @@
       "carrier": "Weekly mileage of your vehicles — week {week}",
       "opiekun": "Mileage of your carriers' vehicles — week {week}",
       "planista": "Mileage of your planned vehicles — week {week}",
-      "dyspozytor": "Mileage of your team's vehicles — week {week}"
+      "dyspozytor": "Mileage of {count, plural, one {your team's} other {your teams''}} vehicles — week {week}"
     },
     "readOnlyBanner": "Data is read-only — mileage is recorded by the verifier.",
     "group": {
@@ -2320,20 +3844,30 @@
       }
     },
     "aria": {
-      "carrierGroup": "Carrier {carrier}: {count} vehicles"
+      "carrierGroup": "Carrier {carrier}: {count} vehicles",
+      "planistaGroup": "Planner {name}: {count} vehicles"
+    },
+    "carrier": {
+      "searchPlaceholder": "Search tractor (plate / side number)",
+      "withKm": "With mileage",
+      "withKmTitle": "Tractors with at least one day of mileage this week",
+      "noKm": "No mileage",
+      "noKmTitle": "Tractors without any day of mileage this week",
+      "filterWithKm": "Only with mileage"
     }
   },
   "delegation": {
     "kmCalendar": {
       "title": "Mileage during the trip",
-      "summary": "Reg. {plate} · {from}–{to} · {days}",
+      "summary": "Tractor {vehicle} · {from}–{to} · {days}",
       "days": "{n, plural, one {# day} other {# days}}",
       "sumKm": "Σ {sum} km",
       "drove": "{km} km",
       "idle": "not driving",
       "empty": "—",
       "noData": "No km data for this period",
-      "aria": "Mileage of vehicle {plate} for {from}–{to}"
+      "aria": "Mileage of tractor {vehicle} for {from}–{to}",
+      "idleDefault": "not driving"
     }
   },
   "claim": {
@@ -2363,13 +3897,22 @@
     "category": {
       "carrier": "Carriers",
       "vehicle": "Vehicles",
-      "driver": "Drivers"
+      "driver": "Drivers",
+      "trailer": "Trailers"
     },
     "docType": {
-      "carrier_insurance": "OCP insurance",
-      "carrier_license": "Transport licence",
       "vehicle_fuel_card": "Fuel card",
-      "driver_license": "Driving licence"
+      "driver_license": "Driving licence",
+      "carrier": {
+        "insurance": "OCP insurance",
+        "license": "Transport licence",
+        "kreptd": "KREPTD",
+        "cabotage_de_insurance": "Cabotage insurance DE",
+        "other": "Other company document"
+      },
+      "driver": {
+        "adr": "Driver ADR certificate"
+      }
     },
     "countdown": {
       "expired": "{days, plural, one {expired # day ago} other {expired # days ago}}",
@@ -2384,6 +3927,661 @@
     "error": {
       "title": "Couldn't load alerts",
       "message": "Try refreshing the page."
+    }
+  },
+  "sso": {
+    "title": "Google sign-in",
+    "subtitle": "A stanowisko from MAGSpace decides the MAGGuarantee role. Positions with no role grant no access — employees in those positions are granted a role by hand, from the refused sign-ins list below.",
+    "noAccess": "No access",
+    "mapped": "Mapped",
+    "unmapped": "No role",
+    "unknownToMagspace": "Not in MAGSpace",
+    "magspaceOk": "MAGSpace reachable",
+    "magspaceDown": "MAGSpace unavailable",
+    "magspaceDownHint": "The list of positions could not be loaded from MAGSpace — only saved mappings are shown below, so the list may be incomplete.",
+    "lastSync": "Last sync: {at}",
+    "neverSynced": "Never synced",
+    "emptyTitle": "No positions",
+    "emptyMessage": "MAGSpace returned no positions.",
+    "lider": "Lead",
+    "liderAria": "Lead — {stanowisko}",
+    "roleAria": "Role — {stanowisko}",
+    "liderHint": "The panel and data scope stay those of the role — the flag only adds lead permissions.",
+    "liderUnavailableHint": "The lead flag is only available for these roles: {roles}.",
+    "fields": {
+      "stanowisko": "Position",
+      "role": "Role",
+      "state": "Status",
+      "updatedAt": "Updated"
+    },
+    "denials": {
+      "title": "Refused sign-ins",
+      "subtitle": "Employees who tried to sign in while their position had no role. “Grant access” creates the account right away, managed by MAGSpace — a termination there revokes access here.",
+      "emptyTitle": "No refused sign-ins",
+      "emptyMessage": "Nobody is waiting for a role.",
+      "noStanowisko": "no position",
+      "grant": "Grant access",
+      "granted": "Access granted",
+      "grantTitle": "Grant access",
+      "grantDescription": "{email} · {stanowisko}",
+      "grantRole": "Role in MAGGuarantee",
+      "grantRolePlaceholder": "Choose a role…",
+      "grantNote": "The account will be managed by MAGSpace: the name comes from there, and a termination in MAGSpace revokes access. The employee signs in with Google — no password needed.",
+      "grantAction": "Grant access",
+      "createdToast": "Access granted: {login} ({role})",
+      "reactivatedToast": "Account {login} restored with role {role}",
+      "updatedToast": "Role of {login} changed to {role}",
+      "errorToast": "Could not grant access."
+    },
+    "errors": {
+      "liderRequiresLiderRole": "The lead flag can only be given to these roles: {roles}."
+    }
+  },
+  "errors": {
+    "boundary": {
+      "title": "This page could not be displayed",
+      "message": "An unexpected error occurred or the service is temporarily unavailable. Please try again in a moment.",
+      "retry": "Try again",
+      "home": "Go to the home page",
+      "reference": "Error reference: {digest}"
+    },
+    "load": {
+      "network": {
+        "title": "Cannot reach the server",
+        "message": "The data could not be loaded. Check your internet connection and try again."
+      },
+      "server": {
+        "title": "Service temporarily unavailable",
+        "message": "The data could not be loaded. Please try again in a moment."
+      },
+      "forbidden": {
+        "title": "Access denied",
+        "message": "You do not have permission to view this data."
+      },
+      "generic": {
+        "title": "Could not load data",
+        "message": "Something went wrong while loading the data. Please try again."
+      },
+      "stale": "Could not refresh the data — what you see may be out of date.",
+      "retry": "Try again",
+      "retrying": "Retrying…"
+    },
+    "toast": {
+      "query": {
+        "network": "Cannot reach the server — data could not be loaded.",
+        "server": "Service temporarily unavailable — data could not be loaded.",
+        "forbidden": "You do not have permission to view some of this data.",
+        "rateLimited": "Too many requests. Wait a moment and try again.",
+        "generic": "Could not load data."
+      },
+      "mutation": {
+        "network": "Cannot reach the server — your changes were not saved.",
+        "server": "Service temporarily unavailable — your changes were not saved.",
+        "forbidden": "You do not have permission to perform this action.",
+        "rateLimited": "Too many requests. Wait a moment and try again.",
+        "generic": "The operation could not be completed."
+      }
+    },
+    "session": {
+      "title": "Could not verify your session",
+      "message": "The sign-in service is temporarily unavailable — you have not been signed out. Please try again in a moment."
+    }
+  },
+  "transfers": {
+    "title": "Vehicle transfers",
+    "subtitle": {
+      "admin": "Requests to change a vehicle's planner and planners' resignations. The planner changes only after approval.",
+      "lider": "Transfer and resignation requests for your planners' vehicles.",
+      "author": "Your planner-change requests and their decisions."
+    },
+    "tabs": {
+      "ariaLabel": "Transfer requests",
+      "pendingDecider": "To decide",
+      "pendingAuthor": "Pending",
+      "decided": "Decided",
+      "mine": "My requests"
+    },
+    "status": {
+      "pending": "Pending",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "cancelled": "Cancelled"
+    },
+    "filter": {
+      "status": "Status",
+      "all": "All",
+      "pending": "Pending",
+      "allDecided": "All decided",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "cancelled": "Cancelled"
+    },
+    "card": {
+      "fromToSr": "transfer to",
+      "requestedBy": "Requested by: {name} · {role}",
+      "reasonLabel": "Reason",
+      "approvedBy": "Approved by: {name} · {role} · {date}",
+      "rejectedBy": "Rejected by: {name} · {role} · {date}",
+      "cancelledAt": "Cancelled by the requester · {date}",
+      "cancelledBy": "Cancelled by: {name} · {role} · {date}",
+      "commentLabel": "Comment",
+      "rejectionLabel": "Rejection reason",
+      "liderOf": "Planner's lead: {name}",
+      "noLider": "Planner has no lead — an administrator decides",
+      "history": "Planner history",
+      "approve": "Approve",
+      "reject": "Reject",
+      "cancel": "Cancel request",
+      "blockedTarget": "You are the target planner of this request — an administrator decides.",
+      "blockedRequester": "This is your request — an administrator decides.",
+      "blockedRequesterAdmin": "This is your request — another administrator or the current planner's lead decides.",
+      "approveBlockedActiveTrip": "The vehicle has an unfinished trip — you can approve the resignation once that trip is finished or cancelled. You can reject it right away.",
+      "cancelledByUnassign": "Cancelled — the planner was removed directly by: {name} · {role} · {date}"
+    },
+    "form": {
+      "createHint": "Changing the planner later requires a request and approval.",
+      "locked": "Locked — the planner changes only through a transfer request.",
+      "lockedTitle": "The planner can't be changed directly. File a transfer request — the change takes effect after approval.",
+      "lockedAdmin": "Locked — the planner changes only through a request. Your request is decided by another administrator or the current planner's lead.",
+      "lockedInactive": "Locked — the vehicle is disabled and can't be transferred.",
+      "pendingTitle": "Transfer request to: {to}",
+      "pendingMeta": "Requested by: {name} · {role} · {date}",
+      "reviewLink": "Review in “Transfers”",
+      "pendingTitleResignation": "Planner's request to resign from the vehicle"
+    },
+    "request": {
+      "button": "Request a planner change",
+      "buttonPlanista": "Transfer vehicle",
+      "title": "Planner change request",
+      "vehicle": "Vehicle",
+      "vehiclePlaceholder": "Select a vehicle",
+      "noVehicles": "You have no vehicles that can be transferred.",
+      "currentPlanner": "Current planner",
+      "target": "New planner",
+      "targetPlaceholder": "Select a planner",
+      "noTargets": "There are no other active planners.",
+      "reason": "Reason",
+      "reasonPlaceholder": "Why should the vehicle move to another planner?",
+      "reasonCounter": "{count}/{max}",
+      "vehicleRequired": "Select a vehicle.",
+      "targetRequired": "Select the new planner.",
+      "reasonRequired": "Enter a reason (at least 3 characters).",
+      "reasonTooLong": "The reason can be at most {max} characters.",
+      "info": "The planner changes only after the current planner's lead or an administrator approves. No notifications are sent — the request waits in their “To decide” list.",
+      "infoAdmin": "The planner changes only after another administrator or the current planner's lead approves — you can't approve your own request. No notifications are sent. If there is no one who can decide, the request can only be cancelled.",
+      "independentOfForm": "The request is sent immediately — independently of saving the vehicle form.",
+      "submit": "Send request",
+      "submitting": "Sending…",
+      "success": "Request sent for approval",
+      "errors": {
+        "alreadyPending": "This vehicle already has a pending request — the view has been refreshed.",
+        "sameOrInvalidTarget": "The selected planner is inactive or already plans this vehicle. Choose another one.",
+        "vehicleInactive": "The vehicle is disabled and can't be transferred.",
+        "notAllowed": "You can't file a request for this vehicle.",
+        "generic": "Could not send the request. Please try again."
+      }
+    },
+    "cancel": {
+      "title": "Cancel the request?",
+      "body": "The request to transfer {vehicle} to {to} will be cancelled. You can file a new one later.",
+      "confirm": "Cancel request",
+      "back": "Go back",
+      "success": "Request cancelled",
+      "errors": {
+        "notPending": "The request has already been decided — the view has been refreshed.",
+        "generic": "Could not cancel the request."
+      },
+      "bodyResignation": "Your request to resign from {plate} will be cancelled — you keep planning this vehicle."
+    },
+    "approve": {
+      "title": "Approve the transfer?",
+      "description": "{vehicle}: {from} → {to}",
+      "effectVehicle": "The vehicle moves to {to} immediately.",
+      "effectTrips": "“Reported” and “Ready” trips move to {to}. A trip “On the road” stays with {from} until it returns.",
+      "effectHistory": "{from} keeps access to the trips they planned.",
+      "effectTeam": "The vehicle will move to team {team}.",
+      "comment": "Comment (optional)",
+      "confirm": "Approve transfer",
+      "success": "Vehicle {vehicle} transferred to {to}",
+      "titleResignation": "Approve the resignation?",
+      "effectAccessResignation": "{from} loses access to the vehicle and its planner history.",
+      "confirmResignation": "Approve resignation",
+      "successResignation": "Resignation approved — vehicle {plate} now has no planner."
+    },
+    "reject": {
+      "title": "Reject the request?",
+      "description": "{vehicle}: {from} → {to}",
+      "reason": "Rejection reason",
+      "reasonHint": "The requester will see the reason in their list of requests.",
+      "confirm": "Reject request",
+      "success": "Request rejected",
+      "effectResignation": "{from} keeps planning this vehicle."
+    },
+    "decisionErrors": {
+      "stale": "The request is out of date — the vehicle's planner has changed or the request was already decided. The list has been refreshed.",
+      "targetInactive": "The target planner is inactive — the request can't be approved.",
+      "vehicleInactive": "The vehicle is disabled — the request can't be approved.",
+      "forbidden": "You can't decide this request.",
+      "generic": "Could not save the decision. Please try again."
+    },
+    "unassign": {
+      "button": "Remove planner",
+      "buttonAria": "Remove planner {planner} from vehicle {vehicle}",
+      "title": "Remove the planner from this vehicle?",
+      "description": "{vehicle}: {planner}",
+      "effectTrips": "The carrier can't report a trip with this vehicle until a new planner is assigned.",
+      "effectTeam": "The vehicle stays in team {team}.",
+      "effectAssign": "A new planner is assigned by the account manager or an administrator when editing the vehicle.",
+      "effectHistory": "Past trips keep their planner.",
+      "effectPending": "The pending transfer request to {to} will be cancelled.",
+      "reason": "Reason for removal",
+      "reasonPlaceholder": "Why is the planner no longer handling this vehicle?",
+      "reasonHint": "The reason is saved in the vehicle's planner history.",
+      "independentOfForm": "The planner is removed right away — independently of saving the vehicle form.",
+      "confirm": "Remove planner",
+      "submitting": "Removing…",
+      "success": "The planner was removed from vehicle {vehicle}. Trips are blocked until a new planner is assigned.",
+      "blockedActiveTrip": "The vehicle has an unfinished trip. The planner can be removed only once that trip is finished or cancelled.",
+      "errors": {
+        "stale": "The vehicle's planner changed in the meantime. The data has been refreshed.",
+        "forbidden": "You can't remove the planner from this vehicle.",
+        "generic": "Couldn't remove the planner. Please try again."
+      },
+      "effectPendingResignation": "The planner's pending resignation request will be cancelled. To keep their request and reason in the history, approve that request instead of removing the planner."
+    },
+    "history": {
+      "title": "Planner history",
+      "dialogTitle": "Planner history — {vehicle}",
+      "listAria": "Planner history of vehicle {vehicle}",
+      "current": "Current",
+      "since": "since {from}",
+      "range": "{from} – {to}",
+      "source": {
+        "create": "Creation",
+        "assign": "Planner assignment",
+        "transfer": "Transfer",
+        "backfill": "Historical data",
+        "unassign": "Planner removal",
+        "resignation": "Planner resignation"
+      },
+      "createdBy": "Added by: {name}",
+      "assignedBy": "Assigned by: {name}",
+      "unassignedNode": "No planner",
+      "unassignedBy": "Removed by: {name} · {role}",
+      "requestedBy": "Requested by: {name} · {role}",
+      "approvedBy": "Approved by: {name} · {role}",
+      "backfillNote": "Assignment from before history was recorded — the start is the date the vehicle was added.",
+      "pendingNode": "Awaiting decision: transfer to {to}",
+      "pendingMeta": "Request of {date} · requested by {name} ({role})",
+      "closedRequests": "{count, plural, one {Rejected or cancelled request (#)} other {Rejected or cancelled requests (#)}}",
+      "error": "Could not load the planner history.",
+      "retry": "Try again",
+      "forbidden": "You no longer have access to this vehicle's planner history.",
+      "resignedBy": "Resigned: {name}",
+      "pendingNodeResignation": "Awaiting decision: planner resignation"
+    },
+    "empty": {
+      "pendingDecider": {
+        "title": "No requests to decide",
+        "message": "New vehicle transfer and planner resignation requests will appear here."
+      },
+      "pendingAuthor": {
+        "title": "No pending requests",
+        "messagePlanista": "To hand a vehicle over to another planner, file a request.",
+        "messageOpiekun": "You file a planner-change request from the vehicle edit form.",
+        "action": "Transfer vehicle",
+        "resignHint": "You can resign from a vehicle from its card on the “Fleet” tab."
+      },
+      "decided": {
+        "title": "No decided requests",
+        "message": "Approved, rejected and cancelled requests will appear here."
+      },
+      "decidedFiltered": {
+        "title": "No results",
+        "message": "No requests with the selected status.",
+        "action": "Clear filters"
+      },
+      "notLider": {
+        "title": "For planner leads only",
+        "message": "Vehicle transfer requests are decided by the planner's lead or an administrator."
+      }
+    },
+    "resign": {
+      "button": "Resign from vehicle",
+      "title": "Request to resign from the vehicle",
+      "effectTrips": "Once approved, the vehicle is left without a planner — no trips can be reported until a new one is assigned.",
+      "effectFleet": "Once approved, the vehicle leaves your fleet. Past trips keep their planner.",
+      "effectUntil": "Until the decision, you keep planning this vehicle.",
+      "activeTripNote": "The vehicle has an unfinished trip right now. You can file the request, but the resignation can be approved only once the trip is finished or cancelled.",
+      "reason": "Reason for resigning",
+      "reasonPlaceholder": "Why are you giving up this vehicle?",
+      "reasonHint": "Your lead or an administrator will see the reason; it is saved in the planner history.",
+      "info": "The resignation takes effect only after your lead or an administrator approves it. No notifications are sent — the request waits in their list of requests to decide.",
+      "submit": "Submit resignation",
+      "success": "Resignation request sent for approval",
+      "errors": {
+        "notCurrent": "You no longer plan this vehicle — the view has been refreshed.",
+        "vehicleInactive": "The vehicle is disabled — you can't resign from it.",
+        "generic": "Couldn't send the resignation request. Please try again."
+      },
+      "pendingOtherHint": "This vehicle already has a pending request — you can resign once it has been decided.",
+      "pendingOwnHint": "Your resignation is awaiting a decision.",
+      "pendingOwnLink": "Cancel in “My requests”",
+      "approvedWhileOpen": "Resignation approved — vehicle {vehicle} is no longer in your fleet.",
+      "decisionDescription": "{plate}: resignation of planner {from}"
+    },
+    "kind": {
+      "resignation": "Resignation"
+    }
+  },
+  "missingDocuments": {
+    "title": "Missing documents",
+    "insurance": "Insurance/OCP",
+    "registryUnset": "Company register — register type not selected",
+    "registryCeidg": "CEIDG",
+    "registryKrs": "KRS",
+    "registryForeign": "Foreign register",
+    "cabotage": "Cabotage insurance DE",
+    "addAction": "Add",
+    "addActionAria": "Add: {document}",
+    "chooseRegistryAction": "Choose register",
+    "chip": "Missing documents",
+    "chipTitle": "Missing documents: {list}"
+  },
+  "pendingData": {
+    "badge": "To complete",
+    "badgeTitle": "To complete: {list}",
+    "fleetTitle": "Fleet: {vehicles} veh., {trailers} trl., {drivers} drv.",
+    "tabCount": "{count} to complete",
+    "fillFieldAria": "To complete — fill in: {field}",
+    "fillRowAria": "To complete: {list} — fill in the data",
+    "openFleetAria": "To complete: {fleet} — show the fleet",
+    "rowHint": ", to complete",
+    "previewSr": "(after saving)",
+    "previewTitle": "Empty — will be marked “To complete” after saving",
+    "markLabels": {
+      "gpsAgreementScan": "GPS agreement",
+      "countries": "GB / IT / FR",
+      "certXlFile": "XL certificate",
+      "adrCertificateFile": "ADR certificate"
+    }
+  },
+  "dataFillMode": {
+    "banner": {
+      "title": "Data completion mode is on",
+      "titleUntil": "Data completion mode — until {date} inclusive",
+      "body": "New carriers, vehicles, trailers and drivers can be saved without complete data. Empty fields get a “To complete” mark. Until completed, a marked vehicle, trailer or driver can't be chosen for a new trip — the rest keep running; a marked carrier can't report any trip or claim.",
+      "settingsLink": "Settings",
+      "dismiss": "Hide for this session"
+    },
+    "form": {
+      "notice": "Data completion mode: only fields marked * are required. Empty fields and missing files get a “To complete” mark. {entity, select, carrier {Until completed, the carrier can't report any trip or claim.} vehicle {Until completed, this vehicle can't be chosen for a new trip and claims for trips with it are on hold — the carrier's other vehicles keep running.} trailer {Until completed, this trailer can't be chosen for a new trip and claims for trips with it are on hold — the carrier's other trailers keep running.} driver {Until completed, this driver can't be chosen for a new trip and claims for trips with them are on hold — the carrier's other drivers keep running.} other {Until completed, the record can't be chosen for a new trip.}}",
+      "turnedOff": "Data completion mode has been turned off. Fill in the required fields and save again.",
+      "summary": "To complete after saving: {count}",
+      "summaryTitle": "To complete after saving: {list}",
+      "carrierDocsHint": "In data completion mode files can be added later. Missing ones show as “Missing documents” and, until added, block all of the carrier's trips and claims.",
+      "emailHint": "Without an e-mail the carrier gets no password. After adding the address, use “Reset password”."
+    }
+  },
+  "carrierFleet": {
+    "strip": "Fleet",
+    "title": "Fleet — {carrier}",
+    "description": "The carrier's vehicles, trailers and drivers",
+    "tabs": {
+      "vehicles": "Vehicles",
+      "trailers": "Trailers",
+      "drivers": "Drivers"
+    },
+    "entryAria": "{type}: {count}",
+    "entryAriaPending": "{type}: {count}, {pending} to complete",
+    "entryAriaPendingOnly": "{type}, {pending} to complete",
+    "countOverflow": "100+",
+    "search": {
+      "vehicles": "Search by plate or side number…",
+      "trailers": "Search by plate number…",
+      "drivers": "Search by name or phone…"
+    },
+    "empty": {
+      "vehicles": {
+        "title": "No vehicles",
+        "message": "This carrier has no vehicles yet."
+      },
+      "trailers": {
+        "title": "No trailers",
+        "message": "This carrier has no trailers yet."
+      },
+      "drivers": {
+        "title": "No drivers",
+        "message": "This carrier has no drivers yet."
+      }
+    },
+    "noResults": "Nothing found",
+    "limitNotice": "Showing the first 100 items."
+  },
+  "documentVerification": {
+    "title": "Document verification",
+    "subtitle": "Files uploaded by carriers. An approved file takes effect; a rejected one goes back to the carrier with the reason.",
+    "filters": {
+      "carrier": "Carrier",
+      "allCarriers": "All carriers",
+      "carrierOption": "{name} ({count})",
+      "kind": "Document type",
+      "allKinds": "All documents",
+      "groupFleetVehicles": "Tractors",
+      "groupFleetTrailers": "Trailers",
+      "groupFleetDrivers": "Drivers",
+      "clear": "Clear filters"
+    },
+    "columns": {
+      "uploadedAt": "Uploaded",
+      "carrier": "Carrier",
+      "document": "Document",
+      "fileName": "File",
+      "expiresAt": "Valid until",
+      "actions": "Actions"
+    },
+    "uploadedBy": "by {name}",
+    "entity": {
+      "company": "Company document",
+      "vehicle": "Tractor {vehicle}",
+      "trailer": "Trailer {plate}",
+      "driver": "Driver {name}"
+    },
+    "actions": {
+      "open": "Open",
+      "approve": "Approve",
+      "reject": "Reject",
+      "openAria": "Open file {fileName} in a new tab",
+      "approveAria": "Approve: {document}, {carrier}",
+      "rejectAria": "Reject: {document}, {carrier}"
+    },
+    "approvedToast": "Approved: {document}",
+    "rejectedToast": "Rejected: {document}",
+    "reject": {
+      "title": "Reject this document?",
+      "description": "{carrier} · {document} · {fileName}",
+      "reasonLabel": "Reason for rejection",
+      "reasonHint": "The carrier will see the reason in the Documents tab and receive it by email.",
+      "reasonTooShort": "Enter a reason (at least 3 characters).",
+      "confirm": "Reject document"
+    },
+    "errors": {
+      "stale": "This file has already been reviewed or deleted. The list has been refreshed.",
+      "openFailed": "Couldn't open the file. Please try again.",
+      "popupBlocked": "Can't open a new tab. Allow pop-ups for this site and try again."
+    },
+    "empty": {
+      "title": "No documents to verify",
+      "message": "All uploaded files have been reviewed."
+    },
+    "emptyFiltered": {
+      "title": "No results",
+      "message": "No files match the selected filters."
+    }
+  },
+  "settings": {
+    "title": "Settings",
+    "subtitle": "System parameters",
+    "kontrola": {
+      "title": "Fleet and mileage control",
+      "obsadzenieMinPct": "Utilisation threshold",
+      "obsadzenieMinPctHint": "Below this value the “Utilisation” indicator raises an alert.",
+      "gpsMinPct": "GPS coverage threshold",
+      "gpsMinPctHint": "Below this value the “Vehicles with GPS” indicator raises an alert.",
+      "postojDays": "Idle — number of days",
+      "postojDaysHint": "Vehicles idle for longer appear in the “Idle” lists.",
+      "kmLowThreshold": "Daily km threshold",
+      "kmLowThresholdHint": "A guarantee day below this mileage is marked on the km board and included in the planner's e-mail.",
+      "unit": {
+        "pct": "%",
+        "days": "days",
+        "km": "km"
+      },
+      "default": "Default: {value}",
+      "range": "Value from {min} to {max}",
+      "integer": "Enter a whole number",
+      "auditNote": "Changes take effect immediately and are recorded in the audit log.",
+      "lastChange": "Last change: {date} · {name}"
+    },
+    "save": "Save",
+    "cancel": "Cancel",
+    "saved": "Settings saved",
+    "error": "Failed to save the settings",
+    "dataFillMode": {
+      "title": "Data completion mode",
+      "description": "While the mode is on, the forms for adding a carrier, vehicle, trailer and driver let you save a record without complete data. Empty fields get a “To complete” mark. Until completed, a marked vehicle, trailer or driver can't be chosen for a new trip (the rest keep running), and a marked carrier can't report any trip or claim. Editing existing records works as usual.",
+      "enable": "Turn on data completion mode",
+      "until": "Until (inclusive)",
+      "untilHint": "From 00:00 the next day (Polish time) the mode turns itself off. Empty — the mode stays on until turned off manually.",
+      "untilPast": "The date cannot be earlier than today.",
+      "offNote": "Turning it off keeps the marks: records saved in this mode stay “To complete”, with the same effect, until someone fills them in.",
+      "status": {
+        "active": "On — no end date",
+        "activeUntil": "On until {date}",
+        "off": "Off",
+        "expired": "Expired {date}"
+      },
+      "expiredNote": "The mode turned itself off after {date}. To restore it, tick it again and save."
+    }
+  },
+  "gpsDevices": {
+    "title": "GPS devices",
+    "subtitle": "myfloat tracker registry — shared by all account managers",
+    "add": "Add device",
+    "status": {
+      "uzywany": "In use",
+      "wolny": "Free",
+      "serwis": "Service"
+    },
+    "statusTooltip": {
+      "uzywany": "Mounted in a vehicle",
+      "wolny": "Working, ready to mount",
+      "serwis": "Under repair — not mountable"
+    },
+    "tiles": {
+      "all": "All",
+      "filterAria": "{label}: {count} — show only these devices",
+      "allAria": "{label}: {count} — show all devices"
+    },
+    "filters": {
+      "search": "Search: number, ID, plate, side no., carrier",
+      "status": "Status",
+      "statusAll": "All statuses",
+      "clear": "Clear filters"
+    },
+    "col": {
+      "number": "Number",
+      "gpsId": "Device ID",
+      "status": "Status",
+      "vehicle": "Vehicle / carrier",
+      "notes": "Note",
+      "changed": "Changed",
+      "actions": "Actions"
+    },
+    "changedBySystem": "system",
+    "noGpsId": "no ID",
+    "rowActions": "Actions — device {number}",
+    "actions": {
+      "mount": "Mount in a vehicle…",
+      "unmount": "Unmount from the vehicle…",
+      "toService": "Send to service",
+      "toFree": "Return as free",
+      "edit": "Edit",
+      "delete": "Delete"
+    },
+    "form": {
+      "titleCreate": "New GPS device",
+      "titleEdit": "Device {number}",
+      "number": "Device number",
+      "numberHint": "A new device is added to the registry as “Free”.",
+      "numberReadOnly": "The number cannot be changed once the device is added.",
+      "numberRenameHint": "Trips already started keep the previous number in their history.",
+      "numberIsGpsId": "This text is a device ID in the registry. The number cannot match any device ID.",
+      "gpsId": "Device ID",
+      "gpsIdRequired": "Enter the device ID.",
+      "gpsIdTooLong": "Device ID — max {max} characters.",
+      "gpsIdMissingHint": "This device has no ID yet. Fill it in once you know it.",
+      "notes": "Note",
+      "duplicate": "A device with this number already exists.",
+      "numberRequired": "Enter the device number.",
+      "numberTooLong": "Device number — max. {max} characters.",
+      "numberPlaceholder": "“{value}” is not a device number.",
+      "notesTooLong": "Note — max. {max} characters."
+    },
+    "mount": {
+      "title": "Mount device {number}",
+      "vehicle": "Vehicle",
+      "vehiclePlaceholder": "Pick a vehicle without a device…",
+      "vehicleSearch": "Search: plate, side number, carrier",
+      "vehicleOption": "{vehicle} · {carrier}",
+      "noVehicles": "No vehicles without a device",
+      "vehicleRequired": "Pick a vehicle.",
+      "noAgreement": "This vehicle has no approved GPS agreement. After mounting it gets a “To complete” mark, and the carrier can't choose it for a trip until the agreement is added and approved. Add the agreement in the vehicle form.",
+      "noAgreementShort": "no approved GPS agreement — “To complete” after mounting",
+      "submit": "Mount"
+    },
+    "unmount": {
+      "title": "Unmount device {number}",
+      "body": "Vehicle {vehicle} will be left without a GPS device.",
+      "target": "Device status after unmounting",
+      "toFree": "Free — working, ready to mount",
+      "toService": "Service — needs repair",
+      "targetRequired": "Choose the device status after unmounting.",
+      "submit": "Unmount"
+    },
+    "delete": {
+      "title": "Delete device {number}?",
+      "body": "The device will disappear from the registry. The change history stays in the audit log."
+    },
+    "toast": {
+      "created": "Device {number} added",
+      "mounted": "Device {number} mounted",
+      "unmounted": "Device {number} unmounted",
+      "statusChanged": "Device {number}: {status}",
+      "deleted": "Device {number} deleted",
+      "refreshed": "The device list has been refreshed."
+    },
+    "empty": {
+      "title": "No devices in the registry",
+      "message": "Add the first tracker or enter a number in the vehicle form.",
+      "filtered": "No devices match the filters",
+      "filteredMessage": "Change the search or the status, or clear the filters."
+    },
+    "errors": {
+      "GPS_DEVICE_NUMBER_TAKEN": "A device with this number already exists.",
+      "GPS_DEVICE_GPS_ID_TAKEN": "A device with this ID already exists.",
+      "GPS_DEVICE_NUMBER_IS_GPS_ID": "The text is another device's ID, not its number. Pick the device from the list — this field stores the number.",
+      "GPS_DEVICE_RENAME_FORBIDDEN": "Only an administrator can change the device number.",
+      "GPS_DEVICE_MOUNTED_ELSEWHERE": "The device is already mounted in vehicle {vehicle}.",
+      "GPS_DEVICE_MOUNTED_ELSEWHERE_UNKNOWN": "The device is already mounted in another vehicle.",
+      "GPS_DEVICE_IN_SERVICE": "The device is in service — it cannot be mounted.",
+      "GPS_DEVICE_NOT_FREE": "The device is mounted in a vehicle — unmount it first.",
+      "GPS_DEVICE_VEHICLE_HAS_DEVICE": "This vehicle already has a GPS device. Pick another vehicle.",
+      "GPS_DEVICE_DELETE_FORBIDDEN_STATE": "A mounted device cannot be deleted — unmount it first.",
+      "GPS_DEVICE_NOT_MOUNTED": "The device is no longer mounted in any vehicle.",
+      "GPS_DEVICE_VEHICLE_NOT_MOUNTABLE": "A device cannot be mounted in this vehicle — it was deleted or switched off, or its carrier is inactive.",
+      "notFound": "The device no longer exists in the registry.",
+      "generic": "The device changes could not be saved."
     }
   }
 }

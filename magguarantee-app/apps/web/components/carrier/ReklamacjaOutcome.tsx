@@ -11,10 +11,16 @@
 //
 // Rendered ONLY when `claim.reklamacjaSubmitted === true`, below the «Szczegóły»
 // <dl> card. The card fill stays neutral (`bg-card`) — the TONE lives in the
-// inner state banner, so it never competes with the money hero above.
+// inner state banner.
 //
 // `reklamacjaText` / `reklamacjaResponse` were REMOVED from the «Szczegóły» <dl>
 // (former rows 7–8): they live here, once.
+//
+// NO AMOUNT here (owner decision 2026-12-11, docs/14 §27.27.4): the reklamacja
+// kwota lives only in the money chain of «Historia wniosku» («Kwota
+// reklamacji», «Zatwierdzono w reklamacji», «Razem zatwierdzono»). The block
+// keeps the state banner, the carrier's text, myfloat's answer, the order
+// number and the two dates.
 
 import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
 import { useTranslations } from 'next-intl';
@@ -35,15 +41,6 @@ function formatDate(iso: string | null): string {
   } catch {
     return iso.slice(0, 10);
   }
-}
-
-/** `1 234,56` — the page renders the «€» suffix itself. */
-function formatEur(value: number | null): string {
-  if (value == null) return '—';
-  return new Intl.NumberFormat('pl-PL', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(value);
 }
 
 export interface ReklamacjaOutcomeProps {
@@ -67,7 +64,8 @@ export function ReklamacjaOutcome({ claim, className }: ReklamacjaOutcomeProps) 
       ? {
           tone: 'bg-success-bg text-success-dark dark:bg-success/15 dark:text-success',
           Icon: CheckCircle2,
-          text: t('bannerUznana', { amount: formatEur(claim.reklamacjaAmount) }),
+          // No amount (§27.27.4) — like «Reklamacja odrzucona.».
+          text: t('bannerUznana'),
         }
       : resolution === 'ODRZUCONA'
         ? {
@@ -110,19 +108,11 @@ export function ReklamacjaOutcome({ claim, className }: ReklamacjaOutcomeProps) 
       </p>
 
       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm mt-4">
-        {/* 1 — kwota reklamacji (always). This is the amount paid on UZNANA. */}
-        <div>
-          <dt className="text-xs uppercase tracking-wider text-text-sub">
-            {t('amount')}
-          </dt>
-          <dd className="mt-0.5 tabular-nums font-semibold text-text">
-            {claim.reklamacjaAmount != null
-              ? `${formatEur(claim.reklamacjaAmount)} €`
-              : '—'}
-          </dd>
-        </div>
+        {/* The «Kwota reklamacji» row is gone (§27.27.4) — the amount is a
+            step of «Historia wniosku». The two dates now share the first row
+            (filed | decided), so neither stands alone in a half row. */}
 
-        {/* 2 — data zgłoszenia (omitted when unknown, never an em-dash row) */}
+        {/* 1 — data zgłoszenia (omitted when unknown, never an em-dash row) */}
         {claim.reklamacjaSubmittedAt && (
           <div>
             <dt className="text-xs uppercase tracking-wider text-text-sub">
@@ -130,6 +120,18 @@ export function ReklamacjaOutcome({ claim, className }: ReklamacjaOutcomeProps) 
             </dt>
             <dd className="mt-0.5 text-text">
               {formatDate(claim.reklamacjaSubmittedAt)}
+            </dd>
+          </div>
+        )}
+
+        {/* 2 — data rozpatrzenia: only once decided */}
+        {resolution !== null && claim.reklamacjaDecidedAt && (
+          <div>
+            <dt className="text-xs uppercase tracking-wider text-text-sub">
+              {t('decidedAt')}
+            </dt>
+            <dd className="mt-0.5 text-text">
+              {formatDate(claim.reklamacjaDecidedAt)}
             </dd>
           </div>
         )}
@@ -157,19 +159,7 @@ export function ReklamacjaOutcome({ claim, className }: ReklamacjaOutcomeProps) 
           </div>
         )}
 
-        {/* 5 — data rozpatrzenia: only once decided */}
-        {resolution !== null && claim.reklamacjaDecidedAt && (
-          <div>
-            <dt className="text-xs uppercase tracking-wider text-text-sub">
-              {t('decidedAt')}
-            </dt>
-            <dd className="mt-0.5 text-text">
-              {formatDate(claim.reklamacjaDecidedAt)}
-            </dd>
-          </div>
-        )}
-
-        {/* 6 — odpowiedź / powód: only when non-empty */}
+        {/* 5 — odpowiedź / powód: only when non-empty */}
         {claim.reklamacjaResponse && (
           <div className="sm:col-span-2">
             <dt className="text-xs uppercase tracking-wider text-text-sub">

@@ -1,0 +1,156 @@
+-- Drop `vehicles."gpsMobilePhone"` — docs/31 stage 12, the CONTRACT step of the
+-- GPS registry expand / contract (owner: "go with the defaults", 2026-11-05).
+-- The tracker number lives in `gps_devices."number"` (registry «Urządzenia
+-- GPS», migration 20261104130000_gps_devices): a vehicle's number is the
+-- number of the device mounted in it (`gps_devices."vehicleId"`), no device =
+-- no number. docs/12 «Vehicle» / «GpsDevice», docs/04 «Vehicle».
+--
+-- The expand / contract so far:
+--   stage 9  (20261104130000_gps_devices) — table + backfill FROM this column;
+--            the column itself left untouched;
+--   stage 10 — the api reads the number from the device and dual-writes this
+--            column as a DERIVED copy (= number of the mounted device, NULL
+--            without one) on every link change; the DTO derives it from the
+--            device;
+--   stage 11 — the web stopped reading it;
+--   stage 12 — this migration + the api / shared of the same release, which
+--            neither read nor write the column any more.
+--
+-- What the drop can lose: only a value that is NOT the number of the
+-- vehicle's mounted device — legacy values the stage-10 api never rewrote
+-- (vehicles the backfill left without a device: PF-1 'STAYS WITHOUT DEVICE'
+-- duplicates of 20261104130000, soft-deleted vehicles from before stage 10).
+-- Since stage 10 the DTO already shows `null` for every one of them, so
+-- nothing visible changes. PF-12.3 below lists every such value.
+--
+-- PURE DDL, ONE statement, identical to `prisma migrate diff` (previous
+-- schema → this one); `migrate diff` stays empty afterwards. Nothing else
+-- hangs on the column: no CHECK (vehicle_gps_device_when_gps_on was dropped in
+-- 20260617130000), no index, no default, no FK, no view, no trigger. DROP
+-- COLUMN is metadata-only in PostgreSQL (no table rewrite) and holds an ACCESS
+-- EXCLUSIVE lock on "vehicles" only for that instant. It succeeds on any data;
+-- it fails only if the column is already gone (a half-done hand rollback —
+-- see «Rollback»), and then the api stays down.
+--
+-- Release coupling is ONE-WAY: the api image of THIS release does not touch
+-- the column, so it runs on both shapes. The PREVIOUS api image (stages 10–11)
+-- selects it on every vehicle read (Prisma names each scalar column) and fails
+-- with "column does not exist" (P2022) on a DB without it. In a normal deploy
+-- the new image runs `migrate deploy` in its own CMD, right before it serves.
+-- If the old container still serves while the new one migrates, its vehicle
+-- reads fail until it is replaced. A rollback to an older SHA must put the
+-- column back first (below).
+--
+-- ── Pre-flight on prod — read-only, RIGHT BEFORE the deploy ────────────────
+-- (via preprod-parity-agent, rows in docs/27). The migration does not need
+-- clean data. These queries show what the drop throws away. They read the
+-- column, so run them on the OLD schema and SAVE THE OUTPUT (after the
+-- deploy, the backup is the only other copy).
+-- WS = E' \t\n\r\f\x0B', as in 20261104130000.
+--
+-- PF-12.1 = PD-4 of 20261104130000 — a mounted device whose number differs
+-- from its vehicle's column (the stage-10 dual-write keeps it at 0) — 0 rows:
+--
+--   SELECT d.number, v."plateNumber", v."gpsMobilePhone"
+--     FROM "gps_devices" d JOIN "vehicles" v ON v.id = d."vehicleId"
+--    WHERE d.number IS DISTINCT FROM btrim(v."gpsMobilePhone", E' \t\n\r\f\x0B');
+--
+-- PF-12.2 = PD-5 of 20261104130000 — a live vehicle with a real number but no
+-- device — 0 rows (prod after the 2026-11-05 deploy: 0):
+--
+--   SELECT v."plateNumber", c.company, v."gpsMobilePhone"
+--     FROM "vehicles" v JOIN "carriers" c ON c.id = v."carrierId"
+--    WHERE v."deletedAt" IS NULL
+--      AND btrim(v."gpsMobilePhone", E' \t\n\r\f\x0B') NOT IN ('', 'UNKNOWN')
+--      AND NOT EXISTS (SELECT 1 FROM "gps_devices" d WHERE d."vehicleId" = v.id)
+--    ORDER BY 3, 1;
+--
+-- PF-12.3 Full diff — every non-blank, non-'UNKNOWN' column value that is not
+-- byte-equal to the number of the vehicle's mounted device, soft-deleted
+-- vehicles included = every value this migration loses:
+--
+--   SELECT v.id, v."plateNumber", c.company, v.active,
+--          v."deletedAt" IS NOT NULL                              AS vehicle_deleted,
+--          v."gpsMobilePhone"                                     AS column_value,
+--          d.number                                               AS mounted_number,
+--          coalesce(btrim(v."gpsMobilePhone", E' \t\n\r\f\x0B') = d.number, false)
+--                                                                 AS equal_after_trim,
+--          EXISTS (SELECT 1 FROM "gps_devices" r
+--                   WHERE r."deletedAt" IS NULL
+--                     AND r.number = btrim(v."gpsMobilePhone", E' \t\n\r\f\x0B'))
+--                                                                 AS number_in_registry
+--     FROM "vehicles" v
+--     JOIN "carriers" c ON c.id = v."carrierId"
+--     LEFT JOIN "gps_devices" d ON d."vehicleId" = v.id AND d."deletedAt" IS NULL
+--    WHERE btrim(v."gpsMobilePhone", E' \t\n\r\f\x0B') NOT IN ('', 'UNKNOWN')
+--      AND v."gpsMobilePhone" IS DISTINCT FROM d.number
+--    ORDER BY vehicle_deleted, v."plateNumber";
+--
+-- Reading PF-12.3 (expected: 0 rows, or only soft-deleted vehicles from before
+-- stage 10):
+--   equal_after_trim = true      — only edge whitespace differs; nothing lost.
+--   vehicle_deleted AND number_in_registry
+--                                — the number survives as a registry device;
+--                                  only "this deleted vehicle once carried it"
+--                                  is lost. Acceptable.
+--   anything else (a live vehicle, or a number in no live device)
+--                                — a real loss. Report it to the owner BEFORE
+--                                  the deploy; fix it in the registry
+--                                  («Dodaj urządzenie» / mount) or keep the
+--                                  saved output as the record.
+-- NULL, '', whitespace-only and 'UNKNOWN' are not listed (no number). A
+-- mounted device with a NULL / stale column is not listed either: the drop
+-- loses nothing there (PF-12.1 shows it).
+--
+-- ── Post-deploy checks (staging, then prod) ─────────────────────────────────
+--
+-- PD-12.1. The column is gone — 0 rows:
+--
+--   SELECT column_name FROM information_schema.columns
+--    WHERE table_schema = current_schema() AND table_name = 'vehicles'
+--      AND column_name = 'gpsMobilePhone';
+--
+-- PD-12.2. Recorded once and finished — one row, finished_at set,
+-- rolled_back_at NULL, applied_steps_count 1:
+--
+--   SELECT migration_name, finished_at, rolled_back_at, applied_steps_count
+--     FROM "_prisma_migrations"
+--    WHERE migration_name = '20261105150000_drop_vehicle_gps_mobile_phone';
+--
+-- ── Rollback to the previous SHA WITHOUT a DB restore ───────────────────────
+-- ORDER: the reverse script FIRST, check PD-12.1 shows ONE row, THEN «Run
+-- workflow» on the previous SHA. One transaction — all or nothing:
+--
+--   BEGIN;
+--   ALTER TABLE "vehicles" ADD COLUMN "gpsMobilePhone" TEXT;
+--   UPDATE "vehicles" v SET "gpsMobilePhone" = d.number
+--     FROM "gps_devices" d
+--    WHERE d."vehicleId" = v.id AND d."deletedAt" IS NULL;
+--   DELETE FROM "_prisma_migrations"
+--    WHERE migration_name = '20261105150000_drop_vehicle_gps_mobile_phone';
+--   COMMIT;
+--
+-- It restores exactly what the stage-10/11 api dual-writes (the number of the
+-- mounted device, NULL without one); `updatedAt` is not touched. The PF-12.3
+-- values are NOT restored — they live only in the saved pre-flight output and
+-- the backup. The result equals the previous schema (`migrate diff` empty).
+-- Run it only on a DB where PD-12.1 shows 0 rows: ADD COLUMN fails on a DB
+-- that still has the column, and the transaction then applies nothing.
+--
+-- Why the DELETE is part of it — measured with Prisma 5.22 (the image's
+-- version) on a scratch DB, 2026-11-05:
+--   - `migrate deploy` of the PREVIOUS migrations folder ignores a
+--     "_prisma_migrations" row that has no folder: "No pending migrations to
+--     apply", exit 0, with the row or without it (`migrate status`: "Database
+--     schema is up to date!"). So the old image's CMD succeeds in EVERY case,
+--     including a skipped reverse script. Then the old api starts and every
+--     vehicle read fails (column does not exist), while `/health` (no DB
+--     access) stays green and the deploy does not catch it.
+--   - Row DELETED → the next forward deploy of this release re-applies the
+--     drop (clean; `migrate diff` empty afterwards).
+--   - Row KEPT → the next forward deploy says "No pending migrations" and
+--     SKIPS the drop. The column then stays for good as an unmaintained copy
+--     (drift: `migrate diff` against the schema shows the DROP COLUMN again).
+
+-- AlterTable
+ALTER TABLE "vehicles" DROP COLUMN "gpsMobilePhone";

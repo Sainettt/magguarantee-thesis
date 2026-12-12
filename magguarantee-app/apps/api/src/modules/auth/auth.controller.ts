@@ -9,34 +9,14 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
-
-// In NODE_ENV=test we crank up the per-endpoint throttle so e2e specs that
-// issue many sequential login attempts don't hit 429. Real values per
-// docs/13-api-design.md#rate-limiting:
-//   /auth/login        — 5 / min / IP
-//   /auth/verify-code  — 10 / min / IP
-//   /auth/resend-code  — 2 / min / IP
-const TEST_BYPASS = process.env.NODE_ENV === 'test';
-const RL = {
-  login: { limit: TEST_BYPASS ? 1_000 : 5, ttl: 60_000 },
-  verify: { limit: TEST_BYPASS ? 1_000 : 10, ttl: 60_000 },
-  resend: { limit: TEST_BYPASS ? 1_000 : 2, ttl: 60_000 },
-  // Password-management public endpoints (docs/13-api-design.md#rate-limiting,
-  // docs/15-auth-strategy.md#reset-flooding):
-  //   /auth/forgot-password    — ≈ login (5 / min / IP)
-  //   /auth/reset-password     — 10 / min / IP
-  //   /auth/resend-reset-code  — 2 / min / IP (cooldown also enforced in Redis)
-  forgot: { limit: TEST_BYPASS ? 1_000 : 5, ttl: 60_000 },
-  reset: { limit: TEST_BYPASS ? 1_000 : 10, ttl: 60_000 },
-  resendReset: { limit: TEST_BYPASS ? 1_000 : 2, ttl: 60_000 },
-} as const;
 
 import {
   ChangePasswordRequest,
   ForgotPasswordRequest,
   ForgotPasswordResponse,
+  GoogleLoginRequest,
+  GoogleLoginResponse,
   LoginRequest,
   LoginResponse,
   ResendCodeRequest,
@@ -50,6 +30,7 @@ import {
 } from '@magguarantee/shared';
 
 import { Audit } from '../../common/audit';
+import { toPermissionList } from '../../common/authz/effective-permissions';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { clientIp } from '../../common/utils/client-ip';
 import {
@@ -57,17 +38,26 @@ import {
   type AccessOnlyToken,
   type TokenPair,
 } from './auth.service';
+import type { AuthRequestContext } from './auth-security-log';
 import {
   COOKIE_ACCESS,
   COOKIE_REFRESH,
   REFRESH_COOKIE_PATH,
 } from './auth.constants';
+// Every public route below carries `@AuthRateLimit` — two buckets, IP +
+// identifier and an IP-wide ceiling (docs/13-api-design.md#rate-limiting);
+// numbers in auth-rate-limit.constants.ts. Regression guard:
+// auth.controller.throttle.spec.ts.
+import { AUTH_RATE_LIMITS as RL } from './auth-rate-limit.constants';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../config/env.schema';
+import { AuthRateLimit } from './decorators/auth-rate-limit.decorator';
+import { AuthenticatedOnly } from './decorators/authenticated-only.decorator';
 import { Public } from './decorators/public.decorator';
 import { CurrentUser, type AuthUser } from './decorators/current-user.decorator';
 import { JwtRefreshGuard } from './guards/jwt-refresh.guard';
 import type { RefreshRequestData } from './strategies/jwt-refresh.strategy';
+import { LiveTopic, NoLiveTopic } from '../live/live-topic.decorator';
 
 @Controller('auth')
 export class AuthController {
@@ -80,21 +70,26 @@ export class AuthController {
 
   @Public()
   @Post('login')
+  @NoLiveTopic('password step only issues a 2FA challenge (Redis); nothing a staff screen shows')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: RL.login })
+  @AuthRateLimit(RL.login, 'login')
   async login(
     @Body(new ZodValidationPipe(LoginRequest))
     body: LoginRequest,
+    @Req() req: Request,
   ): Promise<LoginResponse> {
-    return this.auth.login(body.login, body.password);
+    // The context only feeds the refused-attempt log and the lockout audit row;
+    // the response stays identical for every failure (anti-enumeration).
+    return this.auth.login(body.login, body.password, this.requestContext(req));
   }
 
   // ── POST /auth/verify-code ───────────────────────────
 
   @Public()
   @Post('verify-code')
+  @NoLiveTopic('sign-in: last-login and lockout counters are not shown on any staff screen')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: RL.verify })
+  @AuthRateLimit(RL.verify, 'sessionToken')
   async verify(
     @Body(new ZodValidationPipe(VerifyCodeRequest))
     body: VerifyCodeRequest,
@@ -110,25 +105,67 @@ export class AuthController {
     return { user };
   }
 
+  // ── POST /auth/google ────────────────────────────────
+
+  /**
+   * Google sign-in for myfloat employees (docs/24 трек A).
+   *
+   * Deliberately shaped exactly like `/auth/verify-code`: same cookies, same
+   * `{ user }` body, same `@Public()` + throttle treatment. That is what lets
+   * the web client reuse its entire post-login path — downstream, the two are
+   * the same event.
+   *
+   * No `@Audit()` here, like every other public auth route — and it must stay
+   * that way (`auth.controller.audit.spec.ts`). The interceptor attributes the
+   * row to `req.user`; a public route has none, so it falls back to
+   * `actor: 'system'`, which `AuditWriter` refuses for a non-`system.` action:
+   * every successful sign-in ended in a 500. Its ambient transaction also
+   * rolled back the `system.*` refusal rows (deprovision, access denied)
+   * whenever the handler then threw a 403. `AuthService` and
+   * `DirectoryService` write their rows themselves, on the root client,
+   * attributed to the person who signed in.
+   */
+  @Public()
+  @Post('google')
+  @LiveTopic('user') // provisions / syncs the account: name, role, lider, «Synchronizacja» on the Użytkownicy list
+  @HttpCode(HttpStatus.OK)
+  @AuthRateLimit(RL.google, 'none')
+  async google(
+    @Body(new ZodValidationPipe(GoogleLoginRequest))
+    body: GoogleLoginRequest,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<GoogleLoginResponse> {
+    const { user, tokens } = await this.auth.loginWithGoogle(
+      body.idToken,
+      this.requestContext(req),
+    );
+    this.setAuthCookies(res, tokens);
+    return { user };
+  }
+
   // ── POST /auth/resend-code ───────────────────────────
 
   @Public()
   @Post('resend-code')
+  @NoLiveTopic('re-sends the 2FA code: Redis + mail queue only')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: RL.resend })
+  @AuthRateLimit(RL.resend, 'sessionToken')
   async resend(
     @Body(new ZodValidationPipe(ResendCodeRequest))
     body: ResendCodeRequest,
+    @Req() req: Request,
   ): Promise<ResendCodeResponse> {
-    return this.auth.resendCode(body.sessionToken);
+    return this.auth.resendCode(body.sessionToken, this.requestContext(req));
   }
 
   // ── POST /auth/forgot-password ───────────────────────
 
   @Public()
   @Post('forgot-password')
+  @NoLiveTopic('reset code in Redis + mail queue, no row changes')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: RL.forgot })
+  @AuthRateLimit(RL.forgot, 'login')
   async forgotPassword(
     @Body(new ZodValidationPipe(ForgotPasswordRequest))
     body: ForgotPasswordRequest,
@@ -141,18 +178,22 @@ export class AuthController {
 
   @Public()
   @Post('reset-password')
+  @NoLiveTopic('password hash only — not shown on any screen')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Throttle({ default: RL.reset })
+  @AuthRateLimit(RL.reset, 'sessionToken')
   async resetPassword(
     @Body(new ZodValidationPipe(ResetPasswordRequest))
     body: ResetPasswordRequest,
+    @Req() req: Request,
   ): Promise<void> {
     // Does NOT auto-login — the user returns to /login. All refresh tokens for
-    // the user are revoked inside the service.
+    // the user are revoked inside the service, which also writes the
+    // `resetPassword` audit row (public route — no @Audit, see `google`).
     await this.auth.resetPassword(
       body.sessionToken,
       body.code,
       body.newPassword,
+      this.requestContext(req),
     );
   }
 
@@ -160,18 +201,27 @@ export class AuthController {
 
   @Public()
   @Post('resend-reset-code')
+  @NoLiveTopic('re-sends the reset code: Redis + mail queue only')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: RL.resendReset })
+  @AuthRateLimit(RL.resendReset, 'sessionToken')
   async resendResetCode(
     @Body(new ZodValidationPipe(ResendResetCodeRequest))
     body: ResendResetCodeRequest,
+    @Req() req: Request,
   ): Promise<ResendCodeResponse> {
-    return this.auth.resendResetCode(body.sessionToken);
+    return this.auth.resendResetCode(
+      body.sessionToken,
+      this.requestContext(req),
+    );
   }
 
   // ── POST /auth/change-password (authenticated) ───────
 
   @Post('change-password')
+  @NoLiveTopic('password hash and the forced-change flag — not shown on any staff screen')
+  @AuthenticatedOnly(
+    'Self-service and the forced change gate (mustChangePassword) — must work for every role.',
+  )
   @HttpCode(HttpStatus.OK)
   @Audit({
     action: 'changePassword',
@@ -200,10 +250,15 @@ export class AuthController {
 
   // ── POST /auth/refresh ───────────────────────────────
 
+  // `@AuthRateLimit` stays BELOW `@UseGuards(JwtRefreshGuard)`: decorators
+  // apply bottom-up, so its guard runs first and a flood of bad tokens is
+  // counted before any of them is verified.
   @Public()
   @UseGuards(JwtRefreshGuard)
   @Post('refresh')
+  @NoLiveTopic('token rotation — session plumbing')
   @HttpCode(HttpStatus.OK)
+  @AuthRateLimit(RL.refresh, 'refreshCookie')
   async refresh(
     @Req() req: Request & { user: RefreshRequestData },
     @Res({ passthrough: true }) res: Response,
@@ -219,7 +274,11 @@ export class AuthController {
 
   // ── POST /auth/logout ────────────────────────────────
 
+  // No @Audit: the service audits (best-effort, after revoking) so a failed
+  // audit write can never keep the session alive or the cookies set.
   @Post('logout')
+  @NoLiveTopic('revokes the session — session plumbing')
+  @AuthenticatedOnly('Every signed-in user may end their own session.')
   @HttpCode(HttpStatus.NO_CONTENT)
   async logout(
     @Req() req: Request,
@@ -228,13 +287,14 @@ export class AuthController {
     const cookies = (req as Request & { cookies?: Record<string, string> })
       .cookies;
     const raw = cookies?.[COOKIE_REFRESH];
-    await this.auth.logout(raw);
+    await this.auth.logout(raw, this.requestContext(req));
     this.clearAuthCookies(res);
   }
 
   // ── GET /auth/me ─────────────────────────────────────
 
   @Get('me')
+  @AuthenticatedOnly('Every signed-in user reads their own session profile.')
   async me(@CurrentUser() user: AuthUser): Promise<UserDto> {
     return {
       id: user.sub,
@@ -243,6 +303,18 @@ export class AuthController {
       name: user.name,
       role: user.role,
       mustChangePassword: user.mustChangePassword,
+      // DB-sourced by JwtAccessStrategy (docs/28); absent only on hand-built
+      // AuthUser fixtures.
+      lider: user.lider ?? false,
+      // docs/25 B4 — the set the guards of THIS request use, serialised (not
+      // recomputed): whatever PermissionsGuard admitted is what the web sees.
+      // B6 overrides are already in it (JwtAccessStrategy).
+      permissions: toPermissionList(user.permissions),
+      // docs/25 B6 (Q2) — przewoznik only; null without a query otherwise.
+      carrierId: await this.auth.ownCarrierId(user.sub, user.role),
+      // T3 (2026-11-13) — dyspozytor only (names for the km-board subtitle and
+      // the «Zespół» column); `[]` without a query otherwise.
+      teams: await this.auth.ownTeams(user.sub, user.role),
     };
   }
 
@@ -308,10 +380,7 @@ export class AuthController {
     });
   }
 
-  private requestContext(req: Request): {
-    ipAddress?: string;
-    userAgent?: string;
-  } {
+  private requestContext(req: Request): AuthRequestContext {
     const ua = req.headers['user-agent'];
     return {
       // See common/utils/client-ip.ts for why this must NOT parse

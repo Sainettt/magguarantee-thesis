@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { PrismaService } from '../../prisma/prisma.service';
+import { DISPATCHER_MEMBERS_SELECT, dispatchersOf } from '../../teams/team-roster.select';
 
 /**
  * The delegation projection the chat notifier needs: departure / return fields
@@ -18,11 +19,12 @@ export interface ChatWyjazdRow {
   /** `Vehicle.sideNumber` (NrBoczny) — nullable; formatter omits when blank. */
   sideNumber: string | null;
   /**
-   * `Vehicle.gpsMobilePhone` — tracker device id. Nullable in the schema (not
-   * every vehicle carries a device); the formatter omits the ZESTAW segment
-   * when it is null/blank.
+   * The number of the GPS device mounted in the vehicle — the registry
+   * «Urządzenia GPS» (`Vehicle.gpsDevice.number`, docs/31 stage 10; history:
+   * the old vehicle column `gpsMobilePhone` was dropped in stage 12). `null`
+   * without a device; the formatter then omits the ZESTAW segment.
    */
-  gpsMobilePhone: string | null;
+  gpsDeviceNumber: string | null;
   /** `Delegation.driverNameSnapshot` — null when not snapshotted at submit. */
   driverNameSnapshot: string | null;
   /** `Delegation.driverPhoneSnapshot` — null when not snapshotted at submit. */
@@ -40,13 +42,19 @@ export interface ChatWyjazdRow {
   plannedReturnAt: Date;
   returnCountry: string;
   returnPostalCode: string;
-  /** `Vehicle.planner.name` — null when no planner assigned or name unset. */
+  /**
+   * `Delegation.planner.name` — the planista of THIS trip's period (snapshot,
+   * docs/29 §3.3), not the vehicle's current planista. At `add()` time they
+   * are the same person; the snapshot keeps the message right even if the job
+   * runs after a transfer. Null when the trip has no planista or name unset.
+   */
   planistaName: string | null;
   /**
-   * Phase 11 — every dispatcher name on the vehicle's dispatch TEAM
-   * (`Vehicle.dispatchTeam.dispatchers[].name`). Empty when the vehicle is
-   * unassigned or the team has no members. Individual nulls are preserved here
-   * (the formatter drops blanks). Replaces the single `dyspozytorName`.
+   * Phase 11 — every dispatcher name on the vehicle's dispatch TEAM (its
+   * `team_members` kind=dyspozytor rows since T3, by login). Empty when the
+   * vehicle is unassigned or the team has no dispatchers. Individual nulls are
+   * preserved here (the formatter drops blanks). Replaces the single
+   * `dyspozytorName`.
    */
   dyspozytorNames: (string | null)[];
   /** `Carrier.opiekun.name` — null when name unset (opiekun is always present). */
@@ -64,10 +72,11 @@ export class ChatRepository {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * Fetch the wyjazd context for one delegation. Pulls the planner name + the
-   * dispatch TEAM's dispatcher names off the vehicle relation and the opiekun
-   * name off the carrier relation in a single query. Returns `null` if the
-   * delegation is gone (the processor treats that as a skip).
+   * Fetch the wyjazd context for one delegation. Pulls the planista name off
+   * the trip's own snapshot (docs/29), the dispatch TEAM's dispatcher names off
+   * the vehicle relation and the opiekun name off the carrier relation in a
+   * single query. Returns `null` if the delegation is gone (the processor
+   * treats that as a skip).
    */
   async findWyjazdRow(delegationId: string): Promise<ChatWyjazdRow | null> {
     const row = await this.prisma.tx.delegation.findFirst({
@@ -86,20 +95,16 @@ export class ChatRepository {
           select: { firstName: true, lastName: true, phone: true },
         },
         trailer: { select: { plateNumber: true } },
+        // docs/29 — the trip's own planista (snapshot).
+        planner: { select: { name: true } },
         vehicle: {
           select: {
             plateNumber: true,
             sideNumber: true,
-            gpsMobilePhone: true,
-            planner: { select: { name: true } },
-            dispatchTeam: {
-              select: {
-                dispatchers: {
-                  select: { name: true },
-                  orderBy: { login: 'asc' },
-                },
-              },
-            },
+            // docs/31 stage 10 — the registry is the source of the number.
+            gpsDevice: { select: { number: true } },
+            // T3 — the dispatcher roster is `team_members` (kind=dyspozytor).
+            dispatchTeam: { select: { members: DISPATCHER_MEMBERS_SELECT } },
           },
         },
         carrier: {
@@ -115,7 +120,7 @@ export class ChatRepository {
       plateNumber: row.vehicle?.plateNumber ?? '',
       trailerPlate: row.trailer?.plateNumber ?? '',
       sideNumber: row.vehicle?.sideNumber ?? null,
-      gpsMobilePhone: row.vehicle?.gpsMobilePhone ?? null,
+      gpsDeviceNumber: row.vehicle?.gpsDevice?.number ?? null,
       driverNameSnapshot: row.driverNameSnapshot,
       driverPhoneSnapshot: row.driverPhoneSnapshot,
       driverFirstName: row.driver?.firstName ?? '',
@@ -127,9 +132,8 @@ export class ChatRepository {
       plannedReturnAt: row.plannedReturnAt,
       returnCountry: row.returnCountry,
       returnPostalCode: row.returnPostalCode,
-      planistaName: row.vehicle?.planner?.name ?? null,
-      dyspozytorNames:
-        row.vehicle?.dispatchTeam?.dispatchers.map((d) => d.name) ?? [],
+      planistaName: row.planner?.name ?? null,
+      dyspozytorNames: dispatchersOf(row.vehicle?.dispatchTeam?.members).map((d) => d.name),
       opiekunName: row.carrier?.opiekun?.name ?? null,
     };
   }

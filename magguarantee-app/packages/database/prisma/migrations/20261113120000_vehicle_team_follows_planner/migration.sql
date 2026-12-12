@@ -1,0 +1,159 @@
+-- vehicle_team_follows_planner — stage T2 «Teams — команда машины идёт за
+-- planistą» (package of 2026-11-12). docs/12 «Vehicle.dispatchTeamId»
+-- («Пересмотрено 2026-11-13, T2»), docs/04 «Team».
+--
+-- User decision (package of 2026-11-12): from T2 a vehicle's team
+-- ("vehicles"."dispatchTeamId") is STRICTLY the team of its planista — the team
+-- whose planiści roster ("team_members", kind 'planista') holds
+-- "vehicles"."plannerId" — provided that team is ACTIVE ("teams"."active").
+-- A planista without a team, or whose team is inactive, counts as «no team»:
+-- his vehicles keep whatever team they have and the team stays a manual choice.
+-- From this release the api maintains the field itself (vehicle create, an
+-- approved planista transfer, a change of the planiści roster). For vehicles
+-- that already exist the user confirmed «the planista's team wins» — this
+-- migration applies that ONCE to the existing rows.
+--
+-- Visible effect of a moved vehicle: the dispatchers of the planista's team now
+-- see it (fleet, delegations, GPS, km — the dyspozytor scopes read
+-- "dispatchTeamId" live), the dispatchers of the old team stop seeing it.
+-- Delegations carry no team snapshot, so they follow the vehicle.
+--
+-- Expected result: if T1 (20261112160000_team_members) and T2 ship in ONE
+-- release, "team_members" is still empty when this runs → UPDATE 0 (the api
+-- then aligns vehicles as the admin fills the rosters). If T1 reached the
+-- database earlier and the admin already entered planiści, rows really move —
+-- that is why the pre-check report below is shown to the user BEFORE the deploy.
+--
+-- DATA ONLY — no DDL, `prisma migrate diff` stays empty (schema.prisma changed
+-- only in comments). One UPDATE on "vehicles", column "dispatchTeamId" only. A
+-- vehicle is CHANGED when all of these hold:
+--   * its "plannerId" has a 'planista' row in "team_members";
+--   * that team is active;
+--   * the vehicle is not soft-deleted ("deletedAt" IS NULL). "active" is NOT a
+--     filter: a deactivated vehicle keeps its planista and team, and its later
+--     reactivation must not bring back a stale team;
+--   * its "dispatchTeamId" differs from the planista's team (NULL included —
+--     IS DISTINCT FROM).
+-- Deterministic: the partial unique "TeamMember_planista_one_team_key" allows
+-- at most one 'planista' row per user, so a vehicle joins at most one team.
+-- The planista's own "users"."active" / "deletedAt" is not checked — the rule
+-- is the roster row, the same as in the api.
+--
+-- NOT touched:
+--   * vehicles without a planista ("plannerId" IS NULL);
+--   * vehicles whose planista has no team, or whose team is inactive — they
+--     keep their current team (NULL or an inactive one included);
+--   * soft-deleted vehicles (re-deriving the team on restore is the api's job);
+--   * every other column of "vehicles", incl. "updatedAt" (a data-migration
+--     write, not a user edit — same as 20261029120000 / 20261106120000 /
+--     20261112150000); nothing goes to audit_log, the saved pre-check output is
+--     the record of what moved;
+--   * "team_members", "teams", "users"."teamId" (the dispatcher roster until
+--     T3), delegations, and the scope rules themselves (a dyspozytor still sees
+--     the vehicles of his team — only WHICH team a vehicle is in changes).
+--
+-- Idempotent: the last WHERE condition skips aligned rows, a re-run is
+-- UPDATE 0. Runs in Postgres' implicit transaction (no BEGIN / COMMIT). Safe
+-- on a filled database: the new value comes from "team_members"."teamId",
+-- which is itself an FK to "teams", so the FK "vehicles_dispatchTeamId_fkey"
+-- cannot fail; only the changed vehicle rows are row-locked.
+--
+-- ── Rollback ────────────────────────────────────────────────────────────────
+-- * Rolling the api back to the T1 image needs no DB step: under T1 any team on
+--   a vehicle is valid, the moved vehicles simply stay in the planista's team.
+-- * Putting the moved vehicles back into their old teams (only together with
+--   the api rollback — under the T2 api it breaks the rule): run the statements
+--   produced by pre-check query 4, saved before the deploy. Each one is guarded
+--   by the new team, so a vehicle changed since the deploy is skipped.
+--
+-- ── Pre-check on prod — read-only, BEFORE the deploy ────────────────────────
+-- (via preprod-parity-agent, a row in docs/27). Show 2 and 3 to the user and
+-- save all four outputs. Rows of 2 = the "5 moves" count of 1 = sum of 3 =
+-- rows of 4 = the UPDATE count of this migration.
+--
+-- 1. Overview of live vehicles by state (context: who stays manual):
+--
+--   SELECT CASE
+--            WHEN v."plannerId" IS NULL                              THEN '1 no planista'
+--            WHEN m."teamId" IS NULL                                 THEN '2 planista without team'
+--            WHEN NOT t."active"                                     THEN '3 planista team inactive'
+--            WHEN v."dispatchTeamId" IS NOT DISTINCT FROM m."teamId" THEN '4 aligned'
+--            ELSE '5 moves'
+--          END      AS state,
+--          count(*) AS vehicles
+--     FROM "vehicles" v
+--     LEFT JOIN "team_members" m ON m."userId" = v."plannerId" AND m."kind" = 'planista'
+--     LEFT JOIN "teams" t        ON t."id" = m."teamId"
+--    WHERE v."deletedAt" IS NULL
+--    GROUP BY 1
+--    ORDER BY 1;
+--
+-- 2. The divergence report — every vehicle this migration moves:
+--
+--   SELECT v."id"                                                        AS vehicle_id,
+--          v."plateNumber"                                               AS plate,
+--          coalesce(cu."name", c."company", cu."login")                  AS carrier,
+--          p."login"                                                     AS planista,
+--          coalesce(ot."name" || CASE WHEN ot."active" THEN '' ELSE ' (inactive)' END,
+--                   '(none)')                                            AS team_now,
+--          nt."name"                                                     AS team_planista,
+--          v."active"                                                    AS vehicle_active
+--     FROM "vehicles" v
+--     JOIN "team_members" m ON m."userId" = v."plannerId" AND m."kind" = 'planista'
+--     JOIN "teams" nt       ON nt."id" = m."teamId" AND nt."active"
+--     JOIN "users" p        ON p."id" = v."plannerId"
+--     JOIN "carriers" c     ON c."id" = v."carrierId"
+--     JOIN "users" cu       ON cu."id" = c."userId"
+--     LEFT JOIN "teams" ot  ON ot."id" = v."dispatchTeamId"
+--    WHERE v."deletedAt" IS NULL
+--      AND v."dispatchTeamId" IS DISTINCT FROM m."teamId"
+--    ORDER BY team_now, team_planista, carrier, plate;
+--
+-- 3. Summary by team pair — how many vehicles move from where to where:
+--
+--   SELECT coalesce(ot."name" || CASE WHEN ot."active" THEN '' ELSE ' (inactive)' END,
+--                   '(none)') AS team_now,
+--          nt."name"          AS team_planista,
+--          count(*)           AS vehicles
+--     FROM "vehicles" v
+--     JOIN "team_members" m ON m."userId" = v."plannerId" AND m."kind" = 'planista'
+--     JOIN "teams" nt       ON nt."id" = m."teamId" AND nt."active"
+--     LEFT JOIN "teams" ot  ON ot."id" = v."dispatchTeamId"
+--    WHERE v."deletedAt" IS NULL
+--      AND v."dispatchTeamId" IS DISTINCT FROM m."teamId"
+--    GROUP BY 1, 2
+--    ORDER BY 1, 2;
+--
+-- 4. Rollback statements (save them; run only for a rollback, see above):
+--
+--   SELECT format('UPDATE "vehicles" SET "dispatchTeamId" = %L WHERE "id" = %L AND "dispatchTeamId" = %L;',
+--                 v."dispatchTeamId", v."id", m."teamId")
+--     FROM "vehicles" v
+--     JOIN "team_members" m ON m."userId" = v."plannerId" AND m."kind" = 'planista'
+--     JOIN "teams" nt       ON nt."id" = m."teamId" AND nt."active"
+--    WHERE v."deletedAt" IS NULL
+--      AND v."dispatchTeamId" IS DISTINCT FROM m."teamId"
+--    ORDER BY v."id";
+--
+-- ── Post-deploy check (staging, then prod) ──────────────────────────────────
+-- Expected 0. Then re-run pre-check 1: "5 moves" is gone and its count is added
+-- to "4 aligned"; states 1–3 keep their counts. A non-zero result (a roster changed
+-- through the old api during the deploy window) — re-run the UPDATE below by
+-- hand, it is idempotent.
+--
+--   SELECT count(*)
+--     FROM "vehicles" v
+--     JOIN "team_members" m ON m."userId" = v."plannerId" AND m."kind" = 'planista'
+--     JOIN "teams" t        ON t."id" = m."teamId" AND t."active"
+--    WHERE v."deletedAt" IS NULL
+--      AND v."dispatchTeamId" IS DISTINCT FROM m."teamId";
+
+UPDATE "vehicles" AS v
+   SET "dispatchTeamId" = m."teamId"
+  FROM "team_members" AS m
+  JOIN "teams" AS t ON t."id" = m."teamId"
+ WHERE m."userId" = v."plannerId"
+   AND m."kind" = 'planista'
+   AND t."active" = true
+   AND v."deletedAt" IS NULL
+   AND v."dispatchTeamId" IS DISTINCT FROM m."teamId";

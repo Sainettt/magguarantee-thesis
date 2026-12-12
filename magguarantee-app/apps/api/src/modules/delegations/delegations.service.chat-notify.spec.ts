@@ -26,6 +26,7 @@ import { TrailersRepository } from '../trailers/trailers.repository';
 import { VehiclesRepository } from '../vehicles/vehicles.repository';
 import { DelegationsRepository } from './delegations.repository';
 import { DelegationsService } from './delegations.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
 
 const CARRIER_ID = 'carrier-1';
 const CARRIER_USER = 'user-1';
@@ -34,14 +35,13 @@ const NEW_DELEGATION_ID = 'deleg-new';
 const CARRIER_EMAIL = 'przewoznik@example.com';
 
 function authCarrier(): AuthUser {
-  return {
+  return makeAuthUser('przewoznik', {
     sub: CARRIER_USER,
     login: 'pwz',
     email: CARRIER_EMAIL,
     name: 'Carrier',
-    role: 'przewoznik',
     mustChangePassword: false,
-  };
+  });
 }
 
 function submitDto(): SubmitDelegationDto {
@@ -65,6 +65,8 @@ function readyState(): CarrierReadiness {
     hasTrailer: true,
     hasDriver: true,
     incompleteFleet: false,
+    pendingData: false,
+    pendingFleet: false,
     ready: true,
   };
 }
@@ -75,12 +77,14 @@ function readyState(): CarrierReadiness {
  * self-bypasses (see `_assertDepartureNotInPast`) and the fixture dates stay
  * stable over time.
  */
-function makeService(opts: { chatThrows?: boolean } = {}) {
+function makeService(
+  opts: { chatThrows?: boolean; vehicle?: Record<string, unknown> | null } = {},
+) {
   const delegations = {
     create: jest.fn(async (data: Record<string, unknown>) => ({
       id: NEW_DELEGATION_ID,
       ...data,
-      vehicle: null,
+      vehicle: opts.vehicle ?? null,
       trailer: null,
       driver: null,
       carrier: null,
@@ -102,10 +106,12 @@ function makeService(opts: { chatThrows?: boolean } = {}) {
     findActiveByVehicle: jest.fn(async () => null),
     findActiveByTrailer: jest.fn(async () => null),
     findActiveByDriver: jest.fn(async () => null),
+    // docs/33 §4.5 — no AppConfig rows → the shared 48 h default.
+    findAppConfigValues: jest.fn(async () => new Map<string, string>()),
   } as unknown as DelegationsRepository;
 
   const carriers = {
-    list: jest.fn(async () => [{ id: CARRIER_ID, userId: CARRIER_USER }]),
+    findIdByUserId: jest.fn(async (userId: string) => (userId === CARRIER_USER ? CARRIER_ID : null)),
   } as unknown as CarriersRepository;
 
   const vehicles = {
@@ -114,6 +120,7 @@ function makeService(opts: { chatThrows?: boolean } = {}) {
       carrierId: CARRIER_ID,
       plateNumber: 'PL123',
       active: true,
+      pendingFields: [],
     })),
   } as unknown as VehiclesRepository;
 
@@ -125,6 +132,7 @@ function makeService(opts: { chatThrows?: boolean } = {}) {
       lastName: 'Kowalski',
       phone: '111',
       active: true,
+      pendingFields: [],
     })),
   } as unknown as DriversRepository;
 
@@ -133,6 +141,8 @@ function makeService(opts: { chatThrows?: boolean } = {}) {
       id: 'trl-1',
       carrierId: CARRIER_ID,
       plateNumber: 'TR1',
+      active: true,
+      pendingFields: [],
     })),
   } as unknown as TrailersRepository;
 
@@ -222,6 +232,18 @@ describe('DelegationsService.add — wyjazd notifications', () => {
     // would let it render as "Przewoźnik X zgłosił nowy wyjazd".
     expect(props).not.toHaveProperty('forCarrier');
     expect(props).not.toHaveProperty('carrierName');
+  });
+
+  it('passes the tractor side number next to the plate (docs/32 — the mail names it «PL123 · 117»)', async () => {
+    const { service, announcedSpy } = makeService({
+      vehicle: { id: 'veh-1', plateNumber: 'PL123', sideNumber: '117' },
+    });
+
+    await service.add(authCarrier(), submitDto());
+    await flushMicrotasks();
+
+    const [, props] = announcedSpy.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(props).toMatchObject({ plateNumber: 'PL123', sideNumber: '117' });
   });
 
   it('does not read the opiekun address at all', async () => {

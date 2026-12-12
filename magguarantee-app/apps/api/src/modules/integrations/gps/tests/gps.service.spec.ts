@@ -9,6 +9,7 @@ import {
   type GpsScope,
 } from '../gps.repository';
 import type { GpsPosition, GpsProvider, GpsVehicleRef } from '../gps.types';
+import { makeAuthUser } from '../../../../common/testing/make-auth-user';
 
 // ─── Test doubles ────────────────────────────────────────────
 
@@ -83,17 +84,16 @@ class StubProvider implements GpsProvider {
 function authUser(
   role: AuthUser['role'],
   sub = 'u-1',
-  teamId: string | null = null,
+  teamIds: readonly string[] = [],
 ): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'tester',
     email: 't@example.com',
     name: 'Tester',
-    role,
     mustChangePassword: false,
-    teamId,
-  };
+    teamIds,
+  });
 }
 
 function makeFix(overrides: Partial<GpsPosition> = {}): GpsPosition {
@@ -197,22 +197,26 @@ describe('GpsService.getOne', () => {
   // ── ownership matrix ────────────────────────────────────
 
   it.each([
-    // [role, sub, teamId, allowed]. teamId is only consulted for dyspozytor
-    // (Phase 11 — GPS read is team-scoped, not per-user). pracownik intentionally
-    // omitted — narrow claims-only role with no GPS visibility (blocked upstream).
-    ['admin', 'u-other', null, true],
-    ['opiekun', 'op-1', null, true],
-    ['opiekun', 'op-9', null, false],
-    ['planista', 'pl-1', null, true],
-    ['planista', 'pl-9', null, false],
-    // Vehicle is on team-1: same team → allowed; other team / no team → 403.
-    ['dyspozytor', 'dy-1', 'team-1', true],
-    ['dyspozytor', 'dy-1', 'team-9', false],
-    ['dyspozytor', 'dy-1', null, false],
-    ['przewoznik', 'u-self', null, true],
-    ['przewoznik', 'u-other', null, false],
-  ] as Array<[AuthUser['role'], string, string | null, boolean]>)(
-    '%s/%s (team=%s) allowed=%s',
+    // [role, sub, teamIds, allowed]. teamIds is only consulted for dyspozytor
+    // (Phase 11 — GPS read is team-scoped, not per-user; several teams since
+    // T3). pracownik intentionally omitted — narrow claims-only role with no GPS
+    // visibility (blocked upstream).
+    ['admin', 'u-other', [], true],
+    ['opiekun', 'op-1', [], true],
+    ['opiekun', 'op-9', [], false],
+    ['planista', 'pl-1', [], true],
+    ['planista', 'pl-9', [], false],
+    // A planista's teams never widen his scope (only the dyspozytor reads them).
+    ['planista', 'pl-9', ['team-1'], false],
+    // Vehicle is on team-1: one of his teams → allowed; other team / no team → 403.
+    ['dyspozytor', 'dy-1', ['team-1'], true],
+    ['dyspozytor', 'dy-1', ['team-9', 'team-1'], true],
+    ['dyspozytor', 'dy-1', ['team-9'], false],
+    ['dyspozytor', 'dy-1', [], false],
+    ['przewoznik', 'u-self', [], true],
+    ['przewoznik', 'u-other', [], false],
+  ] as Array<[AuthUser['role'], string, string[], boolean]>)(
+    '%s/%s (teams=%j) allowed=%s',
     async (role, sub, teamId, allowed) => {
       const fix = makeFix({ vehicleId: VEHICLE_ID });
       const redis = makeRedis({
@@ -309,18 +313,25 @@ describe('GpsService.getMany', () => {
   });
 
   it.each([
-    // [role, sub, teamId, expectedScope]. dyspozytor scopes by TEAM (Phase 11),
-    // so its scope carries `teamId`, not `userId`. pracownik intentionally
-    // omitted — no GPS scope (blocked upstream by @Roles).
-    ['admin', 'u-x', null, { kind: 'all' }],
-    ['opiekun', 'op-x', null, { kind: 'opiekun', userId: 'op-x' }],
-    ['planista', 'pl-x', null, { kind: 'planista', userId: 'pl-x' }],
-    ['dyspozytor', 'dy-x', 'team-x', { kind: 'dyspozytor', teamId: 'team-x' }],
-    // Dyspozytor with no team → scope carries teamId: null (repo maps → 0 rows).
-    ['dyspozytor', 'dy-x', null, { kind: 'dyspozytor', teamId: null }],
-    ['przewoznik', 'pw-x', null, { kind: 'przewoznik', userId: 'pw-x' }],
-  ] as Array<[AuthUser['role'], string, string | null, GpsScope]>)(
-    'role=%s (team=%s) passes correct scope to repo',
+    // [role, sub, teamIds, expectedScope]. dyspozytor scopes by TEAMS (Phase
+    // 11, T3), so its scope carries `teamIds`, not `userId`. pracownik
+    // intentionally omitted — no GPS scope (blocked upstream by
+    // `@RequirePermission('gps.read')`).
+    ['admin', 'u-x', [], { kind: 'all' }],
+    ['opiekun', 'op-x', [], { kind: 'opiekun', userId: 'op-x' }],
+    ['planista', 'pl-x', ['team-x'], { kind: 'planista', userId: 'pl-x' }],
+    ['dyspozytor', 'dy-x', ['team-x'], { kind: 'dyspozytor', teamIds: ['team-x'] }],
+    [
+      'dyspozytor',
+      'dy-x',
+      ['team-x', 'team-y'],
+      { kind: 'dyspozytor', teamIds: ['team-x', 'team-y'] },
+    ],
+    // Dyspozytor with no team → scope carries teamIds: [] (repo maps → 0 rows).
+    ['dyspozytor', 'dy-x', [], { kind: 'dyspozytor', teamIds: [] }],
+    ['przewoznik', 'pw-x', [], { kind: 'przewoznik', userId: 'pw-x' }],
+  ] as Array<[AuthUser['role'], string, string[], GpsScope]>)(
+    'role=%s (teams=%j) passes correct scope to repo',
     async (role, sub, teamId, expected) => {
       const captured: GpsScope[] = [];
       const repo = makeRepo({

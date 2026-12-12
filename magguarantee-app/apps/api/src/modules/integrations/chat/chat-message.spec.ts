@@ -18,7 +18,7 @@ function baseCtx(overrides: Partial<WyjazdMessageContext> = {}): WyjazdMessageCo
     plateNumber: 'WX12345',
     trailerPlate: 'WT67890',
     sideNumber: '101',
-    gpsMobilePhone: '+48600100200',
+    gpsDeviceNumber: '4412 553 101',
     driverName: 'Jan Kowalski',
     driverPhone: '+48700200300',
     // 2026-03-15 09:30 UTC. Warsaw is UTC+1 in March → 10:30 local.
@@ -42,7 +42,7 @@ describe('formatWyjazdMessage', () => {
     const msg = formatWyjazdMessage(baseCtx());
     const lines = msg.split('\n');
     expect(lines).toHaveLength(6);
-    expect(lines[0]).toBe('ZESTAW: WX12345 / WT67890 / 101 / +48600100200');
+    expect(lines[0]).toBe('ZESTAW: WX12345 / WT67890 / 101 / 4412 553 101');
     expect(lines[1]).toBe('KIEROWCA: Jan Kowalski / +48700200300');
     expect(lines[2]).toBe('WYJAZD: 15/03/2026 10:30 / PL / 00-001');
     expect(lines[3]).toBe('ZJAZD: 20/03/2026 / DE / 10115');
@@ -55,15 +55,27 @@ describe('formatWyjazdMessage', () => {
   it('omits the sideNumber segment when null (no empty slot, no double slash)', () => {
     const msg = formatWyjazdMessage(baseCtx({ sideNumber: null }));
     const zestaw = msg.split('\n')[0];
-    expect(zestaw).toBe('ZESTAW: WX12345 / WT67890 / +48600100200');
+    expect(zestaw).toBe('ZESTAW: WX12345 / WT67890 / 4412 553 101');
     expect(zestaw).not.toContain('//');
   });
 
   it('omits the sideNumber segment when blank/whitespace', () => {
     const msg = formatWyjazdMessage(baseCtx({ sideNumber: '   ' }));
     const zestaw = msg.split('\n')[0];
-    expect(zestaw).toBe('ZESTAW: WX12345 / WT67890 / +48600100200');
+    expect(zestaw).toBe('ZESTAW: WX12345 / WT67890 / 4412 553 101');
     expect(zestaw).not.toContain('//');
+  });
+
+  it('omits the GPS device segment when the vehicle has no mounted device (docs/31 stage 10)', () => {
+    const msg = formatWyjazdMessage(baseCtx({ gpsDeviceNumber: null }));
+    const zestaw = msg.split('\n')[0];
+    expect(zestaw).toBe('ZESTAW: WX12345 / WT67890 / 101');
+    expect(zestaw).not.toContain('//');
+  });
+
+  it('keeps the inner spaces of the device number', () => {
+    const msg = formatWyjazdMessage(baseCtx({ sideNumber: null, gpsDeviceNumber: ' 4412 553 117 ' }));
+    expect(msg.split('\n')[0]).toBe('ZESTAW: WX12345 / WT67890 / 4412 553 117');
   });
 
   it('renders the driver name + phone resolved by the builder', () => {

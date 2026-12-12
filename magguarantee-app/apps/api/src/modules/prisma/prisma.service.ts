@@ -6,7 +6,10 @@ import {
   type Prisma,
 } from '@magguarantee/database';
 
-import { AuditContext } from '../../common/audit/audit-context';
+import {
+  AuditContext,
+  type AuditContextStore,
+} from '../../common/audit/audit-context';
 import { softDeleteExtension } from './soft-delete.extension';
 
 /**
@@ -17,7 +20,16 @@ import { softDeleteExtension } from './soft-delete.extension';
  */
 type ExtendedPrismaClient = ReturnType<typeof buildClient>;
 
+/** Prisma's interactive-transaction options (ms). */
+export interface InteractiveTransactionOptions {
+  maxWait?: number;
+  timeout?: number;
+}
+
 function buildClient() {
+  // Soft-delete must stay the LAST extension: its hard-delete escape hatch
+  // runs on `$parent`, the client one layer down (soft-delete.extension.ts,
+  // "Transactions").
   return prismaSingleton.$extends(softDeleteExtension());
 }
 
@@ -78,11 +90,56 @@ export class PrismaService implements OnModuleDestroy {
   /**
    * Pass-through to the extended client's $transaction. Matches the previous
    * Phase 1 signature so existing callers (AuthService) are unchanged.
+   * `options` — Prisma's interactive-transaction `maxWait` / `timeout` (ms);
+   * omitted → Prisma's defaults (2 s / 5 s).
    */
-  $transaction<T>(fn: (tx: PrismaClient) => Promise<T>): Promise<T> {
-    return (this.client.$transaction as unknown as (
+  $transaction<T>(
+    fn: (tx: PrismaClient) => Promise<T>,
+    options?: InteractiveTransactionOptions,
+  ): Promise<T> {
+    const run = this.client.$transaction as unknown as (
       cb: (tx: unknown) => Promise<T>,
-    ) => Promise<T>)(fn as unknown as (tx: unknown) => Promise<T>);
+      options?: InteractiveTransactionOptions,
+    ) => Promise<T>;
+    const cb = fn as unknown as (tx: unknown) => Promise<T>;
+    return options === undefined
+      ? run.call(this.client, cb)
+      : run.call(this.client, cb, options);
+  }
+
+  /**
+   * Runs `fn` inside ONE `$transaction` that is the ambient `tx` for every
+   * repository call made in `fn` (they all go through `this.tx`).
+   *
+   * For `@Audit({ manualTransaction: true })` routes that must keep network
+   * I/O (MinIO uploads) OUT of the transaction but still want several writes
+   * to commit atomically — the multipart carrier create / update stage the
+   * objects first, then write user + carrier + attachment rows here
+   * (docs/30 §5). Already inside an ambient transaction → `fn` simply joins it.
+   *
+   * The audit store of the request is kept: `before` / `metadata` / `action`
+   * written inside `fn` are copied back to it, so the interceptor still sees
+   * them when it writes the (standalone) audit row after the response.
+   */
+  async inTransaction<T>(fn: () => Promise<T>): Promise<T> {
+    const outer = AuditContext.current();
+    if (outer?.tx) return fn();
+    return this.$transaction(async (tx) => {
+      const store: AuditContextStore = {
+        ...(outer ?? { actor: 'system', ipAddress: null }),
+        tx: tx as unknown as Prisma.TransactionClient,
+      };
+      try {
+        return await AuditContext.run(store, fn);
+      } finally {
+        if (outer) {
+          outer.before = store.before;
+          outer.metadata = store.metadata;
+          outer.action = store.action;
+          outer.targetType = store.targetType;
+        }
+      }
+    });
   }
 
   async onModuleDestroy(): Promise<void> {

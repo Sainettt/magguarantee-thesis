@@ -20,11 +20,14 @@ import type { GuaranteeEpisodeDto } from '@magguarantee/shared';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorState } from '@/components/ui/ErrorState';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { VehicleLabel } from '@/components/vehicles/VehicleLabel';
 import { formatDateFull } from '@/lib/format/numbers';
+import type { QueryErrorProps } from '@/lib/query/queryErrorProps';
 import { cn } from '@/lib/utils';
 
-interface GuaranteeEpisodeHistoryProps {
+interface GuaranteeEpisodeHistoryProps extends Partial<QueryErrorProps> {
   items: GuaranteeEpisodeDto[];
   isLoading: boolean;
   /** True while a «Załaduj więcej» page is in flight. */
@@ -35,12 +38,12 @@ interface GuaranteeEpisodeHistoryProps {
   /** Opiekun drill-down only: show the fired-reminder micro-line (§12.7). */
   showReminders?: boolean;
   /**
-   * Opiekun drill-down only (§12.7): also render the internal `sideNumber` and
-   * the carrier name alongside the plate. Defaults **off** so the internal
-   * designation can never leak onto the carrier tab by omission — the carrier
-   * feed always shows `plateNumber` only.
+   * Opiekun drill-down only (§12.7): also render the carrier name next to the
+   * vehicle (noise on the carrier's own tab). The vehicle label itself — plate
+   * first, side number beside it — is the same for every viewer since
+   * 2026-11-05 (docs/32 D5); the former `showSideNumber` gate is gone.
    */
-  showSideNumber?: boolean;
+  showCarrierName?: boolean;
   className?: string;
 }
 
@@ -58,8 +61,9 @@ export function GuaranteeEpisodeHistory({
   hasMore = false,
   onLoadMore,
   showReminders = false,
-  showSideNumber = false,
+  showCarrierName = false,
   className,
+  ...errorProps
 }: GuaranteeEpisodeHistoryProps) {
   const t = useTranslations('guarantee.episodes');
   const tAnchor = useTranslations('guarantee.porozumienie');
@@ -72,6 +76,11 @@ export function GuaranteeEpisodeHistory({
         ))}
       </div>
     );
+  }
+
+  // Load failure ≠ «no violations» (a green check would be a false all-clear).
+  if (errorProps.isError && items.length === 0) {
+    return <ErrorState {...errorProps} className={className} />;
   }
 
   if (items.length === 0) {
@@ -98,19 +107,21 @@ export function GuaranteeEpisodeHistory({
             key={row.id}
             className="rounded-md border border-border bg-card px-3 py-2"
           >
-            {/* Header — identity + state pill. `plateNumber` always (mono);
-                the internal `sideNumber` + carrier name only on the opiekun
-                drill-down (`showSideNumber`), never on the carrier tab. */}
+            {/* Header — identity + state pill. The vehicle «WGM1234 · 117»
+                (plate first, every viewer); the carrier name
+                only on the opiekun drill-down (`showCarrierName`). */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="font-mono font-semibold text-text">
-                {row.plateNumber ?? '—'}
-                {showSideNumber && row.sideNumber ? (
-                  <span className="ml-1 font-sans font-normal text-text-sub">
-                    · {row.sideNumber}
-                  </span>
-                ) : null}
-              </span>
-              {showSideNumber && row.carrierName ? (
+              {row.plateNumber ? (
+                <VehicleLabel
+                  layout="inline"
+                  className="text-text"
+                  plateNumber={row.plateNumber}
+                  sideNumber={row.sideNumber}
+                />
+              ) : (
+                <span className="font-semibold text-text">—</span>
+              )}
+              {showCarrierName && row.carrierName ? (
                 <span className="text-xs text-text-sub">
                   {row.carrierName}
                 </span>

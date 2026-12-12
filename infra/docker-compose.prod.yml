@@ -1,38 +1,58 @@
-# MAGGuarantee — PRODUCTION stack.
+# MAGGuarantee — PRODUCTION stack (also the pre-prod on OVH).
 #
-# Build context for api/web is `../magguarantee-app` (relative to this file).
-# Env source of truth is `infra/.env`, built from `.env.prod.example`. Compose
-# auto-loads it (same directory) both for `${...}` interpolation here AND for
-# the `env_file:` directive on api — no `--env-file` flag needed.
+# Nothing is built on the server. Images come from GHCR, built once per commit by
+# GitHub Actions (.github/workflows/deploy.yml → Sainettt/infra templates):
+#   ghcr.io/sainettt/magguarantee-api:<IMAGE_TAG>  — one image for every environment
+#   ghcr.io/sainettt/magguarantee-web:<IMAGE_TAG>  — built PER environment: NEXT_PUBLIC_*
+#     are baked into the client bundle; their values are the variables of the GitHub
+#     Environment (staging / prod) and must equal the runtime values in `.env` below.
+# IMAGE_TAG is the moving environment tag (`staging` / `prod`), set in the stack's
+# Environment in Komodo. The deploy workflow moves it onto the immutable :<sha>
+# (web: :<sha>-<environment>) and asks Komodo to redeploy; Periphery pulls and
+# restarts. Rollback = run the workflow with the previous commit.
 #
-# Deploy on the VPS:
+# Env source of truth is the stack's Environment in Komodo, written to `.env` next
+# to this file (run directory `infra`). Compose auto-loads it both for `${...}`
+# interpolation here AND for the `env_file:` directive on api. Template:
+# `.env.prod.example`.
 #
-#   cd /opt/magguarantee/src
-#   git pull
-#   docker compose -f infra/docker-compose.prod.yml build
-#   docker compose -f infra/docker-compose.prod.yml run --rm -T api \
-#     node_modules/.bin/prisma migrate deploy --schema=prisma/schema.prisma < /dev/null
-#   docker compose -f infra/docker-compose.prod.yml up -d
+# Migrations run inside the api container before the server starts (CMD in
+# apps/api/Dockerfile) — always from the same image as the code, so the
+# "nothing to apply" trap of a stale image (incident 2026-05-14) cannot happen.
+# `up -d --wait` fails the deploy if api does not become healthy.
 #
-# Migrations run BEFORE `up -d` and AFTER `build` — the image bakes
-# prisma/migrations in at build time, so migrating against a stale image
-# silently reports "nothing to apply" (incident 2026-05-14).
+# By hand on the server (same project name as the Komodo stack, see its config):
+#   cd /etc/komodo/stacks/<stack>/infra
+#   docker compose -p <project> -f docker-compose.prod.yml --env-file .env pull
+#   docker compose -p <project> -f docker-compose.prod.yml --env-file .env up -d --no-build --wait
 #
-# One-time first deploy only, after the migrations:
-#   docker compose -f infra/docker-compose.prod.yml run --rm -T \
-#     -e SEED_ADMIN_PASSWORD='...' api node_modules/.bin/tsx prisma/seed.prod.ts < /dev/null
+# One-time first deploy only, after api has applied the migrations:
+#   docker compose ... run --rm -T -e SEED_ADMIN_PASSWORD='...' api \
+#     node_modules/.bin/tsx prisma/seed.prod.ts < /dev/null
 #
 # Required pre-step (one-time per VPS):
 #   docker network create proxy-net
+#   docker network create myfloat-internal   # Google SSO ↔ MAGSpace (docs/24)
 #
 # ── How this differs from docker-compose.staging.yml ─────────────────────────
 #   1. No mailhog — production sends through the Gmail API.
 #   2. api/web publish NO host ports; Caddy reaches them over `proxy-net`.
 #   3. web gets an explicit `environment:` instead of `env_file: .env`, so DB
 #      credentials, JWT secrets and the Gmail refresh token never enter the web
-#      container. It reads exactly three keys (verified against the source).
+#      container. It reads exactly four keys (verified against the source).
 #   4. Postgres runs with tuned memory settings (see the note on the service).
-#   5. Data paths come from the `.env` and must be absolute.
+#   5. Data paths come from the `.env` and must be absolute (staging now
+#      requires them explicitly too).
+#   6. This file never builds: `image:` from GHCR only. The staging file keeps
+#      `build:` for local smoke tests.
+#
+# Shared with staging: Redis `noeviction` (BullMQ), Postgres connection +
+# slow-statement logging, json-file logs rotated AND compressed on every service.
+
+# Fixed project name. Without it compose named the project after this file's
+# directory (`infra`), which is what `docker compose ls` showed on OVH until
+# 2026-10-13. Komodo passes the same name with `-p`; the two must agree.
+name: magguarantee
 
 services:
   postgres:
@@ -57,6 +77,18 @@ services:
     #   4 GB  → 256MB / 1GB    (below)
     #   8 GB  → 2GB   / 6GB
     #   16 GB → 4GB   / 12GB
+    #
+    # Logging (→ `docker compose logs postgres`, rotated below):
+    #   log_connections / log_disconnections — who connected from where and for
+    #     how long; the only trace of a direct DB session (SSH tunnel, psql)
+    #     that bypasses the api and its audit log. Expect a connection /
+    #     disconnection pair with host=[local] per pg_isready healthcheck
+    #     (every 10s) — noise, a few MB/day, well inside the rotation.
+    #   log_min_duration_statement=1000 — statements slower than 1s, with text.
+    #   log_parameter_max_length=0 — …but WITHOUT bind parameter values: Prisma
+    #     sends every value as a parameter, and a slow query on carriers/users
+    #     would otherwise print NIPs, bank accounts, emails and password hashes
+    #     into the container log.
     command: >
       postgres
       -c shared_buffers=256MB
@@ -64,6 +96,10 @@ services:
       -c work_mem=8MB
       -c maintenance_work_mem=128MB
       -c max_connections=50
+      -c log_connections=on
+      -c log_disconnections=on
+      -c log_min_duration_statement=1000
+      -c log_parameter_max_length=0
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U magguarantee']
       interval: 10s
@@ -76,15 +112,23 @@ services:
       options:
         max-size: '50m'
         max-file: '3'
+        compress: 'true'
 
   redis:
     image: redis:7-alpine
     container_name: magguarantee-redis
     restart: unless-stopped
+    # `noeviction` is REQUIRED by BullMQ (the email-send and chat-notify-wyjazd
+    # queues live here): under memory pressure an LRU policy silently deletes
+    # queue keys — jobs vanish, locks disappear, workers stall — and the same
+    # keyspace holds 2FA/reset codes, which would expire early. With noeviction
+    # a full Redis refuses writes with an OOM error instead: loud, visible in
+    # the api log, nothing lost. 256mb is far above this app's footprint; if it
+    # is ever hit, look for piled-up completed/failed jobs, don't switch back.
     command: >
       redis-server
       --maxmemory 256mb
-      --maxmemory-policy allkeys-lru
+      --maxmemory-policy noeviction
       --appendonly yes
     volumes:
       - ${REDIS_DATA:?REDIS_DATA required in .env — use an absolute path}:/data
@@ -102,6 +146,7 @@ services:
       options:
         max-size: '20m'
         max-file: '3'
+        compress: 'true'
 
   # Self-hosted object storage for attachment uploads (driver ID scans,
   # porozumienia, authorization screenshots). These are retained documents:
@@ -112,7 +157,13 @@ services:
   # keys in .env, then delete this service, `minio-init`, MINIO_DATA, and the
   # `minio-init` entry in api's `depends_on`.
   minio:
-    image: minio/minio:latest
+    # MinIO withdrew its community images from Docker Hub (2026-09) and Quay denies
+    # anonymous pulls, so `minio/minio:*` no longer pulls at all. This is the exact
+    # image that was running on OVH (RELEASE.2025-09-07T16-13-09Z), pushed from its
+    # local cache into our own GHCR on 2026-10-13. The MinIO community edition is
+    # unmaintained since 2025-10 — replacing it (Chainguard build, Garage, external
+    # S3) is an open decision; until then this pin never moves.
+    image: ghcr.io/sainettt/minio:RELEASE.2025-09-07T16-13-09Z
     container_name: magguarantee-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -140,11 +191,14 @@ services:
       options:
         max-size: '20m'
         max-file: '3'
+        compress: 'true'
 
   # One-shot: waits for MinIO, creates the bucket if missing, exits 0. `api`
   # waits for a successful completion so uploads never hit a missing bucket.
   minio-init:
-    image: minio/mc:latest
+    # Same story as `minio` above: the mc image that was running on OVH, mirrored into
+    # our GHCR on 2026-10-13 (upstream digest sha256:a7fe349e…).
+    image: ghcr.io/sainettt/mc:2026-10-13
     container_name: magguarantee-minio-init
     restart: 'no'
     depends_on:
@@ -163,18 +217,12 @@ services:
       options:
         max-size: '5m'
         max-file: '2'
+        compress: 'true'
 
   api:
-    # Built on the VPS, same as staging. Note that `build` here also compiles
-    # the web image below — on a small box the Next.js build is the memory
-    # hotspot, so make sure there is swap.
-    #
-    # To switch to prebuilt images from GHCR later (atomic rollback by tag
-    # swap), replace the `build:` block with:
-    #   image: ghcr.io/${GHCR_OWNER}/magguarantee-api:${API_TAG}
-    build:
-      context: ../magguarantee-app
-      dockerfile: apps/api/Dockerfile
+    # Prebuilt in GitHub Actions. IMAGE_TAG is the environment tag (staging / prod),
+    # moved by the deploy workflow; rollback = move it back and redeploy.
+    image: ghcr.io/sainettt/magguarantee-api:${IMAGE_TAG:?IMAGE_TAG required in .env — staging or prod}
     container_name: magguarantee-api
     restart: unless-stopped
     env_file: .env
@@ -191,25 +239,25 @@ services:
     networks:
       - internal
       - proxy-net
+      # Google SSO — the MAGSpace employee directory (docs/24 §A6).
+      - myfloat-internal
     # Healthcheck is defined in apps/api/Dockerfile and inherited here.
     logging:
       driver: json-file
       options:
         max-size: '100m'
         max-file: '5'
+        compress: 'true'
 
   web:
-    build:
-      context: ../magguarantee-app
-      dockerfile: apps/web/Dockerfile
-      args:
-        # NEXT_PUBLIC_* are baked into the CLIENT bundle at BUILD time. Changing
-        # either of these in .env requires `docker compose build web` — a
-        # restart alone keeps the stale value.
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL required in .env}
-        # Production rule is "backdated wyjazdy forbidden". Defaults to false so
-        # an .env missing the key keeps prod semantics.
-        NEXT_PUBLIC_ALLOW_PAST_DEPARTURE: ${NEXT_PUBLIC_ALLOW_PAST_DEPARTURE:-false}
+    # Prebuilt PER environment in GitHub Actions: NEXT_PUBLIC_API_URL,
+    # NEXT_PUBLIC_ALLOW_PAST_DEPARTURE, NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID and
+    # NEXT_PUBLIC_BUGBOT_ENABLED are baked into the CLIENT bundle at build time from
+    # the variables of the GitHub Environment (staging / prod). Changing one of them
+    # means changing the variable AND running the deploy workflow — a restart keeps
+    # the stale value. Keep them equal to the runtime values below, or server-rendered
+    # markup disagrees with the client bundle (hydration warning).
+    image: ghcr.io/sainettt/magguarantee-web:${IMAGE_TAG:?IMAGE_TAG required in .env — staging or prod}
     container_name: magguarantee-web
     restart: unless-stopped
     # Deliberately NOT `env_file: .env` — that would hand the web container the
@@ -227,6 +275,12 @@ services:
       # client bundle was built with.
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
       NEXT_PUBLIC_ALLOW_PAST_DEPARTURE: ${NEXT_PUBLIC_ALLOW_PAST_DEPARTURE:-false}
+      # Server-rendered code must see the same client id the bundle was built
+      # with, or a server/client mismatch shows up as a hydration warning.
+      NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID:-}
+      # Same value the bundle was built with, so server-rendered markup agrees
+      # with the client about whether the BugBot buttons exist.
+      NEXT_PUBLIC_BUGBOT_ENABLED: ${NEXT_PUBLIC_BUGBOT_ENABLED:-}
     depends_on:
       - api
     # No published ports — Caddy reaches web over `proxy-net`
@@ -239,6 +293,7 @@ services:
       options:
         max-size: '50m'
         max-file: '3'
+        compress: 'true'
 
 networks:
   internal:
@@ -246,4 +301,13 @@ networks:
   # Shared with Caddy and every other app on the VPS. Created once:
   #   docker network create proxy-net
   proxy-net:
+    external: true
+  # Shared with the MAGSpace stack — this is how `magguarantee-api` reaches the
+  # employee directory at `http://magspace-api:3001/internal/v1` (docs/24 §A6).
+  # Deliberately NOT `proxy-net`: that one exists for Caddy, and the directory
+  # API is never published. Created once per VPS, by hand:
+  #   docker network create myfloat-internal
+  # MAGSpace joins it from its own staging overlay.
+  myfloat-internal:
+    name: ${INTERNAL_NETWORK:-myfloat-internal}
     external: true

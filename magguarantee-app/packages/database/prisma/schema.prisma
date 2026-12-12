@@ -25,6 +25,25 @@ enum Role {
   weryfikator
 }
 
+// ─── SSO / MAGSpace (docs/24, трек A) ───────────────────
+
+// How the account authenticates. `google` accounts are provisioned on first
+// successful Google sign-in and keep `passwordHash = null` until the owner sets
+// one through the ordinary "Zapomniałem hasła" flow.
+enum AuthProvider {
+  local
+  google
+}
+
+// Who owns the account's role and active flag. `magspace` rows are driven by
+// the employee directory (JIT provisioning at login + reconcile every N min);
+// their `role`/`active` are read-only in the admin UI. `local` rows — including
+// every admin — are managed here and never touched by the reconcile.
+enum UserManagedBy {
+  local
+  magspace
+}
+
 // The manual request-authorization flow and the parallel "kwota przełożonego"
 // concept were retired 2026-07-24 (migration remove_manual_authorization_flow).
 // `OCZEKUJE_NA_AUTORYZACJE` stays — it is now set AUTOMATICALLY by the api when a
@@ -54,12 +73,30 @@ enum ReklamacjaResolution {
 // REWORK 2026-06-20 (#4, docs/20 §0″) — delegation statuses are operational
 // again: carrier→zgloszony, eksport→gotowy, weryfikator→w_trasie→zjechal.
 // Strict chain order zgloszony→gotowy→w_trasie→zjechal (admin can force).
+// `anulowany` is terminal with ONE exception since docs/33 (2026-11-06):
+// «Przywróć» — an admin returns an AUTO-cancelled row (`cancelReason =
+// auto_stale`) to `zgloszony` (see the Delegation banner).
 enum DelegationStatus {
   zgloszony
   gotowy
   w_trasie
   zjechal
   anulowany
+}
+
+// docs/33 §4.1 (2026-11-06) — why a delegation was cancelled
+// (Delegation.cancelReason, always written together with `cancelledAt` — CHECK):
+//   manual     — a person cancelled it through the state machine (carrier or
+//                staff); also the backfill value of every row cancelled before
+//                migration 20261106120000_delegation_time_rules;
+//   auto_stale — the stale-delegation cron: still `zgloszony` once one full
+//                Polish working day (AppConfig
+//                `delegation_stale_grace_working_days`) has passed after the
+//                planned departure day. Only these rows can be restored
+//                («Przywróć»), and the value stays as history after the restore.
+enum DelegationCancelReason {
+  manual
+  auto_stale
 }
 
 // REWORK 2026-06-20 (#4, docs/20 §0″) — explicit, stored result of the period
@@ -78,20 +115,31 @@ enum ClaimAutoRecalcState {
 }
 
 // Phase 7 (REWORK 2026-06-12 #3, see docs/20 §0′) — the `weryfikator` role
-// records each vehicle's DAILY km. Per-(vehicle, day) state: `drove` (moved,
-// km>0) / `idle` ("checked, stood", km null). NO row for a day = "not checked"
-// (`nieznany`). The derived motion status (`w_ruchu`/`nie_jezdzi`/`nieznany`)
-// is computed at read time and is NOT stored.
+// records each vehicle's DAILY km. Per-(vehicle, day) state: `drove` (w trasie,
+// km >= 0 — `0` = no load given, myfloat's fault, the guarantee pays) /
+// `idle` ("nie jeździ", km null — the carrier's fault, not paid) (docs/31,
+// 2026-11-04). NO row for a day = "not checked" (`nieznany`). The derived
+// motion status (`w_ruchu`/`nie_jezdzi`/`nieznany`) is computed at read time
+// and is NOT stored. Full semantics: the `VehicleDailyKm` banner.
 enum VehicleDayState {
   drove
   idle
 }
 
-// Origin of a daily-km row. `manual` = a weryfikator/admin stamped it;
-// `gps` = future external tracking service (no associated user).
+// Origin of a daily-km row.
+//   manual     — a weryfikator/admin stamped the cell by hand (notedById = who).
+//   gps_import — (docs/34 decision 11, 2026-11-09) written by the «Importuj z
+//                Frame» file import on the km board; notedById = the user who
+//                imported. A re-import of the same day overwrites these rows
+//                without asking; `manual` rows only with «nadpisz» (decision 13).
+//   gps        — reserved for the future Frame API feed (cron, no user,
+//                notedById NULL). Nothing writes it yet.
+// Added by migration 20261109120000_daily_km_decimal_gps_import
+// (`ALTER TYPE … ADD VALUE`, the value is not used in that migration).
 enum VehicleStatusSource {
   manual
   gps
+  gps_import
 }
 
 enum VehicleType {
@@ -109,20 +157,28 @@ enum EuroNorm {
 }
 
 // Category of a document/screenshot attached to a Vehicle.
-// `gps` = umowa GPS scan (required by the API when Vehicle.gpsMobilePhone is
-// present). `agreement` = porozumienie scan (SOFT — its absence is a warning,
-// never save-blocking; also gates the derived fuel-card BLOCKED state).
-// `cabotage_de_insurance` = ubezpieczenie kabotażowe DE — the SOLE cabotage
-// document, required by the API when Vehicle.cabotageDe=true. The separate DE
-// cabotage-permit scan (`cabotage_de`) was dropped 2026-07-10; the insurance
-// scan is now the only cabotage document. The Vehicle.cabotageDe/cabotageFr
-// Boolean flags stay.
+// `gps` = umowa GPS scan (required by the API when the vehicle has a mounted
+// GPS device, Vehicle.gpsDevice). `agreement` = porozumienie scan (SOFT — its
+// absence is a warning, never save-blocking; also gates the derived fuel-card
+// BLOCKED state). NEITHER has an expiry date (user decision 2026-11-12): rule
+// `none` in shared `DOCUMENT_EXPIRY_RULE` for both — the api refuses a date,
+// alerts and the expiry cron skip vehicle files. `VehicleAttachment.expiresAt`
+// and the notice-dedup columns stay and are always NULL; migration
+// 20261112150000_vehicle_attachment_expiry_cleared cleared the dates typed in
+// under the former `required` rule (2026-10-29 → 2026-11-12, docs/30 §3 row 1).
+// `cabotage_de_insurance` removed 2026-10-29 (migration
+// 20261029120000_carrier_documents_rework, docs/30 §3 row 6) — ubezpieczenie
+// kabotażowe DE is a COMPANY document now (CarrierAttachmentCategory
+// `cabotage_de_insurance`, gated by Carrier.cabotageDe). The migration moved
+// every vehicle scan of that category into carrier_attachments of the
+// vehicle's carrier. The Vehicle.cabotageDe / cabotageFr flags were dropped
+// in the same migration (kabotaż FR went without replacement).
+// `cabotage_de` (DE cabotage-permit scan) removed 2026-07-10; `cabotage_fr`
+// removed 2026-07.
 // `contract` (Umowa) removed 2026-07-10 — the umowa concept does not exist in
 // this business; porozumienie (`agreement`) is the ONLY vehicle document. See
 // docs/19-known-quirks.md §1 (RESOLVED). Not to be confused with `gps` (umowa
 // GPS), which is a different document and stays.
-// `cabotage_fr` removed 2026-07 — kabotaż FR is now a checkbox-only flag
-// (Vehicle.cabotageFr Boolean), no scan.
 // `adr` removed 2026-05-29 — the ADR certificate is no longer a vehicle
 // attachment; the kept `Vehicle.adr` boolean stays as the permit flag, and
 // the ADR cert scan now lives on the Driver (świadectwo ADR) via
@@ -130,7 +186,6 @@ enum EuroNorm {
 enum VehicleAttachmentCategory {
   gps
   agreement
-  cabotage_de_insurance
 }
 
 // Category of a file attached to a Driver. Single value for now — the ADR
@@ -187,8 +242,23 @@ enum TrailerAttachmentCategory {
 }
 
 // Category of a file attached to a Carrier — the carrier's own company
-// documents: OCP insurance, transport license, KREPTD extract, and a catch-all
-// `other`. ADR is NOT modeled at the carrier level: it lives per-vehicle
+// documents: OCP insurance, transport license, KREPTD extract, kabotaż DE
+// insurance, the company-registry document (CEIDG, KRS or a foreign register)
+// and a catch-all `other`.
+// `cabotage_de_insurance` (added 2026-10-29, docs/30 §3 rows 6, 12) —
+// ubezpieczenie kabotażowe DE, which now lives on the carrier instead of the
+// vehicle; mandatory (with expiry) while Carrier.cabotageDe = true. Turning
+// the flag off keeps the files; alerts and the expiry cron then skip the
+// category.
+// `ceidg` / `krs` (added 2026-10-29, docs/30 §3 row 5) and `foreign` (added
+// 2026-11-25, docs/40 — «Dokument z rejestru zagranicznego», e.g. a
+// Handelsregister extract or a Gewerbe-Anmeldung) — proof that the company
+// exists: exactly ONE kind per carrier, selected by Carrier.registryKind (the
+// file category equals the kind). No expiry — `DOCUMENT_EXPIRY_RULE` forbids
+// `expiresAt` for all three. Declared before `other`, the same order as in
+// the DB (`ADD VALUE … BEFORE 'other'`) and as shared
+// `DOCUMENT_CATEGORIES.carrier`.
+// ADR is NOT modeled at the carrier level: it lives per-vehicle
 // (Vehicle.adr / adrClasses) and per-driver (świadectwo scan via
 // DriverAttachmentCategory.adr). The former carrier-level `adr` category was a
 // legacy modeling bug and was dropped in migration 20260709120000.
@@ -196,7 +266,55 @@ enum CarrierAttachmentCategory {
   insurance
   license
   kreptd
+  cabotage_de_insurance
+  ceidg
+  krs
+  foreign
   other
+}
+
+// ─── CARRIER & FLEET DOCUMENTS (docs/30) ────────────────
+// Lifecycle shared by the four attachment tables (carrier / vehicle / trailer
+// / driver): expiry on the file, verification status, expiry-cron dedup.
+
+// Verification state of an uploaded file (docs/30 §3 row 3). The api sets
+// `pending` for an upload by `przewoznik` and `approved` for an upload by
+// staff; a holder of `carrier_documents.verify` (pracownik, admin) then
+// approves or rejects a pending file. Only `approved` files count anywhere —
+// alerts, the expiry cron, the "mandatory scan" rules and the carrier's
+// mandatory company documents. `pending` / `rejected` files are only listed in
+// the Dokumenty tab. The column default `approved` is what every file that
+// existed before migration 20261029120000_carrier_documents_rework got
+// (docs/30 §3 row 8).
+enum DocumentStatus {
+  pending
+  approved
+  rejected
+}
+
+// Deepest expiry-notice stage already mailed for a file — cron dedup (docs/30
+// §3 row 9). Declared shallow → deep, so `>` on the column follows the
+// escalation in SQL too. `upcoming` / `warning` / `critical` follow
+// `DOCUMENT_ALERT_THRESHOLDS` in shared (7 / 3 / 0 days today), `expired` =
+// past `expiresAt`. The thresholds themselves are NOT stored in the DB.
+enum DocumentExpiryStage {
+  upcoming
+  warning
+  critical
+  expired
+}
+
+// Company-registry document a carrier proves its existence with (docs/30 §3
+// row 5): CEIDG (sole trader) or KRS (company register); since 2026-11-25
+// (docs/40) also `foreign` — a register outside Poland (e.g. the German
+// Handelsregister), described by Carrier.registryCountry / registryDetails.
+// Stored on Carrier.registryKind; the file itself is a CarrierAttachment with
+// the category of the same name. A Postgres enum value cannot be dropped —
+// the name `foreign` is permanent.
+enum CarrierRegistryKind {
+  ceidg
+  krs
+  foreign
 }
 
 // Category of a file attached to a Claim (wniosek). `WNIOSEK` — a regular
@@ -247,6 +365,82 @@ enum GuaranteeResolveReason {
   vehicle_inactive
 }
 
+// ─── VEHICLE PLANNER TRANSFER (docs/29) ─────────────────
+// After creation a vehicle changes its planista ONLY through a transfer request
+// that an admin or the current planista's lider approves (docs/29 R1–R4, R7).
+
+// Lifecycle of a VehiclePlannerTransfer. `pending` is the only open state; the
+// other three are terminal. `approved` / `rejected` — decided by an admin or
+// the lider of `fromPlanner`; `cancelled` — withdrawn by its author. The
+// partial unique index allows at most one `pending` row per vehicle (U4).
+enum PlannerTransferStatus {
+  pending
+  approved
+  rejected
+  cancelled
+}
+
+// What a VehiclePlannerTransfer asks for (added 2026-11-17, migration
+// 20261117120000_planner_transfer_resignation):
+//   `transfer`    — hand the vehicle over to ANOTHER planista: `toPlannerId`
+//                   is set; approval opens a `transfer` assignment row;
+//   `resignation` — the planista asks to be taken OFF the vehicle
+//                   («Zrezygnuj z ciągnika»): no target (`toPlannerId IS
+//                   NULL`), filed only by `fromPlanner` himself; approval
+//                   removes him exactly like the direct removal of stage B
+//                   (closes the open assignment row with
+//                   `endedById` / `endReason` + `endTransferId`, no new row).
+// Both CHECKs live in the migration SQL (see the model banner). Every row
+// written before 2026-11-17 is a `transfer` (the column DEFAULT).
+enum PlannerTransferKind {
+  transfer
+  resignation
+}
+
+// How a VehiclePlannerAssignment row came to be:
+//   `create`   — the first planista, set in the vehicle-create form (R7);
+//   `assign`   — a planista set LATER in the vehicle edit form on a vehicle that
+//                has none (no open row) — revised 2026-11-13: a vehicle may be
+//                created without a planista (migration
+//                20261113160000_planner_assignment_source_assign), and since
+//                stage B the planista can be removed from a vehicle — so this is
+//                its first planista OR a new one after the previous was removed;
+//   `transfer` — opened by an approved VehiclePlannerTransfer (then
+//                `transferId` is set, and only then — CHECK);
+//   `backfill` — written by migration 20260928120000_vehicle_planner_transfer
+//                for every vehicle that already had a planista (who led it
+//                before is unknown).
+enum PlannerAssignmentSource {
+  create
+  assign
+  transfer
+  backfill
+}
+
+// ─── GPS DEVICES (docs/31 część C — «Urządzenia GPS») ───
+// State of a GPS tracker in the myfloat registry (docs/31 §3 п. 17). The
+// values match the customer's device base; «do zablokowania» / «do obciążenia»
+// are deliberately NOT modelled until the customer explains them.
+//   uzywany — mounted in a vehicle (GpsDevice.vehicleId is set — CHECK);
+//   wolny   — free: working, ready to be mounted;
+//   serwis  — in service / repair: cannot be mounted.
+enum GpsDeviceStatus {
+  uzywany
+  wolny
+  serwis
+}
+
+// ─── TEAMS (company-wide teams, 2026-11-12) ────────────
+// Which roster of a Team a TeamMember row belongs to. The values equal the
+// names of the matching `Role` members on purpose — a planista sits in the
+// planiści roster, a dyspozytor in the dispatchers roster. "kind matches the
+// user's role" is cross-table, so the api enforces it, not the DB.
+// Both kinds are written since T3 (2026-11-13; see the TeamMember banner).
+enum TeamMemberKind {
+  planista
+  dyspozytor
+}
+
 // ─── USERS (объединение всех auth-листов) ───────────────
 
 model User {
@@ -269,19 +463,89 @@ model User {
   lockedUntil        DateTime?
   lastLoginAt        DateTime?
 
-  // role-specific fields (NULL for other roles)
-  // planista — per-role tech debt; same denormalization pattern as the
-  // ex-`User.company` field (already moved to Carrier). Likely future cleanup:
-  // move to a Planista extension table OR keep on User if no other
-  // planista-only fields emerge. See docs/19-known-quirks.md#liderEmail.
-  liderEmail String?
+  // ── SSO / MAGSpace (docs/24 трек A) ──────────────────────
+  // How this account signs in. `local` covers everyone created through
+  // `POST /users`; `google` is set when the account is provisioned from the
+  // directory on first Google sign-in.
+  authProvider       AuthProvider  @default(local)
+  // Who owns `role` and `active`. `magspace` rows are synced from the employee
+  // directory; the admin UI renders those two fields read-only. Admin accounts
+  // are always `local` — the role `admin` is never derived from a stanowisko.
+  managedBy          UserManagedBy @default(local)
+  // Google `sub` — stable across a Workspace e-mail rename, which `email` is
+  // not. First link happens by e-mail, every later login matches on this.
+  googleSub          String?       @unique
+  // MAGSpace `Employee.id`. A cuid, NOT a uuid — do not add `@db.Uuid`.
+  magspaceEmployeeId String?       @unique
+  directorySyncedAt  DateTime?
+  // Role granted BY HAND by an admin, for stanowiska the mapping deliberately
+  // leaves unmapped (HANDEL_*, CONTROLLING — see docs/24 §4). When set, the
+  // reconcile neither changes the role nor deprovisions for "stanowisko has no
+  // mapping"; it still syncs `active`/`name` and still revokes access when the
+  // person is terminated in MAGSpace. NULL = role comes from the mapping.
+  roleOverride       Role?
+  // Leader flag (docs/28) — an add-on OVER the base role, allowed only for the
+  // roles in `LIDER_ROLES` (planista, dyspozytor, opiekun, pracownik, eksport).
+  // "lider_planista" = `role: planista` + `lider: true`: user type, scope,
+  // panel and every `@Roles` still come from `role`; the flag only adds
+  // permissions on top. A leader is NOT a value of `enum Role` — never add
+  // `lider_*` members to the enum (docs/28 §7 R1). Not to be confused with
+  // `liderId` below, which says WHOSE lider this user is (a planista's link to
+  // his leader). Owned like `role`: on `magspace` rows without `roleOverride` it is
+  // synced from `StanowiskoRoleMapping.lider`, otherwise an admin sets it.
+  // The pair (role, lider) is guarded by CHECK `user_lider_requires_lider_role`;
+  // the pair (roleOverride, lider) is validated by the api service (L2), not
+  // the DB — see docs/28 §7 R2.
+  lider              Boolean       @default(false)
 
-  // DYSPOZYTOR — the dispatch team this dispatcher belongs to (Phase 11).
-  // Semantically meaningful only for role=dyspozytor; NULL for every other
-  // role. A dispatcher is a member of exactly one team. Enforced "user with
-  // role=dyspozytor" at the service layer (no DB-level role guard possible).
-  teamId String? @db.Uuid
-  team   Team?   @relation("TeamDispatchers", fields: [teamId], references: [id])
+  // Per-user permission overrides (docs/25 §3 B6). The api computes the
+  // effective rights on every request (JwtAccessStrategy) as
+  //   (permissionsFor(role, lider) ∪ extraPermissions) − deniedPermissions
+  // — denial wins over grant. Values are permission keys of the shared catalog
+  // (`PERMISSIONS`, e.g. "carrier_documents.read"). Plain text[] with NO DB
+  // CHECK against the catalog: it lives in code and changes without a
+  // migration, so validity is the api's job.
+  //   extraPermissions  — rights granted ON TOP of the role. Only values in
+  //                       `GRANTABLE_EXTRA[role]` are honoured; the api filters
+  //                       on write AND on read, so an unknown or non-grantable
+  //                       string is inert.
+  //   deniedPermissions — rights REMOVED from the role's base set. A value
+  //                       outside `permissionsFor(role, lider)` is inert. Admin
+  //                       rows never carry any (api 422).
+  // Owned by an admin only (UserSheet / `PATCH /users/:id`) — editable on
+  // `managedBy = magspace` rows too. The directory reconcile, sign-in sync and
+  // grantAccess never SET them; but whenever `role` or `lider` changes (by an
+  // admin or by the directory) the entries that no longer fit are pruned, with
+  // an audit row. Empty array = no override (the default for every row).
+  extraPermissions  String[] @default([])
+  deniedPermissions String[] @default([])
+
+  // role-specific fields (NULL for other roles)
+
+  // PLANISTA — the planista's leader (docs/29 R8, U9). Meaningful only on
+  // role=planista rows; NULL = no leader, so only an admin decides this
+  // planista's vehicle-transfer requests (R4). The cross-row rule "target is an
+  // active planista with lider=true, and not the user himself" cannot be a
+  // CHECK: the api service enforces it on write (same pattern as
+  // `TeamMember.kind` ↔ role).
+  // Set only by an admin — the directory reconcile never touches it (U9), and
+  // removing the target's `lider` flag does NOT clear it (U10: the api checks
+  // `lider = true` on the leader at decision time instead).
+  // ON DELETE SET NULL; indexed (the lider's inbox looks up his planisci).
+  // The relation field is `liderUser` because `lider` is the Boolean flag above.
+  liderId     String? @db.Uuid
+  liderUser   User?   @relation("UserLider", fields: [liderId], references: [id], onDelete: SetNull)
+  // Reverse of `liderId`: the planisci whose leader this user is.
+  ledPlanners User[]  @relation("UserLider")
+
+  // (2026-11-17) The frozen `liderEmail` (superseded by `liderId`, docs/29 R8)
+  // and `teamId` (the pre-T3 dispatcher roster, superseded by `team_members`)
+  // were dropped by migration 20261117100000_drop_users_lider_email_team_id.
+
+  // Company-wide team memberships (see TeamMember) — the ONLY source of a
+  // user's team(s): a planista has at most one row (partial unique), a
+  // dyspozytor one or more (T3). ON DELETE CASCADE from the user.
+  teamMemberships TeamMember[]
 
   // OPIEKUN — reverse relation through Carrier.opiekunId
   carriers       Carrier[] @relation("OpiekunCarriers")
@@ -292,10 +556,22 @@ model User {
   // dispatch side moved from a single user to a Team in Phase 11 (see Team).
   plannerVehicles Vehicle[] @relation("VehiclePlanner")
 
+  // vehicle planner transfer (docs/29)
+  plannedDelegations        Delegation[]               @relation("DelegationPlanner") // Delegation.plannerId snapshot
+  plannerTransfersFrom      VehiclePlannerTransfer[]   @relation("PlannerTransferFrom")
+  plannerTransfersTo        VehiclePlannerTransfer[]   @relation("PlannerTransferTo")
+  plannerTransfersRequested VehiclePlannerTransfer[]   @relation("PlannerTransferRequestedBy")
+  plannerTransfersDecided   VehiclePlannerTransfer[]   @relation("PlannerTransferDecidedBy")
+  plannerAssignments        VehiclePlannerAssignment[] @relation("PlannerAssignmentPlanner")
+  plannerAssignmentsActed   VehiclePlannerAssignment[] @relation("PlannerAssignmentActor")
+  plannerAssignmentsEnded   VehiclePlannerAssignment[] @relation("PlannerAssignmentEndedBy") // removed the planista (stage B)
+
   // activity
   reportedDelegations        Delegation[]        @relation("DelegationReporter")
   verifiedDelegations        Delegation[]        @relation("DelegationVerifier")
   readiedDelegations         Delegation[]        @relation("DelegationReadier")
+  cancelledDelegations       Delegation[]        @relation("DelegationCanceller") // docs/33 §4.1 — manual cancels only (auto = NULL)
+  restoredDelegations        Delegation[]        @relation("DelegationRestorer") // docs/33 §4.2 — «Przywróć» (admin)
   authoredClaims             Claim[]             @relation("ClaimDecidedBy")
   verifiedClaims             Claim[]             @relation("ClaimVerifiedBy")
   approverGateClearedClaims    Claim[]             @relation("ClaimApproverGateClearedBy")
@@ -304,9 +580,18 @@ model User {
   uploadedDriverAttachments  DriverAttachment[]
   uploadedCarrierAttachments CarrierAttachment[]
   uploadedTrailerAttachments TrailerAttachment[]
+  // docs/30 — who approved / rejected a carrier-uploaded file
+  reviewedCarrierAttachments CarrierAttachment[] @relation("CarrierAttachmentReviewer")
+  reviewedVehicleAttachments VehicleAttachment[] @relation("VehicleAttachmentReviewer")
+  reviewedTrailerAttachments TrailerAttachment[] @relation("TrailerAttachmentReviewer")
+  reviewedDriverAttachments  DriverAttachment[]  @relation("DriverAttachmentReviewer")
   notedDailyKm               VehicleDailyKm[]    @relation("DailyKmNotedBy")
+  explainedDailyKm           VehicleDailyKm[]    @relation("DailyKmExplainedBy") // docs/31 §5.3
+  gpsDeviceStatusChanges     GpsDevice[]         @relation("GpsDeviceStatusChangedBy") // docs/31 §6.1
   auditEntries               AuditLog[]
+  triggeredEmailLogs         EmailLog[]          @relation("EmailLogTriggeredBy")
   refreshTokens              RefreshToken[]
+  pushSubscriptions          PushSubscription[] // docs/35 — Web Push, ON DELETE CASCADE
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -314,8 +599,47 @@ model User {
 
   @@index([role])
   @@index([deletedAt])
-  @@index([teamId])
+  @@index([liderId])
+  // The directory reconcile scans every magspace-managed row each run.
+  @@index([managedBy])
   @@map("users")
+}
+
+// stanowisko (MAGSpace) → rola (MAGGuarantee). Maintained by an admin through
+// `/employee/sso`; MAGSpace itself stores no MAGGuarantee roles (docs/24 §1.3).
+//
+// A stanowisko with NO row here means "no access": the sign-in fails with
+// `SSO_NO_ROLE` and the admins get an e-mail. That is the normal onboarding path
+// for the mixed stanowiska (HANDEL_*, CONTROLLING) whose members need a role
+// picked per person — see `User.roleOverride` and docs/24 §4.
+model StanowiskoRoleMapping {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  // Value of the MAGSpace `Stanowisko` enum (UPPER_SNAKE). Stable forever by
+  // contract — a renamed position is a new code, never a redefined one.
+  stanowiskoCode String @unique
+  // Display name as MAGSpace served it, snapshotted so the admin table still
+  // reads sensibly when the directory is unreachable.
+  stanowiskoName String
+  // Never `admin` or `przewoznik` — enforced in the Zod schema AND in the DB by
+  // CHECK `stanowisko_role_mapping_role_not_privileged` (migration
+  // 20260909120000_sso_google_and_magspace; a CHECK because Prisma enums cannot
+  // be narrowed per column).
+  role           Role
+
+  // Leader flag handed out together with `role` to everyone on this stanowisko
+  // (docs/28 §2) — e.g. PLANISTA_LIDER → planista + lider. Same meaning as
+  // `User.lider`: an add-on over the base role, allowed only for the roles in
+  // `LIDER_ROLES` (planista, dyspozytor, opiekun, pracownik, eksport); NOT a
+  // value of `enum Role` (docs/28 §7 R1) and unrelated to `User.liderId`.
+  // The pair (role, lider) is guarded by CHECK
+  // `stanowisko_role_mapping_lider_requires_lider_role`.
+  lider Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("stanowisko_role_mappings")
 }
 
 // ─── CARRIERS (UZYTKOWNICY extension fields) ────────────
@@ -337,21 +661,78 @@ model Carrier {
   ordersEmail     String // EmailZlecenia
   accountEur      String // KontoEUR — IBAN
   accountPln      String? // KontoPLN
-  paymentTerms    Int       @default(30) // days
+  paymentTerms    Int     @default(30) // days
   // OCP insurance sum (EUR/PLN). Required at every layer (UI + Zod + DB
   // NOT NULL); Zod additionally enforces `> 0`. Without an insurance value
-  // the carrier cannot legally haul, so unlike the expiry-date documents
-  // there is no "we'll fill it in after onboarding" path.
-  insuranceValue  Decimal   @db.Decimal(12, 2)
-  // Expiry dates are nullable at the DB level because admin/opiekun
-  // onboarding doesn't always have certificate copies in hand at
-  // row-creation time, and foreign carriers may follow a different
-  // certification regime. Activation gate / reminder is enforced in UI,
-  // not at the schema level.
-  insuranceExpiry DateTime? @db.Date
-  licenseExpiry   DateTime? @db.Date
+  // the carrier cannot legally haul, so there is no "we'll fill it in after
+  // onboarding" path. Exception (docs/36): the one-off import writes the
+  // placeholder `0` when the sum is unknown and lists the field in
+  // `pendingFields` below — the carrier is blocked until it is filled in.
+  insuranceValue  Decimal @db.Decimal(12, 2)
+  // OCP / license expiry no longer lives on the carrier: since 2026-10-29 it
+  // is `expiresAt` of each `insurance` / `license` file (docs/30 §3 rows 1, 8).
+  // Migration 20261029120000_carrier_documents_rework copied the former
+  // `insuranceExpiry` / `licenseExpiry` onto the newest live file of each
+  // category and dropped both columns.
   numberOfVehicle Int? // LiczbaWypisow (KREPTD)
   companyAddress  String
+
+  // Kabotaż DE (docs/30 §3 rows 6, 12) — moved here from the vehicle. While
+  // true, the api requires an approved `cabotage_de_insurance` file with an
+  // expiry (checked at create and when the flag is switched on). Switching it
+  // off keeps the files; alerts and the expiry cron skip that category while
+  // the flag is false. The migration set it for every carrier that had at
+  // least one live vehicle with the former Vehicle.cabotageDe = true.
+  cabotageDe      Boolean              @default(false)
+  // Company-registry document kind (docs/30 §3 row 5) — exactly one of CEIDG /
+  // KRS / foreign (docs/40, 2026-11-25) per carrier, backed by a file of the
+  // same category. Required by the api at create, except in data-fill mode
+  // (docs/37); NULL on carriers created before migration 20261029120000, by
+  // the one-off import (docs/36) or in data-fill mode — shown and gated as
+  // `registry_unset` (not a `pendingFields` key). Switched only by staff
+  // through the carrier form, together with a new file; files of every other
+  // kind are soft-deleted in the same transaction. App-level rule — no CHECK
+  // (the "has a file" half is cross-table).
+  registryKind    CarrierRegistryKind?
+  // Foreign register (docs/40 §4, owner decisions 2026-11-25) — set ONLY
+  // while registryKind = `foreign`, and then both are required (data-fill
+  // mode included); NULL for every other kind. Leaving `foreign` clears both
+  // in the same transaction. Enforced by the api, NO CHECK: the migration
+  // that added `foreign` cannot use the new value in its own transaction.
+  //   registryCountry — ISO 3166-1 alpha-2, upper case, never `PL` (Polish
+  //                     companies use CEIDG / KRS), e.g. «DE». Not tied to
+  //                     `nip` / `vatId` (no prefix check).
+  //   registryDetails — free text 1–200, register name and number, e.g.
+  //                     «HRB 19445, Amtsgericht Frankfurt (Oder)».
+  registryCountry String?
+  registryDetails String?
+
+  // «Do uzupełnienia» marks (docs/36 §3.1 p. 9–11, decision 15). Keys of the
+  // fields of THIS record that the one-off import left without real data. A key
+  // means one of two things (decision 15, 2026-11-18):
+  //   - a NOT NULL column holding an import placeholder — a neutral value
+  //     ('' / 0 / false / STD / OTHER / `brak+<login>@myfloat.invalid`,
+  //     docs/36 §3.1 p. 10); the value itself means nothing, only this column
+  //     marks it;
+  //   - a column the DB allows NULL but the create form requires
+  //     (Vehicle.rateDe / rateUe / rateExport / rateImport,
+  //     Driver.licenseExpiry), left NULL.
+  // Every Carrier key is of the first kind. The domain of keys is the shared
+  // catalogue `PENDABLE_FIELDS` (packages/shared). Plain text[] with NO DB
+  // CHECK against the catalogue — same precedent as User.extraPermissions: the
+  // catalogue lives in code and changes without a migration.
+  // Written by the one-off importer (docs/36 stage 4); cleared key by key ONLY
+  // by the api, when a real value of that field is saved (any update path,
+  // multipart included; `null` never clears a key). While a key is pending, a
+  // partial save may leave that field empty; a record created through the
+  // forms keeps the full create validation (api). `{}` = complete — the
+  // default for every row, no backfill. While the carrier, or any of its
+  // ACTIVE non-deleted vehicles / trailers / drivers, has a key here («braki
+  // danych»), the api refuses delegations and claims (docs/36 §3 p. 1–2). NOT
+  // NULL is hand-added in the migration (Prisma never emits it for list
+  // columns). No index — the four tables are small. Vehicle / Trailer / Driver
+  // carry the same column.
+  pendingFields String[] @default([])
 
   opiekunId String @db.Uuid
   opiekun   User   @relation("OpiekunCarriers", fields: [opiekunId], references: [id])
@@ -373,10 +754,35 @@ model Carrier {
   @@map("carriers")
 }
 
-// ─── CARRIER ATTACHMENTS (OCP insurance / license / KREPTD) ──
-// Files uploaded from the Carrier create/edit view — the carrier's own
-// company documents — stored in MinIO. The DB row holds only metadata + the
-// object key; the bytes live in the bucket. Mirrors VehicleAttachment.
+// ─── CARRIER ATTACHMENTS (company documents, docs/30) ───
+// The carrier's own company documents — OCP insurance, transport license,
+// KREPTD extract, kabotaż DE insurance, CEIDG / KRS / foreign register, other —
+// uploaded from the carrier form or the Dokumenty tab and stored in MinIO. The
+// DB row holds only metadata + the object key; the bytes live in the bucket.
+//
+// Document lifecycle (docs/30 §3) — the same columns, with the same meaning,
+// on all four attachment tables (Carrier / Vehicle / Trailer / Driver):
+//   expiresAt          — expiry of THIS file (row 1). Mandatory / optional /
+//                        forbidden per category is shared `DOCUMENT_EXPIRY_RULE`
+//                        (Zod + api + UI), deliberately not a CHECK. NULL on a
+//                        category that needs a date = «brak daty» (files from
+//                        before the migration; staff fill it in).
+//   status             — `pending` for a carrier upload, `approved` for a staff
+//                        upload (api); only `approved` counts anywhere (row 3).
+//   reviewedBy / reviewedAt / rejectReason — the approve / reject decision
+//                        (`carrier_documents.verify`, row 11); rejectReason is
+//                        required by the api on `rejected`.
+//   expiryNoticeStage / expiryNoticeFor — expiry-cron dedup (row 9): deepest
+//                        stage already mailed + the expiresAt it was mailed for.
+//                        Deeper stage ⇒ mail; changed expiresAt ⇒ restart.
+// The "effective" file of an (entity, category) pair — the one alerts and the
+// cron look at — is the approved, live file with the latest expiresAt (row 4);
+// computed by the api, not stored.
+//
+// Hand-added in the migration SQL (Prisma DSL cannot express it):
+//   PARTIAL INDEX "CarrierAttachment_live_approved_expiresAt_idx"
+//     ON ("expiresAt") WHERE "status" = 'approved' AND "deletedAt" IS NULL
+//     — the alerts / expiry-cron scan.
 model CarrierAttachment {
   id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   carrierId String  @db.Uuid
@@ -384,11 +790,23 @@ model CarrierAttachment {
 
   category   CarrierAttachmentCategory
   // Object key in the MinIO bucket, e.g.
-  // `carriers/<carrierId>/<category>/<fileId>.<ext>`.
+  // `carriers/<carrierId>/<category>/<fileId>.<ext>`. Opaque: kabotaż files
+  // moved from vehicles by migration 20261029120000 keep their original
+  // `vehicles/<vehicleId>/cabotage_de_insurance/…` key.
   storageKey String
   fileName   String // original upload filename
   mimeType   String
   size       Int // bytes
+
+  // Document lifecycle — see the banner above.
+  expiresAt         DateTime?            @db.Date
+  status            DocumentStatus       @default(approved)
+  reviewedById      String?              @db.Uuid
+  reviewedBy        User?                @relation("CarrierAttachmentReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt        DateTime?
+  rejectReason      String?
+  expiryNoticeStage DocumentExpiryStage?
+  expiryNoticeFor   DateTime?            @db.Date
 
   uploadedById String? @db.Uuid
   uploadedBy   User?   @relation(fields: [uploadedById], references: [id])
@@ -398,11 +816,26 @@ model CarrierAttachment {
   deletedAt DateTime? // soft-delete — consistent with the global middleware
 
   @@index([carrierId, category])
+  @@index([status]) // verification queue (`status = 'pending'`)
   @@map("carrier_attachments")
 }
 
-// ─── TEAMS (dispatch teams — Phase 11) ──────────────────
-// A numbered dispatch team (code like `1.1.13`) that a vehicle is assigned to.
+// ─── TEAMS (company-wide teams — Phase 11, revised 2026-11-12/13) ──
+// A myfloat team (named e.g. `1.23`). Revised 2026-11-12 (cancels the
+// 2026-10-29 decision "the catalog holds dispatch teams only"): a team is a
+// COMPANY-WIDE entity with two rosters, both in `team_members` (relation
+// `members` below, see TeamMember):
+//   * planiści (role=planista, kind=planista) — a planista is in exactly ONE
+//     team (at most one in the DB — partial unique);
+//   * dispatchers (role=dyspozytor, kind=dyspozytor; since T3, 2026-11-13) —
+//     a dispatcher is in one or SEVERAL teams and sees the vehicles of all of
+//     them. Phase 11 – T2 this roster was `User.teamId` (relation
+//     `dispatchers`, one team per dispatcher) — frozen at T3, dropped
+//     2026-11-17 (20261117100000_drop_users_lider_email_team_id).
+// A vehicle is assigned to a team through `Vehicle.dispatchTeamId`; from stage
+// T2 (2026-11-13) it follows the team of the vehicle's planista when that team
+// is active (see Vehicle.dispatchTeamId).
+// 2026-10-29: the team carries ONE identifier, `name`.
 // Mirrors the real myfloat process: in the external maciosoft (Sped Trans)
 // system a vehicle is attached to a whole team, not a single person — formerly
 // tracked by hand in an Excel "raport DAF". In MAGGuarantee the team catalog is
@@ -414,26 +847,83 @@ model CarrierAttachment {
 //
 // Uses an `active` flag (NOT a `deletedAt` soft-delete) per docs/04-data-model
 // — admin keeps a small, curated catalog of teams; hard-delete is guarded at
-// the API layer (a team referenced by users/vehicles must not be removed).
+// the API layer (a team referenced by vehicles/members must not be removed).
+// `team_members.teamId` is ON DELETE RESTRICT, so the DB refuses to
+// delete a team that still has members (P2003) even if the api check is missed.
 model Team {
   id     String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  // Team code, e.g. `1.1.13`. Globally unique. The `^\d+\.\d+\.\d+$` format is
-  // validated in the API/Zod layer — at the DB level it is just a unique String.
-  code   String  @unique
-  // Optional human-readable label.
-  name   String?
+  // Team name («Nazwa zespołu») — the single identifier the admin types.
+  // 2026-10-29: the former `code` (strict N.N.N) + optional `name` pair was
+  // collapsed into this one required, globally unique, free-form field
+  // (migration `20261029120000_team_single_name`). myfloat numbers its
+  // teams (`1.23`), but that is a convention, not a rule.
+  name   String  @unique
   active Boolean @default(true)
 
-  // 1:N — the dispatchers (role=dyspozytor) that make up the team. Usually 2
-  // (by shift) but the count is NOT fixed.
-  dispatchers User[]    @relation("TeamDispatchers")
+  // 1:N — membership rows (see TeamMember): the planiści roster
+  // (kind=planista) and, since T3, the dispatcher roster (kind=dyspozytor;
+  // usually 2 by shift, the count is NOT fixed).
+  members  TeamMember[]
   // 1:N — the vehicles assigned to this team.
-  vehicles    Vehicle[] @relation("VehicleDispatchTeam")
+  vehicles Vehicle[]    @relation("VehicleDispatchTeam")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@map("teams")
+}
+
+// ─── TEAM MEMBERS (company-wide team rosters, 2026-11-12/13) ──
+// One row = one user in one roster of one team. `kind` says which roster:
+// `planista` / `dyspozytor` (enum TeamMemberKind — equal to the role names).
+// This table is the ONLY source of both rosters:
+//   * planiści — since T1 (20261112160000_team_members, started empty);
+//   * dispatchers — since T3 (2026-11-13). Migration
+//     20261113140000_team_members_dispatchers_backfill copied the former
+//     roster `users.teamId` once (role=dyspozytor users only, inactive and
+//     soft-deleted included); `users.teamId` / `Team.dispatchers` were frozen
+//     since and dropped 2026-11-17.
+//
+// Rules:
+//   * a planista is in at most ONE team — the DB (partial unique below);
+//     "exactly one" (every active planista has a team) is a process goal the
+//     api / admin UI drives, not a DB rule — prod planiści start with none;
+//   * a dyspozytor is in one or SEVERAL teams (T3) and sees the vehicles of
+//     all of them — so no plain unique on `userId`; "at least one" is a
+//     process goal, not a DB rule;
+//   * one row per (team, user) — the primary key; a user cannot be in the
+//     same team twice, not even under two kinds;
+//   * `kind` must match the user's `role` (planista ↔ role=planista,
+//     dyspozytor ↔ role=dyspozytor) — cross-table, enforced by the api.
+//
+// No `id`, no `updatedAt`, no `deletedAt` (NOT in SOFT_DELETE_MODELS): leaving a
+// team is a physical DELETE of the row, recorded in audit_log by the api. The
+// row is never edited — moving a planista to another team = delete + insert in
+// one transaction; a dispatcher joins / leaves each team with its own row.
+//
+// FKs: `teamId` → teams ON DELETE RESTRICT (a team with members cannot be
+// hard-deleted — the api answers 409 first, the DB backs it up); `userId` →
+// users ON DELETE CASCADE (membership is part of the user's record, like
+// refresh_tokens; users are soft-deleted, so in practice only the carrier
+// hard-delete path physically deletes users, and those never have rows here).
+//
+// Hand-added in the migration SQL (Prisma DSL cannot express it):
+//   PARTIAL UNIQUE "TeamMember_planista_one_team_key"
+//     ON ("userId") WHERE "kind" = 'planista'           — a planista is in at most one team
+// A violation surfaces as Prisma P2002 with `meta.target` = ["userId"]
+// (parsed from the Postgres DETAIL, the same as for a plain unique).
+model TeamMember {
+  teamId String         @db.Uuid
+  team   Team           @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  userId String         @db.Uuid
+  user   User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind   TeamMemberKind
+
+  createdAt DateTime @default(now())
+
+  @@id([teamId, userId])
+  @@index([userId]) // "which team(s) is this user in" + FK lookups on user delete
+  @@map("team_members")
 }
 
 // ─── VEHICLES (AUTA, 36 columns) ────────────────────────
@@ -450,13 +940,52 @@ model Vehicle {
   createdById   String?   @db.Uuid // UtworzonePrzez
 
   // people
+  // CURRENT planista — a denormalized pointer (docs/29 §2 p.5). Invariant: equals
+  // `plannerId` of the vehicle's open VehiclePlannerAssignment row
+  // (`validTo IS NULL`); NULL ⇔ no open row. Set on create when chosen (R7,
+  // together with a `create` history row) and changed afterwards ONLY by approving a
+  // VehiclePlannerTransfer (R1), in the same transaction that closes/opens the
+  // history rows. Vehicle-level screens (fleet, GPS, km report, vehicle
+  // list/card) read it live (U7); delegations use their own snapshot
+  // `Delegation.plannerId`.
+  // Revised 2026-11-13 — NULL is allowed: a vehicle may be created without a
+  // planista (often not known yet). The FIRST planista of such a vehicle is
+  // set later in the vehicle edit form — a direct edit allowed only while
+  // `plannerId IS NULL` — together with an `assign` history row; afterwards
+  // only a transfer, as above. While the vehicle has no planista or no team
+  // (`dispatchTeamId`), no delegation can be created for it (api).
+  // Revised 2026-11-13, stage B — the planista can be REMOVED from a vehicle
+  // (e.g. he gave it up): an admin or the lider of that planista, with a
+  // mandatory reason, never while the vehicle has an unfinished delegation
+  // (zgloszony / gotowy / w_trasie) — all api rules. One transaction sets
+  // `plannerId = NULL` and closes the open history row with `validTo = now`,
+  // `endedById`, `endReason`; so "NULL ⇔ no open row" is reached by removal
+  // too. `dispatchTeamId` is NOT touched. The vehicle is then "bez planisty"
+  // like a new one: no delegations until a new planista is set the stage-A way
+  // (edit form while `plannerId IS NULL` → a new `assign` row).
   plannerId      String? @db.Uuid
   planner        User?   @relation("VehiclePlanner", fields: [plannerId], references: [id])
   // Phase 11 — dispatch moved from a single user (`dispatcherId`) to a Team.
-  // Both on-shift dispatchers see the vehicle through team membership; the
-  // single-dispatcher FK was dropped in `phase11_team_dispatch`. Nullable —
-  // a vehicle may not be assigned to a team yet. Service layer enforces the
-  // target Team is active.
+  // Both on-shift dispatchers see the vehicle through team membership (since
+  // T3: their `team_members` rows, kind=dyspozytor — a dispatcher in several
+  // teams sees the vehicles of all of them); the single-dispatcher FK was
+  // dropped in `phase11_team_dispatch`. Nullable — a vehicle may not be
+  // assigned to a team yet.
+  // Revised 2026-11-13 (stage T2) — the vehicle's team FOLLOWS ITS PLANISTA.
+  // Invariant: when `plannerId`'s planiści-roster row (TeamMember,
+  // kind=planista) points to an ACTIVE team, `dispatchTeamId` equals that team.
+  // The system maintains it — the api writes it on vehicle create, on an
+  // approved VehiclePlannerTransfer and on a change of the planiści roster
+  // (planista joins / moves to a team; on leaving, his vehicles keep their
+  // team); the team is NOT editable by hand then. A manual
+  // choice (target Team must be active — service layer) is allowed ONLY when
+  // the planista has no active team (no planista, planista without a team, or
+  // his team is inactive). Cross-table — the api enforces it, no DB rule.
+  // Existing rows were aligned once by `20261113120000_vehicle_team_follows_planner`.
+  // Revised 2026-11-13 — NULL is allowed on create too (no planista and no
+  // manual team chosen yet); such a vehicle cannot get a delegation until it
+  // has both a planista and a team (api). Setting the first planista later
+  // brings his active team along (the T2 invariant above).
   dispatchTeamId String? @db.Uuid
   dispatchTeam   Team?   @relation("VehicleDispatchTeam", fields: [dispatchTeamId], references: [id])
 
@@ -492,37 +1021,50 @@ model Vehicle {
   // porozumienie (`agreement`) is the only vehicle document. See
   // docs/19-known-quirks.md#umowa-vs-porozumienie (RESOLVED).
 
-  // EUR/km rates — negotiated between myfloat and the carrier AFTER vehicle
-  // creation. NULL means "not yet set"; `0` would be ambiguous ("free haulage"
-  // vs "not negotiated"). Admin sets these once the contract terms land.
-  rateDe     Decimal? @db.Decimal(6, 4)
-  rateUe     Decimal? @db.Decimal(6, 4)
-  rateExport Decimal? @db.Decimal(6, 4)
-  rateImport Decimal? @db.Decimal(6, 4)
+  // EUR/km rates — nullable in the DB, but the api requires all four when a
+  // vehicle is created (Zod; `0` is a valid rate — "free haulage" /
+  // promotional), and an update can set them but never clear them. NULL means
+  // "not set" — `0` would be ambiguous. The one-off import leaves a rate it has
+  // no data for NULL and lists its key in `pendingFields` (docs/36 decision
+  // 15); a partial save may leave the rate NULL only while that key is pending.
+  // Pricing data — the api scrubs the rates, and their pending keys, for a
+  // viewer without `vehicles.rates.read`.
+  rateDe         Decimal? @db.Decimal(6, 4)
+  rateUe         Decimal? @db.Decimal(6, 4)
+  rateExport     Decimal? @db.Decimal(6, 4)
+  rateImport     Decimal? @db.Decimal(6, 4)
+  // «+ opłaty drogowe» (2026-11-05): ONE flag for all four rates above — when
+  // true, road tolls are charged ON TOP of the rate. Informational only: the
+  // claim calculation never reads `rate*` (it uses the weekly-limit
+  // `ratePerKm`). Commercial data like the rates — the api scrubs it to null
+  // wherever it scrubs the rates (`vehicles.rates.read`), and the fleet DTO
+  // never carries it (docs/14 §6.4.2).
+  ratesPlusTolls Boolean  @default(false)
 
   // waste
   wasteAllowed   Boolean        @default(false)
   wasteCountries WasteCountry[] // legacy CSV → typed enum array
 
-  // cabotage
-  cabotageDe Boolean  @default(false)
-  cabotageFr Boolean  @default(false)
+  // ADR permit. The kabotaż flags `cabotageDe` / `cabotageFr` were dropped
+  // 2026-10-29 (migration 20261029120000_carrier_documents_rework, docs/30 §3
+  // row 6): kabotaż DE is a carrier-level flag now (Carrier.cabotageDe, set
+  // by the migration from these flags), kabotaż FR went without replacement.
   adr        Boolean  @default(false)
   // ADR top-level classes ("1".."9") the vehicle is permitted for. String[]
   // (not an enum) because Prisma enum values may not start with a digit; the
   // "1".."9" domain is constrained in Zod. Meaningful only when adr=true.
   adrClasses String[]
 
-  // tracker device id — OPTIONAL (nullable again since 2026-07). Not every
-  // vehicle carries a GPS device at create time. When a value IS present, the
-  // API requires a `gps` VehicleAttachment (umowa GPS scan). The legacy `gps`
-  // boolean toggle and the conditional `vehicle_gps_device_when_gps_on` CHECK
-  // were dropped 2026-06-17 (migration drop_vehicle_gps_toggle_require_gps_device).
-  gpsMobilePhone String?
-  sideNumber     String? // NrBoczny
+  // The GPS tracker number lives in the registry — `gpsDevice` below
+  // (GpsDevice.number + status, docs/31 część C). The former column
+  // `gpsMobilePhone` was dropped by migration
+  // 20261105150000_drop_vehicle_gps_mobile_phone (docs/31 stage 12, the
+  // contract step after the stage-9 backfill).
+  sideNumber  String? // NrBoczny
   // OstatnioJezdzilo — auto-bumped by the api to max(lastDroveAt, date) on a
-  // VehicleDailyKm drove-row (Phase 7 #3). Never edited by hand.
-  lastDroveAt    DateTime?
+  // VehicleDailyKm drove-row with km > 0 (Phase 7 #3; a `drove 0` day does NOT
+  // bump it — docs/31 §3). Never edited by hand.
+  lastDroveAt DateTime?
 
   // ── Admin-removal alert (delegation-driven idle escalation) ──────────────
   // Operational status is DERIVED at read time from delegations, NOT stored:
@@ -545,11 +1087,26 @@ model Vehicle {
   // when adminRemovalNotifiedAt is cleared — it is a lifetime counter.
   adminRemovalNotifyCount Int       @default(0)
 
-  delegations       Delegation[]
-  claims            Claim[]
-  attachments       VehicleAttachment[]
-  dailyKm           VehicleDailyKm[] // Phase 7 (#3) — daily km records (weryfikator)
-  guaranteeEpisodes GuaranteeIdleEpisode[] // Guarantee Watchdog — idle-episode journal
+  // «Do uzupełnienia» marks (docs/36, decision 15) — keys of THIS vehicle's
+  // fields the import left without data: a placeholder in a NOT NULL column
+  // (certificateL = false, type = STD) or a rate left NULL (rateDe / rateUe /
+  // rateExport / rateImport — nullable in the DB, required on create); domain =
+  // shared `PENDABLE_FIELDS`. Same column and rules as Carrier.pendingFields;
+  // `{}` = complete. The rate keys are pricing data — the api hides them, like
+  // the rates, from a viewer without `vehicles.rates.read`. An inactive or
+  // soft-deleted vehicle does not keep its carrier in «braki danych» (api).
+  pendingFields String[] @default([])
+
+  delegations        Delegation[]
+  claims             Claim[]
+  attachments        VehicleAttachment[]
+  dailyKm            VehicleDailyKm[] // Phase 7 (#3) — daily km records (weryfikator)
+  guaranteeEpisodes  GuaranteeIdleEpisode[] // Guarantee Watchdog — idle-episode journal
+  plannerTransfers   VehiclePlannerTransfer[] // docs/29 — planista transfer requests
+  plannerAssignments VehiclePlannerAssignment[] // docs/29 — planista assignment history
+  // docs/31 §6.1 — the GPS device mounted in this vehicle (1:1 through the
+  // unique GpsDevice.vehicleId); NULL = no device. See the GpsDevice banner.
+  gpsDevice          GpsDevice?
 
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -562,10 +1119,25 @@ model Vehicle {
   @@map("vehicles")
 }
 
-// ─── VEHICLE ATTACHMENTS (gps / porozumienie / cabotage scans) ──
-// Files uploaded from the Vehicle create/edit modal — umowa GPS scan,
-// porozumienie, cabotage permits — stored in MinIO (S3-compatible). The DB
+// ─── VEHICLE ATTACHMENTS (umowa GPS / porozumienie) ─────
+// Files uploaded from the Vehicle create/edit modal or the carrier's Dokumenty
+// tab — umowa GPS scan, porozumienie — stored in MinIO (S3-compatible). The DB
 // row only holds metadata + the object key; the bytes live in the bucket.
+// The kabotaż DE insurance scan is no longer a vehicle document (moved to
+// CarrierAttachment by migration 20261029120000, docs/30 §3 row 6).
+//
+// Document lifecycle columns (expiresAt, status, reviewer, rejectReason,
+// expiry-notice dedup) — same meaning as on CarrierAttachment, see its banner.
+// EXCEPT the date (revised 2026-11-12): vehicle documents have NO expiry —
+// rule `none` for `gps` and `agreement` in shared `DOCUMENT_EXPIRY_RULE`, so
+// expiresAt / expiryNoticeStage / expiryNoticeFor are always NULL here
+// (migration 20261112150000_vehicle_attachment_expiry_cleared nulled the
+// existing values). The columns and the partial index below are kept on
+// purpose: the shared lifecycle code reads the same columns on all four
+// attachment tables. No CHECK — the date rule lives in code (docs/30).
+// Hand-added in the migration SQL (Prisma DSL cannot express it):
+//   PARTIAL INDEX "VehicleAttachment_live_approved_expiresAt_idx"
+//     ON ("expiresAt") WHERE "status" = 'approved' AND "deletedAt" IS NULL
 model VehicleAttachment {
   id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   vehicleId String  @db.Uuid
@@ -579,6 +1151,18 @@ model VehicleAttachment {
   mimeType   String
   size       Int // bytes
 
+  // Document lifecycle — see the CarrierAttachment banner. expiresAt and the
+  // two expiryNotice* columns are always NULL here since 2026-11-12 (rule
+  // `none`, see the banner above).
+  expiresAt         DateTime?            @db.Date
+  status            DocumentStatus       @default(approved)
+  reviewedById      String?              @db.Uuid
+  reviewedBy        User?                @relation("VehicleAttachmentReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt        DateTime?
+  rejectReason      String?
+  expiryNoticeStage DocumentExpiryStage?
+  expiryNoticeFor   DateTime?            @db.Date
+
   uploadedById String? @db.Uuid
   uploadedBy   User?   @relation(fields: [uploadedById], references: [id])
 
@@ -587,7 +1171,111 @@ model VehicleAttachment {
   deletedAt DateTime? // soft-delete — consistent with the global middleware
 
   @@index([vehicleId, category])
+  @@index([status]) // verification queue (`status = 'pending'`)
   @@map("vehicle_attachments")
+}
+
+// ─── GPS DEVICES (docs/31 część C — «Urządzenia GPS») ───
+// Registry of the GPS trackers myfloat owns (docs/31 §6.1). The devices are
+// myfloat property, so there is NO carrier scope: every opiekun and admin sees
+// the whole registry (`gps_devices.read` / `.manage`, docs/31 §6.2). The
+// registry is only the source of the device NUMBER — GPS positions are a
+// separate integration (docs/16 «GPS tracker»), untouched here.
+//
+// `number` is the device number (legacy Sheets GPSMobNr; until stage 12 it was
+// the vehicle column `gpsMobilePhone` — a misnomer, not a phone number,
+// docs/19 #gpsMobilePhone). Stored trimmed;
+// unique among LIVE rows (partial unique — a soft-deleted device frees its
+// number); never blank and never the `'UNKNOWN'` placeholder of migration
+// 20260617130000 (that placeholder means "no device", docs/31 §6.4). The
+// number is the device's identity; only an admin may change it
+// (`PATCH /gps-devices/:id`, permission `gps_devices.rename`, owner decision
+// 2026-11-06) — the api rule, not a DB one. A delegation's snapshot
+// `gpsDeviceNumberAtDeparture` is plain text without an FK and keeps the old
+// number after a rename.
+//
+// `gpsId` — the device's own ID (UI «ID urządzenia»; docs/31 follow-up stage
+// 15, user decisions 2026-11-05): free text, stored trimmed, 1..64 characters,
+// unique among LIVE devices (partial unique, NULLs never collide). NULLABLE on
+// purpose: the stage-9 backfill and devices auto-created from the vehicle form
+// (by number) have none. "Required in the registry «Dodaj urządzenie» dialog"
+// and "a set ID cannot be cleared" are api / Zod rules, not DB ones.
+//
+// States (enum GpsDeviceStatus):
+//   uzywany — mounted in the vehicle `vehicleId`;
+//   wolny   — free: working, ready to be mounted;
+//   serwis  — in service / repair: cannot be mounted.
+// The link is 1:1 through the unique `vehicleId` (a vehicle carries at most
+// one device, a device sits in at most one vehicle). Only the invariant lives
+// in the DB — same-row CHECKs, no triggers:
+//   uzywany ⇔ vehicleId IS NOT NULL;
+//   a soft-deleted device is never mounted.
+// Every TRANSITION is the api's job (module `gps-devices`, stage 10): mount
+// (wolny → uzywany + vehicle), unmount (uzywany → wolny | serwis), serwis ↔
+// wolny, auto-create `uzywany` from an unknown number in the vehicle form,
+// re-link / clear from the vehicle form (the previous device → wolny), release
+// on vehicle soft-delete (→ wolny, docs/31 §3 п. 28), delete only from wolny /
+// serwis. A deactivated vehicle (`active = false`) KEEPS its device — the
+// tracker is physically in it. Cross-row rules the DB does not check: the
+// vehicle is live (not soft-deleted), mounting only from `wolny`.
+//
+// FK `vehicleId` is ON DELETE RESTRICT on purpose: vehicles are soft-deleted,
+// so the api releases the device (→ wolny) itself, with an audit row. The only
+// physical DELETE of a vehicle — the create-rollback in VehiclesService — must
+// unmount first; SET NULL would leave an `uzywany` row without a vehicle (the
+// CHECK would reject it anyway), CASCADE would destroy a device record.
+//
+// `statusChangedAt` / `statusChangedById` — the last status change; NULL actor
+// = "system" (the stage-9 backfill). ON DELETE SET NULL: the row outlives a
+// hard-deleted user.
+//
+// Soft-delete (`deletedAt`) — a wrongly created device. The api must list the
+// model in SOFT_DELETE_MODELS (apps/api soft-delete.extension.ts, stage 10).
+//
+// Backfilled from `vehicles.gpsMobilePhone` by migration
+// 20261104130000_gps_devices (rules: docs/12 «Бэкфилл `gps_devices`»); the
+// column was dropped by 20261105150000_drop_vehicle_gps_mobile_phone (stage
+// 12) — the registry is the only home of the number.
+//
+// Hand-added in the migration SQL (Prisma DSL cannot express them):
+//   PARTIAL UNIQUE "GpsDevice_live_number_key"
+//     ON ("number") WHERE "deletedAt" IS NULL           — one live device per number (api → 409)
+//   CHECK gps_device_uzywany_iff_vehicle                — (status = 'uzywany') = (vehicleId IS NOT NULL)
+//   CHECK gps_device_deleted_unmounted                  — deletedAt IS NULL OR vehicleId IS NULL
+//   CHECK gps_device_number_trimmed_not_blank           — number <> '' AND number = btrim(number, ASCII whitespace)
+//   CHECK gps_device_number_not_placeholder             — number <> 'UNKNOWN'
+// and in 20261105130000_gps_device_gps_id:
+//   PARTIAL UNIQUE "GpsDevice_live_gps_id_key"
+//     ON ("gpsId") WHERE "deletedAt" IS NULL AND "gpsId" IS NOT NULL
+//                                                       — one live device per ID (api → 409 GPS_DEVICE_GPS_ID_TAKEN)
+//   CHECK gps_device_gps_id_trimmed_not_blank           — gpsId IS NULL OR (gpsId <> '' AND gpsId = btrim(gpsId, ASCII whitespace))
+//   CHECK gps_device_gps_id_length                      — gpsId IS NULL OR char_length(gpsId) <= 64
+// A duplicate number / ID surfaces as Prisma P2002 with `meta.target` =
+// ["number"] / ["gpsId"] (parsed from the Postgres DETAIL, the same for the
+// partial indexes as for a plain unique); ["vehicleId"] for the 1:1 link.
+model GpsDevice {
+  id     String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  number String // device number (trimmed); unique among live rows — partial unique above
+  gpsId  String? // «ID urządzenia» (trimmed, ≤ 64); NULL = no ID yet; unique among live rows — partial unique above
+  status GpsDeviceStatus
+
+  // The vehicle the device is mounted in — set ⇔ status = uzywany (CHECK).
+  vehicleId String?  @unique @db.Uuid
+  vehicle   Vehicle? @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+
+  notes String?
+
+  // Last status change. NULL actor = "system" (the stage-9 backfill).
+  statusChangedAt   DateTime @default(now())
+  statusChangedById String?  @db.Uuid
+  statusChangedBy   User?    @relation("GpsDeviceStatusChangedBy", fields: [statusChangedById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime? // soft-delete — a wrongly created device
+
+  @@index([status, deletedAt]) // registry list + `?status=` + counts per status
+  @@map("gps_devices")
 }
 
 // ─── DRIVERS (KIEROWCY) ─────────────────────────────────
@@ -614,7 +1302,11 @@ model Driver {
   // camelCase to match the rest of this table's convention.
   idDocumentNumber String
   // Driving-license expiry is unrelated to the id document above — kept as-is
-  // because it's still a real attribute we track for the driver.
+  // because it's still a real attribute we track for the driver. Nullable in
+  // the DB, but the api requires it when a driver is created, and an update
+  // can set it but never clear it. The one-off import leaves it NULL when it
+  // has no date and lists `licenseExpiry` in `pendingFields` (docs/36 decision
+  // 15); a partial save may leave it NULL only while that key is pending.
   licenseExpiry    DateTime?         @db.Date
   notes            String?
   active           Boolean           @default(true)
@@ -632,6 +1324,15 @@ model Driver {
   // constrained in Zod). Meaningful only when adr=true.
   adrClasses       String[]
 
+  // «Do uzupełnienia» marks (docs/36, decision 15) — keys of THIS driver's
+  // fields the import left without data: a placeholder in a NOT NULL column
+  // (phone / idDocumentNumber = '', nationality = OTHER, languages = []) or
+  // licenseExpiry left NULL (nullable in the DB, required on create); domain =
+  // shared `PENDABLE_FIELDS`. Same column and rules as Carrier.pendingFields;
+  // `{}` = complete. An inactive or soft-deleted driver does not keep its
+  // carrier in «braki danych» (api).
+  pendingFields String[] @default([])
+
   delegations Delegation[]
   attachments DriverAttachment[]
 
@@ -644,9 +1345,16 @@ model Driver {
 }
 
 // ─── DRIVER ATTACHMENTS (świadectwo ADR) ────────────────
-// Files uploaded from the Driver create/edit view — the driver's ADR
-// certificate — stored in MinIO. The DB row holds only metadata + the object
-// key; the bytes live in the bucket. Mirrors VehicleAttachment.
+// Files uploaded from the Driver create/edit view or the carrier's Dokumenty
+// tab — the driver's ADR certificate — stored in MinIO. The DB row holds only
+// metadata + the object key; the bytes live in the bucket. Mirrors
+// VehicleAttachment.
+//
+// Document lifecycle columns (expiresAt, status, reviewer, rejectReason,
+// expiry-notice dedup) — same meaning as on CarrierAttachment, see its banner.
+// Hand-added in the migration SQL (Prisma DSL cannot express it):
+//   PARTIAL INDEX "DriverAttachment_live_approved_expiresAt_idx"
+//     ON ("expiresAt") WHERE "status" = 'approved' AND "deletedAt" IS NULL
 model DriverAttachment {
   id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   driverId String @db.Uuid
@@ -660,6 +1368,16 @@ model DriverAttachment {
   mimeType   String
   size       Int // bytes
 
+  // Document lifecycle — see the CarrierAttachment banner.
+  expiresAt         DateTime?            @db.Date
+  status            DocumentStatus       @default(approved)
+  reviewedById      String?              @db.Uuid
+  reviewedBy        User?                @relation("DriverAttachmentReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt        DateTime?
+  rejectReason      String?
+  expiryNoticeStage DocumentExpiryStage?
+  expiryNoticeFor   DateTime?            @db.Date
+
   uploadedById String? @db.Uuid
   uploadedBy   User?   @relation(fields: [uploadedById], references: [id])
 
@@ -668,6 +1386,7 @@ model DriverAttachment {
   deletedAt DateTime? // soft-delete — consistent with the global middleware
 
   @@index([driverId, category])
+  @@index([status]) // verification queue (`status = 'pending'`)
   @@map("driver_attachments")
 }
 
@@ -684,31 +1403,53 @@ model Trailer {
   active        Boolean     @default(true)
   addedAt       DateTime    @default(now())
 
-  belts           Boolean? // Pasy
-  beltsCount      Int? // Liczba pasów (nullable; UI/Zod enforce >= 0)
-  mats            Boolean? // Maty
-  matsCount       Int? // Liczba mat (nullable; UI/Zod enforce >= 0)
-  // Belki zabezpieczające — mirrors the belts/beltsCount nullable pattern;
+  belts         Boolean? // Pasy
+  beltsCount    Int? // Liczba pasów (nullable; UI/Zod enforce >= 0)
+  mats          Boolean? // Maty
+  matsCount     Int? // Liczba mat (nullable; UI/Zod enforce >= 0)
+  // Belki poprzeczne — mirrors the belts/beltsCount nullable pattern;
   // UI/Zod enforce a minimum of 3 (like belts/mats).
-  beams           Boolean?
-  beamsCount      Int?
-  innerLength     Decimal? @db.Decimal(8, 2)
-  innerWidth      Decimal? @db.Decimal(8, 2)
-  innerHeight     Decimal? @db.Decimal(8, 2)
-  capacity        Decimal? @db.Decimal(10, 2)
-  // Boczny prześwit ładunkowy in cm — STRICT (NOT NULL).
-  sideClearanceCm Int
+  beams         Boolean?
+  beamsCount    Int?
+  innerLength   Decimal? @db.Decimal(8, 2)
+  innerWidth    Decimal? @db.Decimal(8, 2)
+  innerHeight   Decimal? @db.Decimal(8, 2)
+  capacity      Decimal? @db.Decimal(10, 2)
+  // Boczny prześwit ładunkowy in METRES — STRICT (NOT NULL). Same unit and
+  // type as innerLength/Width/Height. Was `sideClearanceCm Int` until
+  // 20261105120000_trailer_side_clearance_metres (one-shot cm → m, value / 100).
+  // + raw SQL in that migration:
+  //   CHECK trailer_side_clearance_non_negative ("sideClearance" >= 0)
+  // Upper bound (≤ 5.00 m) is Zod-only — no DB CHECK, older rows may exceed it.
+  sideClearance Decimal  @db.Decimal(8, 2)
   // Podnoszony dach (lifting roof).
-  liftingRoof     Boolean  @default(false)
+  liftingRoof   Boolean  @default(false)
   // Odsuwany dach (sliding roof).
-  slidingRoof     Boolean  @default(false)
+  slidingRoof   Boolean  @default(false)
   // Edscha sliding-roof mechanism — meaningful only when slidingRoof=true.
-  edscha          Boolean?
+  edscha        Boolean?
   // Kosz paletowy (pallet box).
-  palletBox       Boolean  @default(false)
-  certXl          Boolean?
-  multilock       Boolean?
-  notes           String?
+  palletBox     Boolean  @default(false)
+  // Certyfikat XL — 3 states for the user (owner decision 2026-11-23):
+  //   certXl NULL / false             → «Brak» (NULL = not filled in)
+  //   certXl true, certXlValid true   → «Jest, ważny»
+  //   certXl true, certXlValid false  → «Jest, nieważny»
+  // `certXlValid` is set ⇔ `certXl` is true. The certificate FILE has no expiry
+  // date (rule `none` for `cert_xl`): validity is this flag, not a file date.
+  // + raw SQL in migration 20261123120000_trailer_cert_xl_valid:
+  //   CHECK trailer_cert_xl_valid_when_cert_xl
+  //     (("certXl" IS TRUE) = ("certXlValid" IS NOT NULL))
+  certXl        Boolean?
+  certXlValid   Boolean?
+  multilock     Boolean?
+  notes         String?
+
+  // Import placeholders (docs/36) — keys of THIS trailer's fields that hold an
+  // import placeholder (e.g. trailerTypeId = the STD type, sideClearance = 0);
+  // domain = shared `PENDABLE_FIELDS`. Same column and rules as
+  // Carrier.pendingFields; `{}` = complete. An inactive or soft-deleted trailer
+  // does not keep its carrier in «braki danych» (api).
+  pendingFields String[] @default([])
 
   delegations Delegation[]
   attachments TrailerAttachment[]
@@ -736,9 +1477,24 @@ model TrailerType {
 }
 
 // ─── TRAILER ATTACHMENTS (certyfikat XL) ────────────────
-// Files uploaded from the Trailer create/edit view — the trailer's XL
-// certificate — stored in MinIO. The DB row holds only metadata + the object
-// key; the bytes live in the bucket. Mirrors VehicleAttachment.
+// Files uploaded from the Trailer create/edit view or the carrier's Dokumenty
+// tab — the trailer's XL certificate — stored in MinIO. The DB row holds only
+// metadata + the object key; the bytes live in the bucket. Mirrors
+// VehicleAttachment.
+//
+// Document lifecycle columns (expiresAt, status, reviewer, rejectReason,
+// expiry-notice dedup) — same meaning as on CarrierAttachment, see its banner.
+// EXCEPT the date (revised 2026-11-23): the XL certificate has NO expiry —
+// rule `none` for `cert_xl` in shared `DOCUMENT_EXPIRY_RULE`, so expiresAt /
+// expiryNoticeStage / expiryNoticeFor are always NULL here (migration
+// 20261123120000_trailer_cert_xl_valid turned the existing dates into
+// Trailer.certXlValid, then nulled them). Validity is `Trailer.certXlValid`.
+// Columns and the partial index below are kept on purpose (shared lifecycle
+// code reads the same columns on all four attachment tables). No CHECK — the
+// date rule lives in code (docs/30).
+// Hand-added in the migration SQL (Prisma DSL cannot express it):
+//   PARTIAL INDEX "TrailerAttachment_live_approved_expiresAt_idx"
+//     ON ("expiresAt") WHERE "status" = 'approved' AND "deletedAt" IS NULL
 model TrailerAttachment {
   id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   trailerId String  @db.Uuid
@@ -752,6 +1508,16 @@ model TrailerAttachment {
   mimeType   String
   size       Int // bytes
 
+  // Document lifecycle — see the CarrierAttachment banner.
+  expiresAt         DateTime?            @db.Date // always NULL since 2026-11-23
+  status            DocumentStatus       @default(approved)
+  reviewedById      String?              @db.Uuid
+  reviewedBy        User?                @relation("TrailerAttachmentReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt        DateTime?
+  rejectReason      String?
+  expiryNoticeStage DocumentExpiryStage?
+  expiryNoticeFor   DateTime?            @db.Date
+
   uploadedById String? @db.Uuid
   uploadedBy   User?   @relation(fields: [uploadedById], references: [id])
 
@@ -760,6 +1526,7 @@ model TrailerAttachment {
   deletedAt DateTime? // soft-delete — consistent with the global middleware
 
   @@index([trailerId, category])
+  @@index([status]) // verification queue (`status = 'pending'`)
   @@map("trailer_attachments")
 }
 
@@ -794,13 +1561,30 @@ model Claim {
   /// Approver authorization email. Nullable: pre-existing rows have no snapshot.
   origPaymentEur     Decimal? @db.Decimal(12, 2)
   ratePerKmEffective Decimal  @db.Decimal(6, 4) // weighted EUR/km
-  breakdown          Json? // monthly breakdown (totalDays, kmGwarant, stawka, ...)
+  breakdown          Json? // km-calc snapshot, one row per ISO week (KmCalcBreakdownSchema in shared)
 
   // status & workflow
   status          ClaimStatus @default(NA_WERYFIKACJI)
   statusChangedAt DateTime?
   decidedById     String?     @db.Uuid
   decidedBy       User?       @relation("ClaimDecidedBy", fields: [decidedById], references: [id])
+
+  /// The moment of the FIRST wniosek decision (ZAAKCEPTOWANO / ODRZUCONO out of
+  /// NA_WERYFIKACJI or OCZEKUJE_NA_AUTORYZACJE). Written once by the api on that
+  /// transition and never touched again: unlike `statusChangedAt`, a reklamacja
+  /// (filed or decided) does NOT re-stamp it. Feeds the carrier's claim history
+  /// strip and «Zaakceptowane — {Warsaw month}» (docs/14 §27.7.1, §27.8,
+  /// docs/42 stage 2). NULL = not decided yet, OR decided before migration
+  /// 20261210120000_claim_first_decision with no audit row and a reklamacja
+  /// that overwrote `statusChangedAt` (moment unknown). Hence no CHECK
+  /// against `status` and no index (summaries filter by carrier + status first).
+  decidedAt                DateTime?
+  /// true iff that first decision was taken out of OCZEKUJE_NA_AUTORYZACJE
+  /// (i.e. the claim really passed through Approver's authorization). A claim
+  /// that was rolled back OCZEKUJE → NA_WERYFIKACJI and then decided from
+  /// NA_WERYFIKACJI is false. Written together with `decidedAt`, never reset;
+  /// survives `_resetVerificationState`, which wipes the approverGate* columns.
+  decidedFromAuthorization Boolean   @default(false)
 
   // verification checkpoint ("Zapisz weryfikację") — the pracownik persists his
   // corrections BEFORE any accept/reject decision. `verifiedAt` = when the
@@ -812,12 +1596,22 @@ model Claim {
   verifiedById String?   @db.Uuid
   verifiedBy   User?     @relation("ClaimVerifiedBy", fields: [verifiedById], references: [id])
 
-  comment     String?
+  /// The carrier's note, written at submit. Never touched by staff (since
+  /// 2026-10-22, migration claim_decision_comment). Caveat: rows decided
+  /// ZAAKCEPTOWANO before that migration may still hold the verifier's
+  /// acceptance comment here (the old decision overwrote it, and carrier vs
+  /// verifier text cannot be told apart, so those rows were not backfilled).
+  comment         String?
+  /// The verifier's justification of the wniosek decision: optional for
+  /// ZAAKCEPTOWANO, required (non-blank) for ODRZUCONO. Enforced in app code,
+  /// deliberately no CHECK. Same naming as VehiclePlannerTransfer.decisionComment.
+  /// Reklamacja answers do NOT go here; they live in `reklamacjaResponse`.
+  decisionComment String?
   // NrZlecenia — set only on transition to ZAAKCEPTOWANO; carrier-side
   // submit creates the row with NULL. Strictness recovered via
   // `claim_accepted_payment_complete` CHECK constraint.
-  orderNumber String?
-  orderDate   DateTime? @db.Date
+  orderNumber     String?
+  orderDate       DateTime? @db.Date
 
   // Approver authorization gate. When a verifier saves a verification and the
   // compensation exceeds the threshold on a verified claim, the accept/reject
@@ -967,7 +1761,39 @@ model ClaimAttachment {
 }
 
 // ─── DELEGATIONS (DELEGACJE) ────────────────────────────
-
+// A reported wyjazd of one vehicle. Soft-delete model with no delete path —
+// the lifecycle is the status (`anulowany` = cancel); the row lives forever.
+//
+// docs/33 (2026-11-06) — porozumienie time rules. Snapshots and stamps the api
+// writes; the DB only holds same-row pairs:
+//   - cancel stamp `cancelledAt` / `cancelledById` / `cancelReason` — every
+//     transition to `anulowany` (manual or the stale cron);
+//   - «Przywróć» stamp `restoredAt` / `restoredById` — admin, auto_stale only;
+//   - on create: `lateNotice` (< 48 h notice);
+//   - on `w_trasie`: `gpsDeviceNumberAtDeparture`, `breakAnchorAt`,
+//     `breakDeadlineAt`, and (decision 2026-11-18, migration
+//     20261118120000) `agreementEffectiveAtDeparture`,
+//     `carrierDocsCompleteAtDeparture`.
+// A restored row is `zgloszony` again but KEEPS its cancel stamp as history
+// (decision 18), so no CHECK ties the stamps to `status`. Cross-row / status
+// rules (restore only `anulowany` + `auto_stale` + not yet restored, ≤ 1
+// active delegation per vehicle, the cron never touches a restored row) are
+// api-only.
+//
+// Hand-added in the migration SQL (Prisma DSL cannot express them):
+//   CHECK delegation_return_country_length       — char_length(returnCountry) BETWEEN 2 AND 8 (20260518113943)
+//   CHECK delegation_return_postal_code_length   — char_length(returnPostalCode) <= 16 (20260518113943)
+//   CHECK delegation_cancel_reason_with_cancelled_at
+//                                                — (cancelReason IS NULL) = (cancelledAt IS NULL) (20261106120000)
+//   CHECK delegation_restored_at_with_restored_by
+//                                                — (restoredAt IS NULL) = (restoredById IS NULL) (20261106120000)
+// `cancelledById` is deliberately in no CHECK: NULL = the system (auto_stale)
+// or an unknown actor (manual rows cancelled before 20261106120000 —
+// decision 19), and its FK ON DELETE SET NULL must always be able to fire.
+// `restoredById` IS in a CHECK, so its SET NULL would be rejected: a user who
+// restored a delegation cannot be hard-deleted. Unreachable today — only
+// admins restore, and the only physical user DELETE is a carrier's shadow
+// login inside the carrier hard-delete.
 model Delegation {
   id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   vehicleId String  @db.Uuid
@@ -1029,6 +1855,114 @@ model Delegation {
 
   spedOrderNumber String? // Nr zlecenia ze spedu — set on markReady (zgloszony → gotowy)
 
+  // Planista of THIS delegation's period — a snapshot, not a live read of
+  // `vehicle.plannerId` (docs/29 R5). Written by the api on create
+  // (= vehicle.plannerId at that moment). Rewritten by exactly two paths:
+  //   - the approval of a VehiclePlannerTransfer, only for the vehicle's
+  //     not-yet-departed delegations (`zgloszony` / `gotowy`) whose snapshot
+  //     is `fromPlanner` (R6); `w_trasie` / `zjechal` / `anulowany` keep the
+  //     old planista;
+  //   - «Przywróć» (docs/33 §4.2): the restored row gets the vehicle's
+  //     CURRENT planista (= vehicle.plannerId at restore time).
+  // Drives the planista scope of the delegation list/card, "ZESPÓŁ
+  // PROWADZĄCY", the planista name in the Chat message, the wniosek mail
+  // recipients (U8) and the auto-cancel / restore mails (docs/33 §4.1–4.2).
+  // Nullable: rows of a vehicle that had no planista at backfill time; the
+  // migration filled every other row from the then-current vehicle.plannerId
+  // (who led a vehicle before this release is unknown — docs/29 §2 note).
+  plannerId String? @db.Uuid
+  planner   User?   @relation("DelegationPlanner", fields: [plannerId], references: [id])
+
+  // ── docs/33 — porozumienie time rules (migration 20261106120000) ──────────
+
+  // Cancel stamp (docs/33 §4.1, decisions 18–19). Written by the api on EVERY
+  // transition to `anulowany`, in the same update as `status`:
+  //   manual cancel (carrier / staff) — cancelledAt = now, cancelledById = the
+  //                                     actor, cancelReason = manual;
+  //   stale cron                      — cancelledAt = now, cancelledById = NULL
+  //                                     (the system), cancelReason = auto_stale.
+  // NULL `cancelledById` on a `manual` row = unknown actor: rows cancelled
+  // before the migration, backfilled with cancelledAt = their `updatedAt`.
+  // «Przywróć» does NOT clear the stamp — it stays as history on the restored
+  // `zgloszony` row. `cancelledAt` is real UTC (docs/19 #16).
+  // CHECK delegation_cancel_reason_with_cancelled_at: both NULL or both set.
+  cancelledAt   DateTime?
+  cancelledById String?                 @db.Uuid
+  cancelledBy   User?                   @relation("DelegationCanceller", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancelReason  DelegationCancelReason?
+
+  // «Przywróć» stamp (docs/33 §4.2, decisions 3, 13, 18, 20). Written once by
+  // the api (POST /delegations/:id/restore, admin only), never cleared. Allowed
+  // only on `anulowany` + `auto_stale` + `restoredAt IS NULL`; status goes back
+  // to `zgloszony`, `reportedAt` / `departureAt` / `lateNotice` do not change.
+  // A row with `restoredAt` is never auto-cancelled again (the cron filters
+  // `restoredAt IS NULL`). Real UTC.
+  // CHECK delegation_restored_at_with_restored_by: both NULL or both set.
+  restoredAt   DateTime?
+  restoredById String?   @db.Uuid
+  restoredBy   User?     @relation("DelegationRestorer", fields: [restoredById], references: [id], onDelete: SetNull)
+
+  // Snapshot written by the api in `markInTransit` (→ `w_trasie`) — docs/33
+  // §4.6, decisions 10–12, 24: `GpsDevice.number` of the device mounted in the
+  // vehicle at that moment (a live `uzywany` registry row), NULL = no device.
+  // The wniosek gate requires it (422): unmounting after the trip does not
+  // hurt, mounting after it does not help; a umowa GPS is not required.
+  // Plain text, NO FK — the registry row may later be renamed or deleted, the
+  // snapshot stays. Backfilled for `w_trasie` / `zjechal` rows from the
+  // vehicle's live device at migration time.
+  gpsDeviceNumberAtDeparture String?
+
+  // Document snapshots at departure (user decision 2026-11-18, migration
+  // 20261118120000_delegation_documents_at_departure): wherever a document
+  // gates a function, a document that WAS there at the moment that matters
+  // keeps the function allowed even if it is gone now. For the wniosek and
+  // the reklamacja that moment is the departure — the same idea as
+  // `gpsDeviceNumberAtDeparture` (docs/33 §4.6, decisions 11, 12, 24).
+  // Written by the api in `markInTransit` (→ `w_trasie`), in the same update
+  // as `status`, always true / false; never recomputed afterwards — a later
+  // `zjechal` or `anulowany` keeps them.
+  //   agreementEffectiveAtDeparture  — the vehicle was «na porozumieniu»:
+  //                                    shared `isAgreementEffective` (flag
+  //                                    `agreement` + an approved live
+  //                                    porozumienie scan);
+  //   carrierDocsCompleteAtDeparture — the carrier had every mandatory
+  //                                    company document: shared
+  //                                    `missingCarrierDocuments(...)` was
+  //                                    empty (approved live OCP, the CEIDG /
+  //                                    KRS / foreign file of `registryKind`,
+  //                                    the kabotaż DE insurance while
+  //                                    `cabotageDe`).
+  // NULL = no snapshot: the trip has not departed yet, or it departed before
+  // the migration and the backfill could not tell. The backfill reads the
+  // attachment history at the departure instant (`actualDepartureAt` is
+  // Warsaw wall-clock labelled UTC, docs/19 #16 — converted to real UTC for
+  // the attachment timestamps). Porozumienie is backfilled true or left NULL,
+  // never false (the `agreement` flag has no history; `agreementSince` is the
+  // only proxy); carrier documents true / false, judged with the CURRENT
+  // `registryKind` / `cabotageDe`. How a gate reads NULL is an api rule. No
+  // CHECK against `status` — like the GPS snapshot.
+  agreementEffectiveAtDeparture  Boolean?
+  carrierDocsCompleteAtDeparture Boolean?
+
+  // Break before the trip (porozumienie §3.3) — snapshots written by the api
+  // in `markInTransit` (docs/33 §4.4, decision 22). Date-only (UTC midnight):
+  //   breakAnchorAt   — wall-clock day of the vehicle's last `zjechal`
+  //                     (actualReturnAt), else its effective agreement-since;
+  //   breakDeadlineAt — anchor + env GUARANTEE_DEADLINE_WORKING_DAYS (default
+  //                     10) Polish working days, the watchdog's rule.
+  // Both NULL when there is no anchor, and on every trip that departed before
+  // the migration (no backfill). «Po terminie przerwy» = wall-clock day of
+  // `actualDepartureAt` > `breakDeadlineAt` — derived, never stored.
+  breakAnchorAt   DateTime? @db.Date
+  breakDeadlineAt DateTime? @db.Date
+
+  // Snapshot written by the api on CREATE (docs/33 §4.5, decisions 5, 6, 21):
+  // `departureAt − reportedAt` < AppConfig `delegation_min_notice_hours`
+  // (default 48; both columns real UTC). A later threshold change does not
+  // rewrite it, and «Przywróć» keeps it. true ⇒ the wniosek is blocked (422).
+  // Backfilled for every existing row with the 48 h threshold.
+  lateNotice Boolean @default(false)
+
   notes String?
 
   createdAt DateTime  @default(now())
@@ -1038,34 +1972,76 @@ model Delegation {
   @@index([vehicleId, status])
   @@index([carrierId, status])
   @@index([carrierId, deletedAt, status])
+  // Also serves the docs/33 stale-cancel cron (status = zgloszony AND
+  // departureAt < cut-off) — no extra index for it.
   @@index([status, departureAt])
+  // docs/29 — planista scope of the delegation list (plannerId = me, optional
+  // status filter); mirrors the (vehicleId, status) / (carrierId, status) pair.
+  @@index([plannerId, status])
   @@map("delegations")
 }
 
 // ─── VEHICLE DAILY KM (Phase 7 #3 — weryfikator) ────────
 // One row per (vehicle, day) — upsert. The `weryfikator` role records each
-// vehicle's DAILY km via external means (SpedTrans+GPS). state=drove ⇒ km>0;
-// state=idle ⇒ km null ("checked, stood"); NO row for a day = "not checked"
-// (nieznany). The derived motion status (w_ruchu/nie_jezdzi/nieznany) is
-// computed at read time, NOT stored — there is deliberately NO status column
-// on Vehicle. On a drove-row the api bumps Vehicle.lastDroveAt =
-// max(lastDroveAt, date) in the same txn. `source=gps` rows have no
-// `notedById` (external service). Claim mileage is derived as Σ km
-// (state=drove) over the period — there is NO Claim↔Delegation FK.
+// vehicle's DAILY km — by hand (SpedTrans+GPS) or by importing the Frame GPS
+// report (docs/34). NO row for a day = "not checked" (nieznany). The two
+// states (docs/31 §2, 2026-11-04):
+//   state=drove ⇒ km >= 0. The truck was w trasie. `0` = no load was given —
+//                 myfloat's fault, the guarantee PAYS for the day.
+//   state=idle  ⇒ km NULL ("nie jeździ") — the carrier's fault, NOT paid; the
+//                 pracownik deducts it by hand through Claim.hoursAdjusted.
+// DB CHECK `vehicle_daily_km_state_km` (migration
+// 20261104120000_kontrola_stage1_daily_km_explanation_app_config, carried over
+// to the decimal column unchanged) holds the pair; a drove-row with km NULL is
+// allowed for future GPS rows. The derived
+// motion status (w_ruchu/nie_jezdzi/nieznany) is computed at read time, NOT
+// stored — there is deliberately NO status column on Vehicle (drove ⇒ w_ruchu,
+// km 0 included). On a drove-row with km > 0 the api bumps
+// Vehicle.lastDroveAt = max(lastDroveAt, date) in the same txn (`drove 0` does
+// not). `source=gps` rows have no `notedById` (external service);
+// `source=gps_import` rows carry the importing user (docs/34 decision 11).
+// Claim mileage is derived as Σ km (state=drove) over the period — there is NO
+// Claim↔Delegation FK.
+//
+// km is FRACTIONAL (docs/34 decisions 3, 10, 2026-11-09; migration
+// 20261109120000_daily_km_decimal_gps_import, was INTEGER): DECIMAL(7,1) — one
+// decimal like the Frame report (`632.7`), max 999 999.9. Postgres ROUNDS any
+// extra digits on write (632.75 → 632.8), so no "one decimal place" CHECK is
+// needed; a value that rounds to ≥ 1 000 000 is a numeric-overflow error, so
+// the api (Zod) caps input at 999 999.9 with step 0.1. Prisma returns it as
+// `Decimal` — sums in JS are rounded to 0.1 (docs/34 decision 10).
+//
+// explanation / explainedById / explainedAt (docs/31 §5.3) — the planista's,
+// his lider's or an admin's explanation of a low-km day (drove, km below
+// AppConfig.km_low_threshold, on a guarantee day). SEPARATE from the
+// weryfikator's `notes`. The weryfikator upsert (PUT /vehicles/:id/daily-km)
+// never writes these columns, so the explanation survives a km / state edit;
+// clearing the cell (DELETE — the row is removed) drops it with the row (the
+// audit `before` keeps it). A missing explanation blocks nothing.
 model VehicleDailyKm {
   id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   vehicleId String  @db.Uuid
   vehicle   Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
 
   date   DateTime            @db.Date
-  km     Int? // null when state=idle
+  km     Decimal?            @db.Decimal(7, 1) // >= 0 when state=drove (0 = myfloat's fault); null when state=idle. docs/34: fractional, 0.1 step
   state  VehicleDayState
   source VehicleStatusSource @default(manual)
 
-  // Nullable — GPS-sourced rows are not attributed to a user.
+  // Nullable — `gps` rows (future Frame API) are not attributed to a user;
+  // `manual` and `gps_import` rows always carry one (api-enforced).
   notedById String? @db.Uuid
   notedBy   User?   @relation("DailyKmNotedBy", fields: [notedById], references: [id])
   notes     String?
+
+  // docs/31 §5.3 — low-km day explanation (see the banner). All three are
+  // written together by PUT /vehicles/:id/daily-km/:date/explanation and
+  // cleared together (empty text). explainedById → ON DELETE SET NULL: the
+  // text outlives a hard-deleted author.
+  explanation   String?
+  explainedById String?   @db.Uuid
+  explainedBy   User?     @relation("DailyKmExplainedBy", fields: [explainedById], references: [id], onDelete: SetNull)
+  explainedAt   DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1129,29 +2105,295 @@ model GuaranteeIdleEpisode {
   @@map("guarantee_idle_episodes")
 }
 
+// ─── VEHICLE PLANNER TRANSFER (docs/29 — request → approval) ──
+// A request about a vehicle's planista, of one of two kinds (`kind`):
+//
+//   `transfer` — hand the vehicle over from its current planista
+//   (`fromPlanner`) to another one (`toPlanner`). Filed by the opiekun of the
+//   vehicle's carrier, by the current planista, or — since 2026-10-23 (U1
+//   reversed) — by an admin on any vehicle (R2). Decided by an admin or by the
+//   lider of `fromPlanner` (R3), never by the author or by `toPlanner` (R4) —
+//   so an admin-filed request needs another admin or that lider. Approval
+//   closes the open assignment row and opens a `transfer` row linked to the
+//   request (`assignment`).
+//
+//   `resignation` (user decision 2026-11-17, «Zrezygnuj z ciągnika») — the
+//   planista asks to be taken OFF the vehicle. No target: `toPlannerId IS
+//   NULL`. Filed ONLY by `fromPlanner` himself (`requestedById =
+//   fromPlannerId`). Decided by the same deciders as a transfer (an admin or
+//   the lider of `fromPlanner`; R4 still bars the author), who may refuse.
+//   Approval removes the planista exactly like the direct removal of stage B
+//   (docs/29 §12): the open assignment row is closed (`validTo`, `endedById` =
+//   the decider, `endReason`, plus `endTransferId` = this request),
+//   `Vehicle.plannerId` → NULL, NO new row. So for a resignation `assignment`
+//   (the row a request OPENED) stays NULL forever and `endedAssignment` (the
+//   row it CLOSED) is set once approved.
+//
+// Both kinds share the partial unique below: at most ONE pending request of
+// either kind per vehicle — a pending transfer blocks filing a resignation and
+// vice versa. Withdrawn by its author while `pending` (U4). No notifications
+// (R9).
+//
+// APPEND-ONLY: rows are never deleted — only `pending` → one terminal status,
+// stamping `decidedAt` / `decidedById` / `decisionComment`. `kind` and the
+// planista columns never change after the INSERT. NO `deletedAt`: like
+// GuaranteeIdleEpisode it is NOT in the api's SOFT_DELETE_MODELS allowlist, so
+// the soft-delete extension leaves it alone.
+//
+// `decidedAt` / `decidedById` record who CLOSED the request and when, for all
+// three terminal statuses — for `cancelled` that is the author himself.
+// `decisionComment` is the rejection reason (required, U3) or an optional
+// approval comment; NULL on `pending` / `cancelled`.
+//
+// Hand-added in the migration SQL (Prisma DSL cannot express them):
+//   PARTIAL UNIQUE "VehiclePlannerTransfer_pending_vehicle_key"
+//     ON ("vehicleId") WHERE "status" = 'pending'      — ≤1 pending per vehicle (U4)
+//   CHECK vehicle_planner_transfer_distinct_planners    — fromPlannerId <> toPlannerId (U2;
+//                                                         NULL target → passes)
+//   CHECK vehicle_planner_transfer_reason_not_blank     — btrim(reason) <> '' (U3)
+//   CHECK vehicle_planner_transfer_closed_has_decided_at — pending ⇔ decidedAt IS NULL
+//   CHECK vehicle_planner_transfer_rejection_has_comment — rejected ⇒ non-blank decisionComment (U3)
+// and in 20261117120000_planner_transfer_resignation:
+//   CHECK vehicle_planner_transfer_kind_target            — (kind = 'resignation') ⇔ (toPlannerId IS NULL)
+//   CHECK vehicle_planner_transfer_resignation_by_planner — resignation ⇒ requestedById = fromPlannerId
+// Cross-row rules (roles, "lider of fromPlanner", "fromPlanner is still the
+// vehicle's planista", active vehicle/target, no unfinished trip for a
+// resignation's approval) are api-only — docs/29 §3 / §12.
+model VehiclePlannerTransfer {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  vehicleId String  @db.Uuid
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id])
+
+  // transfer | resignation — fixed at filing; decides whether `toPlanner` is
+  // set (CHECK vehicle_planner_transfer_kind_target).
+  kind PlannerTransferKind @default(transfer)
+
+  // Vehicle.plannerId at filing time. Approval re-checks it still matches (U6).
+  // For a resignation also the author (CHECK …_resignation_by_planner).
+  fromPlannerId String  @db.Uuid
+  fromPlanner   User    @relation("PlannerTransferFrom", fields: [fromPlannerId], references: [id])
+  // The new planista — `transfer` only; NULL ⇔ `resignation`. RESTRICT kept
+  // explicit: Prisma's default for an optional relation would be SET NULL,
+  // which the kind_target CHECK would reject on a `transfer` row anyway.
+  toPlannerId   String? @db.Uuid
+  toPlanner     User?   @relation("PlannerTransferTo", fields: [toPlannerId], references: [id], onDelete: Restrict)
+  requestedById String  @db.Uuid
+  requestedBy   User    @relation("PlannerTransferRequestedBy", fields: [requestedById], references: [id])
+
+  status          PlannerTransferStatus @default(pending)
+  reason          String // why — required, non-blank (U3)
+  decisionComment String? // rejection reason (required) / approval comment (optional)
+  decidedById     String?               @db.Uuid
+  decidedBy       User?                 @relation("PlannerTransferDecidedBy", fields: [decidedById], references: [id])
+  decidedAt       DateTime?
+
+  // The history row this request OPENED — set only for an `approved`
+  // `transfer`; always NULL for a `resignation` (it opens no row).
+  assignment      VehiclePlannerAssignment? @relation("AssignmentOpenedByTransfer")
+  // The history row this request CLOSED — set only for an `approved`
+  // `resignation` (VehiclePlannerAssignment.endTransferId). An approved
+  // `transfer` also closes a row, but that row is not linked (it is found by
+  // the next `transfer` row's `validFrom`, as before 2026-11-17).
+  endedAssignment VehiclePlannerAssignment? @relation("AssignmentEndedByTransfer")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([vehicleId, createdAt]) // per-vehicle journal (planner-history)
+  @@index([status, createdAt]) // admin inbox: GET /planner-transfers?status=
+  @@index([fromPlannerId, status]) // lider inbox: requests of his planisci
+  @@index([requestedById, status]) // "my requests"
+  @@map("vehicle_planner_transfers")
+}
+
+// ─── VEHICLE PLANNER ASSIGNMENT (docs/29 — planista history) ──
+// Who was the vehicle's planista, from when to when. Exactly one OPEN row
+// (`validTo IS NULL`) per vehicle that has a planista, and its `plannerId`
+// equals `Vehicle.plannerId` (invariant held by the api in one transaction:
+// create with a planista → open a `create` row; first planista set later on a
+// vehicle created without one → open an `assign` row; approved transfer →
+// close the open row with `validTo = now` and open a `transfer` row linked to
+// the request; direct removal or approved resignation → close the open row,
+// open none). A vehicle created without a planista has NO rows until then
+// (revised 2026-11-13).
+//
+// Row lifecycle (revised 2026-11-13, stage B; 2026-11-17 resignation):
+//   OPENED by `create | assign | transfer | backfill` (`validTo IS NULL`);
+//   CLOSED (`validTo` set) in one of two ways —
+//     a) by a transfer: the next row is a `transfer` row opened at the same
+//        moment; `endedById` / `endReason` / `endTransferId` stay NULL;
+//     b) by REMOVING the planista from the vehicle (admin or his lider, with a
+//        reason): `endedById` = who removed him, `endReason` = why. No row is
+//        opened — the vehicle has no open row and `Vehicle.plannerId IS NULL`
+//        until a new planista is set (a new `assign` row). Two paths lead
+//        here, written identically except for one column:
+//          b1) direct removal (stage B) — `endTransferId` NULL;
+//          b2) approval of the planista's own `resignation` request
+//              (2026-11-17) — `endedById` = the decider, `endTransferId` = the
+//              request (VehiclePlannerTransfer.endedAssignment).
+//   `endReason IS NOT NULL` is the durable marker of (b): `endedById` can be
+//   nulled by its FK (ON DELETE SET NULL), the reason cannot.
+//
+// APPEND-ONLY: rows are never deleted or re-pointed; the only UPDATE is closing
+// the open row (`validTo`, plus `endedById` / `endReason` / `endTransferId` in
+// case b — in the same UPDATE). NO `deletedAt`, NOT in SOFT_DELETE_MODELS —
+// same as GuaranteeIdleEpisode.
+//
+// `validFrom` / `validTo` are timestamps (a transfer takes effect at the moment
+// of approval — U5). Wniosek recipients for a claim without a delegation are the
+// planisci whose [validFrom, validTo ?? ∞) overlaps the claim period (U8).
+//
+// FK on `vehicleId` is ON DELETE CASCADE, deliberately (docs/12 "referential
+// actions"): the history is an inherent part of the vehicle row, like
+// vehicle_daily_km — and the api's create-rollback path (a failed attachment
+// upload) physically deletes a just-created vehicle together with its `create`
+// row. A vehicle that has transfer requests can never be deleted anyway
+// (vehicle_planner_transfers → vehicles is RESTRICT).
+//
+// Hand-added in the migration SQL (Prisma DSL cannot express them):
+//   PARTIAL UNIQUE "VehiclePlannerAssignment_open_vehicle_key"
+//     ON ("vehicleId") WHERE "validTo" IS NULL           — ≤1 open row per vehicle
+//   CHECK vehicle_planner_assignment_valid_range        — validTo IS NULL OR validTo >= validFrom
+//   CHECK vehicle_planner_assignment_transfer_link      — (source = 'transfer') ⇔ (transferId IS NOT NULL)
+// None of them lists the `source` values, so `assign` (2026-11-13) needed no
+// constraint change: an `assign` row has `transferId IS NULL` like `create`.
+// and in 20261113180000_planner_assignment_end_reason (stage B):
+//   CHECK vehicle_planner_assignment_end_reason_closed    — endReason IS NULL OR validTo IS NOT NULL
+//   CHECK vehicle_planner_assignment_ended_by_has_reason  — endedById IS NULL OR endReason IS NOT NULL
+//   CHECK vehicle_planner_assignment_end_reason_not_blank — endReason IS NULL OR btrim(endReason, ASCII whitespace) <> ''
+//   CHECK vehicle_planner_assignment_end_reason_length    — endReason IS NULL OR char_length(endReason) <= 500
+// and in 20261117120000_planner_transfer_resignation:
+//   CHECK vehicle_planner_assignment_end_transfer_has_reason — endTransferId IS NULL OR endReason IS NOT NULL
+//     (with …_end_reason_closed it also keeps `endTransferId` off open rows)
+// Deliberately NO "endedById ⇔ endReason" CHECK: ON DELETE SET NULL of
+// `endedById` must stay able to fire. Removal vs. transfer is not checked
+// across rows (a removal-closed row could in theory be followed by a
+// `transfer` row) — the api writes them. Likewise api-only: `transferId`
+// points at a `transfer`-kind request and `endTransferId` at an approved
+// `resignation` of this row's planista on this vehicle (cross-table).
+model VehiclePlannerAssignment {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  vehicleId String  @db.Uuid
+  vehicle   Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  plannerId String  @db.Uuid
+  planner   User    @relation("PlannerAssignmentPlanner", fields: [plannerId], references: [id])
+
+  validFrom DateTime
+  validTo   DateTime? // NULL = current assignment
+
+  source     PlannerAssignmentSource
+  // The approved request that opened this row (source=transfer only). 1:1 —
+  // one approval opens exactly one row. RESTRICT: requests are never deleted,
+  // and SET NULL would break CHECK vehicle_planner_assignment_transfer_link.
+  // The relation is named since 2026-11-17 (a second relation to the same
+  // model, `endTransfer`, appeared) — the name is Prisma-only, no SQL change.
+  transferId String?                 @unique @db.Uuid
+  transfer   VehiclePlannerTransfer? @relation("AssignmentOpenedByTransfer", fields: [transferId], references: [id], onDelete: Restrict)
+  // Who OPENED it: the vehicle's creator (create), the user who set the
+  // planista in the vehicle edit form — the first one or a new one after a
+  // removal (assign), the approver (transfer); NULL for backfill rows. Who
+  // CLOSED it by a removal — `endedById` below.
+  actorId    String?                 @db.Uuid
+  actor      User?                   @relation("PlannerAssignmentActor", fields: [actorId], references: [id])
+
+  // Stage B (2026-11-13) — set ONLY when this row was closed by removing the
+  // planista from the vehicle, in the same UPDATE as `validTo`: who removed
+  // him (admin / his lider) and why (required, ≤500 chars, non-blank — CHECKs;
+  // the api trims it). NULL on an open row and on a row closed by a transfer.
+  // `endedById` is SET NULL on user delete, like `actorId` — hence no
+  // "both or neither" CHECK; `endReason` survives as the marker.
+  endedById String? @db.Uuid
+  endedBy   User?   @relation("PlannerAssignmentEndedBy", fields: [endedById], references: [id], onDelete: SetNull)
+  endReason String?
+
+  // 2026-11-17 — the approved `resignation` request that closed this row
+  // (case b2 above), written in the same UPDATE as `validTo` / `endedById` /
+  // `endReason`; NULL on an open row, on a transfer-closed row and on a direct
+  // removal. 1:1 — one approval closes exactly one row (UNIQUE). RESTRICT:
+  // requests are never deleted (same as `transferId`). Implies `endReason`
+  // (CHECK vehicle_planner_assignment_end_transfer_has_reason).
+  endTransferId String?                 @unique @db.Uuid
+  endTransfer   VehiclePlannerTransfer? @relation("AssignmentEndedByTransfer", fields: [endTransferId], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([vehicleId, validFrom]) // per-vehicle journal + period-overlap lookup (U8)
+  @@index([plannerId])
+  @@map("vehicle_planner_assignments")
+}
+
 // ─── LIMITS (LIMITY KM) ─────────────────────────────────
 
-model MonthlyLimit {
+// Per-ISO-week guarantee configuration, keyed by (isoYear, isoWeek): the
+// guarantee km/day (Mon–Fri), the EUR/km rate and the Saturday km of one week.
+// The only limits table — the km-calc engine prices every claim week by week.
+//
+// ISO 8601 week: Monday–Sunday, numbered 1..52/53, belongs to the year of its
+// THURSDAY — so `isoYear` differs from the calendar year of the Monday for
+// W01 / W52 / W53 at the year boundary (2026-W01 = 29.12.2025–04.01.2026).
+// `isoWeek ≤ weeks in isoYear` (52 or 53) is checked by the api / Zod, not here.
+//
+// THREE-VALUED SEMANTICS (since 2026-09-20 — the admin limits sheet
+// `/employee/limits` writes `0` when a "włączona" checkbox is unticked). NULL
+// and `0` are DIFFERENT business states and the difference carries money:
+//
+//   no row / NULL → week NOT configured → the api substitutes a fallback
+//                   (540 km/day, 0.5 EUR/km; for the Saturday — 0)
+//   0             → guarantee deliberately switched OFF by an admin
+//                   → 0 km credited for that week
+//   > 0           → the configured value, used as-is
+//
+//   1. The EXISTENCE of the row is the only signal that an admin consciously
+//      configured the week. A week with no row is NOT "off" — it gets the
+//      540 / 0.5 fallback.
+//   2. The fallback is owned by the api (km-calc / limits), NOT by the DB. The
+//      three value columns have NO `@default` and must never get one: a default
+//      would make NULL indistinguishable from `0` — see docs/12
+//      §"LIMITY KM → WeeklyLimit".
+//   3. The fallback is substituted PER FIELD: `kmPerDay = 0` + `ratePerKm =
+//      NULL` ⇒ 0 km priced at the 0.5 fallback rate. A row with all three
+//      columns NULL is equivalent to no row.
+//
+// History: limits were per calendar month (`monthly_limits`) until 2026-10-29.
+// Migration 20261029120000_weekly_limits unrolled those rows into ISO weeks
+// (pure SQL, rules in docs/12 «Перенос `monthly_limits` → `weekly_limits`»);
+// 20261030120000_drop_monthly_limits then dropped the monthly table.
+model WeeklyLimit {
   id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  year          Int
-  month         Int // 1..12
+  isoYear       Int // ISO week-numbering year (≠ calendar year of the Monday for W01/W52/W53)
+  isoWeek       Int // 1..53; ≤ weeks in isoYear — checked by the api / Zod
+  // NULL = week not configured → api fallback 540 km/day (Mon–Fri). `0` =
+  // guarantee consciously OFF for the week ⇒ 0 km.
   kmPerDay      Decimal? @db.Decimal(8, 2)
+  // NULL = not configured → api fallback 0.5 EUR/km. `0` = priced at zero, a
+  // deliberate admin choice. Also prices this week's Saturday (no separate rate).
   ratePerKm     Decimal? @db.Decimal(6, 4)
-  // Guarantee km credited for a single qualifying ("odd") Saturday. NULL is
-  // treated as 0 by km-calc (fallback owned by the api, NOT the DB — the column
-  // just stores the value, no default). Same precision as `kmPerDay`
-  // (Decimal(8,2); km is Decimal, never Float).
+  // Guarantee km credited for THIS week's Saturday, priced at `ratePerKm`.
+  // Unlike `kmPerDay`, NULL and `0` are behaviourally IDENTICAL (both = the
+  // Saturday is not paid) since the Saturday fallback is 0 anyway. The fallback
+  // is owned by the api, NOT the DB — no default.
   kmPerSaturday Decimal? @db.Decimal(8, 2)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([year, month])
-  @@map("monthly_limits")
+  @@unique([isoYear, isoWeek])
+  @@map("weekly_limits")
 }
 
 // ─── AUDIT LOG ──────────────────────────────────────────
 
+// Append-only AT THE DATABASE LEVEL (migration audit_log_append_only_trigger):
+// a plpgsql trigger RAISEs on DELETE, TRUNCATE and UPDATE. The one UPDATE it
+// lets through is the FK action `ON DELETE SET NULL` on a user hard-delete —
+// `userId` non-null → NULL, every other column unchanged, and the referenced
+// user row already gone. There is NO session-flag escape hatch on purpose; a
+// deliberate purge is a reviewed migration / owner session (docs/12
+// §"AuditLog — append-only на уровне БД"). Guards against app bugs and injected
+// DML, NOT against the DB owner / superuser (who can drop the trigger).
 model AuditLog {
   id         String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId     String? @db.Uuid
@@ -1200,8 +2442,68 @@ model RefreshToken {
   @@map("refresh_tokens")
 }
 
-// ─── APP CONFIG (key-value runtime config) ──────────────
+// ─── PUSH SUBSCRIPTIONS (Web Push, docs/35 §5) ──────────
+// One row per BROWSER push subscription (the Push API `PushSubscription`):
+// the push-service `endpoint` plus the two client keys the sender needs to
+// encrypt a payload. The row belongs to the browser, not to a person:
+// `endpoint` is globally unique, and `userId` is the LAST user who re-bound it
+// — the web upserts by `endpoint` (docs/35 decision 17) once per tab and user
+// on a role-shell load, when the bell opens and on a language change
+// (decision 38). Without the re-bind a shared office PC would show the first
+// user's pushes to the second.
+// Recipients are resolved at send time from users + role + the effective
+// `push.subscribe` right (decision 32); no role or permission is stored here.
+//
+// No updatedAt, no soft-delete, NOT in SOFT_DELETE_MODELS. Rows are physically
+// DELETEd: on logout (the web deletes its own row before /auth/logout), when
+// the push service answers 404 / 410 / 403 (decision 33), when a user goes
+// past 10 rows and the least recently re-bound one is evicted (decision 37),
+// when the User is deactivated or soft-deleted — in the same write
+// (decision 31), and in cascade with a hard-deleted User.
+//
+// NEVER add columns for notification content (titles, bodies, delegation ids,
+// plates, carrier names), delivery history, or anything beyond the endpoint,
+// the keys, the locale and the user agent.
+model PushSubscription {
+  id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String  @db.Uuid
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Push-service URL (FCM / WNS / Mozilla autopush), ~150–600 chars in practice.
+  endpoint  String  @unique
+  // Client keys from `PushSubscription.getKey()`, base64url. Exact lengths: Zod.
+  p256dh    String
+  auth      String
+  // UI language at subscribe time. List: `SUPPORTED_LOCALES`
+  // (packages/shared/src/constants/locale.ts), kept equal to
+  // apps/web/i18n/config.ts; Zod checks it — no DB CHECK; the sender falls
+  // back to 'pl'.
+  locale    String
+  // Browser hint for support («which browser is this»); the api truncates it.
+  userAgent String?
 
+  createdAt     DateTime  @default(now())
+  // Last re-bind of this browser to a user (docs/35 decision 38; set by the api upsert).
+  lastSeenAt    DateTime  @default(now())
+  // Last push the push service accepted; NULL = never delivered yet.
+  lastSuccessAt DateTime?
+  // + CHECK constraints (raw SQL in migration 20261112120000_push_subscriptions):
+  //   push_subscription_endpoint_length    CHECK (char_length("endpoint") BETWEEN 1 AND 2048)
+  //   push_subscription_endpoint_https     CHECK ("endpoint" LIKE 'https://%')
+  //   push_subscription_p256dh_not_blank   CHECK (btrim("p256dh", ASCII whitespace) <> '')
+  //   push_subscription_auth_not_blank     CHECK (btrim("auth", ASCII whitespace) <> '')
+  //   push_subscription_user_agent_length  CHECK ("userAgent" IS NULL OR char_length("userAgent") <= 512)
+
+  @@index([userId])
+  @@map("push_subscriptions")
+}
+
+// ─── APP CONFIG (key-value runtime config) ──────────────
+// Keys and defaults: prisma/seed-data.ts APP_CONFIG_ENTRIES, written
+// CREATE-ONLY by seedAppConfig (a re-run never overwrites an operator's
+// value). A key a release needs on an already-seeded DB is also inserted by its
+// migration with ON CONFLICT ("key") DO NOTHING — e.g. the four Kontrola
+// thresholds (docs/31 §4.4, 20261104120000_kontrola_stage1_…). `value` is
+// always a string; the api parses it and falls back to its own default.
 model AppConfig {
   key         String   @id
   value       String
@@ -1239,4 +2541,57 @@ model EmailThread {
   updatedAt DateTime @updatedAt
 
   @@map("email_threads")
+}
+
+// ─── EMAIL LOG (delivery journal of the email-send queue) ──
+// One row per email JOB on its FINAL outcome — written by the api email
+// processor after the last attempt: `sent` on success, `failed` once BullMQ
+// retries are exhausted (intermediate retries do NOT produce rows). Write-once:
+// no updatedAt, no soft-delete. The api prunes rows older than
+// EMAIL_LOG_RETENTION_DAYS (default 180) — plain hard DELETE, this table is NOT
+// covered by the audit_log trigger.
+//
+// NEVER add columns for the message body, template props, 2FA / reset codes,
+// temporary passwords or tokens. `errorMessage` is short and scrubbed by the
+// writer (api), not by the DB.
+enum EmailLogStatus {
+  sent
+  failed
+}
+
+model EmailLog {
+  id                String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  // EmailSendJob template key, e.g. '2fa-code' (see api email-send.job.ts).
+  template          String
+  // BullMQ job id (null when the send did not go through the queue).
+  jobId             String?
+  // Envelope recipient addresses (to + cc + bcc).
+  recipients        String[]
+  subject           String?
+  status            EmailLogStatus
+  // Total attempts made, including the final one. CHECK >= 0 (raw SQL).
+  attempts          Int
+  // Error class name (e.g. 'GaxiosError') and a short, scrubbed message.
+  errorName         String?
+  errorMessage      String?
+  // Gmail API message id / SMTP Message-ID returned by the provider.
+  providerMessageId String?
+  // Business target, same convention as AuditLog: 'Claim' + nrZgl, ...
+  targetType        String?
+  targetKey         String?
+  // User whose action queued the email; NULL for cron/system sends.
+  triggeredById     String?        @db.Uuid
+  triggeredBy       User?          @relation("EmailLogTriggeredBy", fields: [triggeredById], references: [id], onDelete: SetNull)
+
+  createdAt DateTime  @default(now())
+  // Provider acceptance time. CHECK: status='sent' ⇒ sentAt IS NOT NULL.
+  sentAt    DateTime?
+  // + CHECK constraints (raw SQL in migration add_email_logs):
+  //   email_log_attempts_non_negative  CHECK ("attempts" >= 0)
+  //   email_log_sent_has_sent_at       CHECK ("status" <> 'sent' OR "sentAt" IS NOT NULL)
+
+  @@index([createdAt])
+  @@index([targetType, targetKey])
+  @@index([status])
+  @@map("email_logs")
 }

@@ -29,7 +29,9 @@ import {
 } from '@/lib/api/drivers';
 import { CARRIERS_KEY } from '@/lib/hooks/useCarriers';
 import { MY_FLEET_KEY } from '@/lib/hooks/useMyFleet';
+import { invalidateDocumentViews } from '@/lib/hooks/invalidateDocumentViews';
 import { OPIEKUN_KEY } from '@/lib/hooks/useOpiekunFleet';
+import type { MutationMetaOptions } from '@/lib/query/globalErrors';
 
 export const DRIVERS_KEY = ['drivers'] as const;
 
@@ -82,6 +84,7 @@ export function useCreateDriver(
       // Active-driver count feeds the opiekun readiness view (incompleteFleet)
       // — invalidate so the per-carrier attention exclamation stays fresh.
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      invalidateDocumentViews(qc);
       opts?.onSuccess?.(...args);
     },
   });
@@ -100,6 +103,10 @@ export function useUpdateDriver(
       qc.invalidateQueries({ queryKey: MY_FLEET_KEY });
       // Active-driver count feeds the opiekun readiness view (incompleteFleet).
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      // docs/36 — a save may clear the driver's «Do uzupełnienia» marks, which
+      // the carrier rows count (`CarrierDto.pendingFleet`).
+      qc.invalidateQueries({ queryKey: CARRIERS_KEY });
+      invalidateDocumentViews(qc);
       opts?.onSuccess?.(...args);
     },
   });
@@ -116,6 +123,7 @@ export function useDeactivateDriver() {
       qc.invalidateQueries({ queryKey: CARRIERS_KEY });
       // Active-driver count feeds the opiekun readiness view (incompleteFleet).
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      invalidateDocumentViews(qc);
     },
   });
 }
@@ -130,13 +138,15 @@ export function useReactivateDriver() {
       qc.invalidateQueries({ queryKey: CARRIERS_KEY });
       // Active-driver count feeds the opiekun readiness view (incompleteFleet).
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      invalidateDocumentViews(qc);
     },
   });
 }
 
-export function useDeleteDriver() {
+export function useDeleteDriver(opts?: MutationMetaOptions) {
   const qc = useQueryClient();
   return useMutation({
+    meta: opts?.meta,
     mutationFn: deleteDriver,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: DRIVERS_KEY });
@@ -144,14 +154,16 @@ export function useDeleteDriver() {
       qc.invalidateQueries({ queryKey: CARRIERS_KEY });
       // Active-driver count feeds the opiekun readiness view (incompleteFleet).
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      invalidateDocumentViews(qc);
     },
   });
 }
 
 /** Hard-delete — admin only. See useHardDeleteCarrier doc. */
-export function useHardDeleteDriver() {
+export function useHardDeleteDriver(opts?: MutationMetaOptions) {
   const qc = useQueryClient();
   return useMutation({
+    meta: opts?.meta,
     mutationFn: ({ id, body }: { id: string; body: DeleteWithReasonDto }) =>
       hardDeleteDriver(id, body),
     onSuccess: () => {
@@ -160,6 +172,7 @@ export function useHardDeleteDriver() {
       qc.invalidateQueries({ queryKey: CARRIERS_KEY });
       // Active-driver count feeds the opiekun readiness view (incompleteFleet).
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      invalidateDocumentViews(qc);
     },
   });
 }

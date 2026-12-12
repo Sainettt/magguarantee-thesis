@@ -2,16 +2,26 @@ import { Injectable } from '@nestjs/common';
 
 import type { Prisma } from '@magguarantee/database';
 import type {
+  DocumentStatus,
+  DocumentUploader,
   DriverAttachmentCategory,
   DriverLanguage,
   DriverNationality,
 } from '@magguarantee/shared';
 
+import {
+  UPLOADED_BY_SELECT,
+  type AttachmentLifecycleRow,
+} from '../../common/attachments';
+import { NO_MATCH_ID } from '../../common/utils/no-match-id';
 import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_SOFT_DELETED } from '../prisma/soft-delete.extension';
 
-/** Included attachment row on a driver (live rows only). */
-export interface DriverRowAttachment {
+/**
+ * Included attachment row on a driver (live rows, every status — the ADR rule
+ * counts only `approved`, docs/30 §3 row 3).
+ */
+export interface DriverRowAttachment extends AttachmentLifecycleRow {
   id: string;
   driverId: string;
   category: DriverAttachmentCategory;
@@ -26,9 +36,11 @@ export interface DriverRowAttachment {
  * Row shape returned by the driver repository.
  *
  * `phone` and `idDocumentNumber` are non-nullable since the phase-2
- * migration. `email` and `licenseExpiry` are non-nullable since
- * phase3_blocks. `adr` (świadectwo ADR permit flag) was added 2026-05-29
- * alongside the `DriverAttachment` model.
+ * migration. `email` and `licenseExpiry` are nullable again since
+ * phase3_blocks_audit_revert (`licenseExpiry` is still required on create by
+ * the API; an imported driver may hold `NULL` with the `licenseExpiry` mark —
+ * docs/36 decision 15). `adr` (świadectwo ADR permit flag) was added
+ * 2026-05-29 alongside the `DriverAttachment` model.
  */
 export interface DriverRow {
   id: string;
@@ -49,6 +61,8 @@ export interface DriverRow {
   nationality: DriverNationality;
   languages: DriverLanguage[];
   adrClasses: string[];
+  /** «Do uzupełnienia» — keys holding an import placeholder (docs/36 §2); `[]` = complete. */
+  pendingFields: string[];
   carrier: { id: string; login: string; name: string | null } | null;
   attachments: DriverRowAttachment[];
   createdAt: Date;
@@ -92,11 +106,20 @@ export class DriversRepository {
     return row ? this.flatten(row) : null;
   }
 
+  /**
+   * Slug-collision probe for the driver login allocator. Counts soft-deleted
+   * drivers too: `loginSlug` is UNIQUE at the database level regardless of
+   * `deletedAt`, and a soft delete keeps the slug — so a slug held by a deleted
+   * driver is genuinely taken (else re-adding «Jan Kowalski» after deleting the
+   * old one picked `jan.kowalski` and the insert hit P2002). Same rule as
+   * `UsersRepository.existsLogin`.
+   */
   async existsLoginSlug(slug: string): Promise<boolean> {
     const row = await this.prisma.tx.driver.findFirst({
       where: { loginSlug: slug },
       select: { id: true },
-    });
+      [INCLUDE_SOFT_DELETED]: true,
+    } as unknown as Prisma.DriverFindFirstArgs);
     return !!row;
   }
 
@@ -110,7 +133,7 @@ export class DriversRepository {
       if (filters.carrierIds.length === 0) {
         // Empty union → 0 rows. Postgres rejects `IN ()`, so we short-circuit
         // with an impossible id filter and keep the canonical empty-page shape.
-        where.id = '__no_such_driver__';
+        where.id = NO_MATCH_ID;
       } else {
         where.carrierId = { in: filters.carrierIds };
       }
@@ -151,6 +174,8 @@ export class DriversRepository {
     nationality: DriverNationality;
     languages?: DriverLanguage[];
     adrClasses?: string[];
+    /** «Do uzupełnienia» marks of a data-fill mode create (docs/37 §4.4); omitted = `{}`. */
+    pendingFields?: string[];
   }): Promise<DriverRow> {
     const row = await this.prisma.tx.driver.create({
       data: {
@@ -169,6 +194,7 @@ export class DriversRepository {
         nationality: data.nationality,
         languages: data.languages ?? [],
         adrClasses: data.adrClasses ?? [],
+        ...(data.pendingFields !== undefined ? { pendingFields: data.pendingFields } : {}),
       },
       include: this.includeShape(),
     });
@@ -249,6 +275,11 @@ export class DriversRepository {
           size: true,
           uploadedById: true,
           createdAt: true,
+          expiresAt: true,
+          status: true,
+          reviewedAt: true,
+          rejectReason: true,
+          uploadedBy: UPLOADED_BY_SELECT,
         },
       },
     } as const;
@@ -272,6 +303,7 @@ export class DriversRepository {
       nationality: (row.nationality ?? 'OTHER') as DriverNationality,
       languages: (row.languages ?? []) as DriverLanguage[],
       adrClasses: row.adrClasses ?? [],
+      pendingFields: row.pendingFields ?? [],
       carrier: row.carrier
         ? {
             id: row.carrier.id,
@@ -288,6 +320,11 @@ export class DriversRepository {
         size: a.size,
         uploadedById: a.uploadedById,
         createdAt: a.createdAt,
+        expiresAt: a.expiresAt,
+        status: a.status,
+        reviewedAt: a.reviewedAt,
+        rejectReason: a.rejectReason,
+        uploadedBy: a.uploadedBy ?? null,
       })),
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -319,6 +356,8 @@ interface DriverPrismaShape {
   nationality: DriverNationality | null;
   languages: DriverLanguage[] | null;
   adrClasses: string[] | null;
+  // Optional — a row without it (a test double) reads as «nothing pending».
+  pendingFields?: string[] | null;
   carrier?: {
     id: string;
     user: { login: string; name: string | null };
@@ -332,6 +371,11 @@ interface DriverPrismaShape {
     size: number;
     uploadedById: string | null;
     createdAt: Date;
+    expiresAt: Date | null;
+    status: DocumentStatus;
+    reviewedAt: Date | null;
+    rejectReason: string | null;
+    uploadedBy?: DocumentUploader | null;
   }> | null;
   createdAt: Date;
   updatedAt: Date;

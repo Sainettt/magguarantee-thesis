@@ -1,9 +1,23 @@
 import { Injectable } from '@nestjs/common';
 
 import { ClaimStatus as PrismaClaimStatus } from '@magguarantee/database';
-import type { ClaimStatus, Role } from '@magguarantee/shared';
+import {
+  formatIsoWeekKey,
+  SLA_CLOCK_STATUSES,
+  type ClaimStatus,
+  type Role,
+} from '@magguarantee/shared';
 
+import { isoWeeksOfPeriod } from '../km-calc/km-calc.service';
 import { PrismaService } from '../prisma/prisma.service';
+
+/**
+ * `SLA_CLOCK_STATUSES` (`NA_WERYFIKACJI` + `REKLAMACJA`, docs/21 §1) as Prisma
+ * enum members. Indexing by the shared name keeps the two enums in lock-step at
+ * compile time.
+ */
+const SLA_CLOCK_PRISMA_STATUSES: readonly PrismaClaimStatus[] =
+  SLA_CLOCK_STATUSES.map((s) => PrismaClaimStatus[s]);
 
 /**
  * Compact claim row used to bucket the verification-SLA widget
@@ -13,7 +27,8 @@ import { PrismaService } from '../prisma/prisma.service';
  *
  * `anchorDate` is the SLA anchor: `statusChangedAt` falling back to
  * `createdAt` when null (rare legacy/edge rows). The service buckets it via
- * `bucketForAnchor` and drops `onTrack`.
+ * `bucketForAnchor` and drops `onTrack`. `status` is `NA_WERYFIKACJI` or
+ * `REKLAMACJA` — passed through so the web can label reklamacja rows.
  */
 export interface DashboardSlaCandidateRow {
   id: string;
@@ -21,6 +36,8 @@ export interface DashboardSlaCandidateRow {
   status: ClaimStatus;
   carrierName: string | null;
   vehiclePlate: string | null;
+  /** Live `Vehicle.sideNumber` (docs/32); `null` when unset / no vehicle. */
+  vehicleSideNumber: string | null;
   /** SLA anchor — `statusChangedAt ?? createdAt`. */
   anchorDate: Date;
 }
@@ -90,29 +107,34 @@ export class DiagnosticsRepository {
   }
 
   /**
-   * ALL claims currently in `NA_WERYFIKACJI` — the "on the clock" set for the
-   * verification-SLA widget (docs/21 §4). Uses the `@@index([status,
-   * statusChangedAt])` index. The service buckets these via `bucketForAnchor`
-   * (overdue / dueSoon / drop onTrack); we return every NA_WERYFIKACJI row
-   * because the bucket depends on the Polish working-day calendar, which can't
-   * be expressed as a SQL predicate.
+   * ALL claims currently in `NA_WERYFIKACJI` or `REKLAMACJA` — the "on the
+   * clock" set for the verification-SLA widget (docs/21 §1/§4,
+   * `SLA_CLOCK_STATUSES`). Uses the `@@index([status, statusChangedAt])`
+   * index. The service buckets these via `bucketForAnchor` (overdue / dueSoon /
+   * drop onTrack); we return every on-the-clock row because the bucket depends
+   * on the Polish working-day calendar, which can't be expressed as a SQL
+   * predicate.
    *
    * The anchor is `statusChangedAt ?? createdAt` — `statusChangedAt` is
    * re-stamped on every status transition (e.g. the `OCZEKUJE_NA_AUTORYZACJE →
    * NA_WERYFIKACJI` rollback when a re-verify drops the dopłata under threshold),
    * so the clock restarts correctly; the `createdAt` fallback covers rare rows
-   * where `statusChangedAt` was never set. A reklamacja decision also re-stamps
-   * it, but returns the claim to a DECIDED status, so it never re-enters this set.
+   * where `statusChangedAt` was never set. `submitReklamacja` re-stamps it at
+   * filing (same instant as `reklamacjaSubmittedAt`), so a reklamacja runs its
+   * own 7-day clock from the day it was filed; the decision (`→ ZAAKCEPTOWANO`
+   * / `→ ODRZUCONO`) re-stamps it again and takes the claim off the clock.
    */
-  async findNaWeryfikacjiForSla(): Promise<DashboardSlaCandidateRow[]> {
+  async findOnSlaClock(): Promise<DashboardSlaCandidateRow[]> {
     const rows = await this.prisma.tx.claim.findMany({
-      where: { status: PrismaClaimStatus.NA_WERYFIKACJI },
+      where: { status: { in: [...SLA_CLOCK_PRISMA_STATUSES] } },
       orderBy: { statusChangedAt: 'asc' },
       select: {
         id: true,
         nrZgl: true,
         status: true,
         vehiclePlateSnapshot: true,
+        // The side number — shown after the plate — read live (docs/32).
+        vehicle: { select: { sideNumber: true } },
         statusChangedAt: true,
         createdAt: true,
         carrier: { select: { user: { select: { name: true, login: true } } } },
@@ -124,6 +146,7 @@ export class DiagnosticsRepository {
       status: r.status as ClaimStatus,
       carrierName: r.carrier?.user.name ?? r.carrier?.user.login ?? null,
       vehiclePlate: r.vehiclePlateSnapshot ?? null,
+      vehicleSideNumber: r.vehicle?.sideNumber ?? null,
       anchorDate: r.statusChangedAt ?? r.createdAt,
     }));
   }
@@ -268,39 +291,117 @@ export class DiagnosticsRepository {
       sampleIds: missingVehicle.sampleIds,
     });
 
-    // Bucket 2: claims stuck in `NA_WERYFIKACJI` > N days with no
-    // `paymentEur` set yet. (`paymentEur` is NOT NULL in the schema, but a
-    // value of 0 is the carrier-submitted estimate. The unconfigured-state
-    // tell is `kmGuaranteed = 0` which happens when MonthlyLimit was missing
-    // at submit time — those claims need attention.)
-    const staleWeryf = await this._sampleClaims({
-      where: {
-        status: PrismaClaimStatus.NA_WERYFIKACJI,
-        updatedAt: { lt: args.naWeryfikacjiOlderThan },
-        kmGuaranteed: 0,
-      },
-      sampleSize: args.sampleSize,
+    // Buckets 2+3: claims stuck in `NA_WERYFIKACJI` > N days with
+    // `kmGuaranteed = 0`.
+    //
+    // ⚠️ SPLIT 2026-09-20 (feature «wyłączane limity gwarancji»). This used to
+    // be ONE bucket labelled "missing limits at submit". Since `0` became a
+    // legal, deliberate `WeeklyLimit` value, a zero guarantee no longer
+    // implies a configuration hole — an admin may simply have switched the
+    // week off, and lumping both together would drown the real holes in
+    // false positives. We now partition the candidates by whether every ISO
+    // week the claim's period touches actually HAS a `weekly_limits` row
+    // (per ISO week since 2026-10-29; per month before):
+    //   - a missing row  ⇒ nothing configured  ⇒ admin action required;
+    //   - all rows present ⇒ the zero is a decision ⇒ informational only.
+    const zeroGuarantee = await this._claimsWithZeroGuarantee({
+      olderThan: args.naWeryfikacjiOlderThan,
     });
+    const split = await this._splitByLimitsConfigured(zeroGuarantee);
     buckets.push({
       name: 'NA_WERYFIKACJI > 7d, kmGuaranteed=0 (missing limits at submit)',
-      count: staleWeryf.count,
-      sampleIds: staleWeryf.sampleIds,
-    });
-
-    // Bucket 3: claims whose carrier FK is somehow null. The schema has
-    // `carrierId String` (NOT NULL); we still query for it defensively so
-    // any future schema relaxation surfaces in the dashboard.
-    const missingCarrier = await this._sampleClaims({
-      where: { carrierId: { equals: '' } as never },
-      sampleSize: args.sampleSize,
+      count: split.missing.length,
+      sampleIds: split.missing.slice(0, args.sampleSize),
     });
     buckets.push({
-      name: 'Claims with empty carrier reference',
-      count: missingCarrier.count,
-      sampleIds: missingCarrier.sampleIds,
+      name: 'NA_WERYFIKACJI > 7d, kmGuaranteed=0 (guarantee switched off for the period)',
+      count: split.disabled.length,
+      sampleIds: split.disabled.slice(0, args.sampleSize),
     });
 
+    // No "empty carrier" bucket: `carrierId` is a NOT NULL `@db.Uuid` FK, so
+    // it can't be empty — and filtering it by `''` makes Prisma throw
+    // "Error creating UUID" (500 on this endpoint).
+
     return buckets;
+  }
+
+  /**
+   * Candidate rows for the zero-guarantee buckets: stale `NA_WERYFIKACJI`
+   * claims that were priced at 0 km. Newest-first, capped — this is a
+   * diagnostics widget, not a report, and the cap keeps the follow-up
+   * per-claim week check bounded.
+   */
+  private async _claimsWithZeroGuarantee(args: {
+    olderThan: Date;
+  }): Promise<Array<{ id: string; dateStart: Date; dateEnd: Date }>> {
+    return this.prisma.tx.claim.findMany({
+      where: {
+        status: PrismaClaimStatus.NA_WERYFIKACJI,
+        updatedAt: { lt: args.olderThan },
+        kmGuaranteed: 0,
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: ZERO_GUARANTEE_SCAN_CAP,
+      select: { id: true, dateStart: true, dateEnd: true },
+    });
+  }
+
+  /**
+   * Partition zero-guarantee claims into "some ISO week of the period has NO
+   * `weekly_limits` row" (⇒ unconfigured) and "every week has one" (⇒ the
+   * zero is a deliberate switch-off) — the same per-week coverage rule as
+   * `KmCalcService.hasConfiguredLimits` behind the submit violation text.
+   *
+   * One query for the keys of the years the candidates touch: `weekly_limits`
+   * holds at most 53 rows per ISO year, so loading the `(isoYear, isoWeek)`
+   * keys once and testing in memory beats N per-claim queries.
+   */
+  private async _splitByLimitsConfigured(
+    claims: Array<{ id: string; dateStart: Date; dateEnd: Date }>,
+  ): Promise<{ missing: string[]; disabled: string[] }> {
+    const missing: string[] = [];
+    const disabled: string[] = [];
+    if (claims.length === 0) return { missing, disabled };
+
+    const weeksByClaim = claims.map((claim) => ({
+      id: claim.id,
+      weeks: claimWeekKeys(claim.dateStart, claim.dateEnd),
+    }));
+    const configured = await this._configuredWeekKeys(
+      weeksByClaim.flatMap((c) => c.weeks),
+    );
+
+    for (const claim of weeksByClaim) {
+      // Inverted / unparseable range (shouldn't happen — CHECK constraint) ⇒
+      // no weeks ⇒ `every` is true ⇒ the informational bucket, not a crash.
+      const allPresent = claim.weeks.every((key) => configured.has(key));
+      if (allPresent) disabled.push(claim.id);
+      else missing.push(claim.id);
+    }
+    return { missing, disabled };
+  }
+
+  /**
+   * `YYYY-Www` keys of the `weekly_limits` rows in the ISO years of `weeks`.
+   * Existence of the row is what counts (docs/04-data-model.md) — the column
+   * values are not read.
+   */
+  private async _configuredWeekKeys(
+    weeks: readonly string[],
+  ): Promise<Set<string>> {
+    const years = [...new Set(weeks.map((key) => Number(key.slice(0, 4))))];
+    if (years.length === 0) return new Set();
+    const rows = await this.prisma.tx.weeklyLimit.findMany({
+      where: { isoYear: { in: years } },
+      select: { isoYear: true, isoWeek: true },
+    });
+    const keys = new Set<string>();
+    for (const r of rows) {
+      const key = formatIsoWeekKey(r.isoYear, r.isoWeek);
+      if (key !== null) keys.add(key);
+    }
+    return keys;
   }
 
   private async _sampleClaims(args: {
@@ -349,7 +450,7 @@ export class DiagnosticsRepository {
           'vehicles',
           'drivers',
           'trailers',
-          'monthly_limits',
+          'weekly_limits',
           'delegations'
         )
       ORDER BY pg_total_relation_size(C.oid) DESC
@@ -359,6 +460,37 @@ export class DiagnosticsRepository {
       sizeBytes: Number(r.size_bytes),
     }));
   }
+}
+
+/**
+ * Upper bound on the zero-guarantee claims we inspect per diagnostics call.
+ * The widget only renders a count + ≤5 sample ids; scanning more than this
+ * would turn an admin dashboard tile into a full-table report.
+ */
+const ZERO_GUARANTEE_SCAN_CAP = 500;
+
+/**
+ * `YYYY-Www` keys of every ISO week a claim period touches, inclusive on both
+ * ends, ascending. Claim period columns are UTC-midnight `@db.Date` values, so
+ * the ISO slice IS the calendar day whatever the process `TZ`; the week walk
+ * itself is the shared, zone-independent one (`isoWeeksOfPeriod`).
+ *
+ * An inverted / unparseable range ⇒ `[]`, which the caller's `every` treats as
+ * "all configured" — the claim lands in the informational bucket rather than
+ * crashing the widget.
+ */
+function claimWeekKeys(start: Date, end: Date): string[] {
+  const weeks = isoWeeksOfPeriod(
+    start.toISOString().slice(0, 10),
+    end.toISOString().slice(0, 10),
+  );
+  if (weeks === null) return [];
+  const out: string[] = [];
+  for (const { isoYear, isoWeek } of weeks) {
+    const key = formatIsoWeekKey(isoYear, isoWeek);
+    if (key !== null) out.push(key);
+  }
+  return out;
 }
 
 /**

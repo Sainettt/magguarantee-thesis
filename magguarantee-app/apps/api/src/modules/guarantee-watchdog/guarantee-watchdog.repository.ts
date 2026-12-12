@@ -5,21 +5,86 @@ import {
   GuaranteeAnchorSource as PrismaAnchorSource,
   GuaranteeEpisodeState as PrismaEpisodeState,
   GuaranteeResolveReason as PrismaResolveReason,
+  VehicleAttachmentCategory as PrismaVehicleAttachmentCategory,
 } from '@magguarantee/database';
+import {
+  isAgreementEffective,
+  type ActiveDelegationStatus,
+} from '@magguarantee/shared';
 
 import { PrismaService } from '../prisma/prisma.service';
 
+/** A carrier not soft-deleted (not archived) — explicit on nested filters. */
+const LIVE_CARRIER = { deletedAt: null } as const;
+
 /**
  * Delegation statuses that count as an ACTIVE outing — the same "≤1 active per
- * vehicle" set the delegations module uses. While a vehicle holds one of these,
- * the watchdog counter is silenced (`ok_active`). `anulowany` and `zjechal` are
- * terminal and excluded (plan §1).
+ * vehicle" set the delegations module uses. The watchdog reads the vehicle's
+ * active outing from this set; whether it silences the counter (`ok_active`)
+ * depends on its status and planned day (docs/33 §4.3). `anulowany` and
+ * `zjechal` are terminal and excluded (plan §1).
  */
 export const ACTIVE_DELEGATION_STATUSES: readonly PrismaDelegationStatus[] = [
   PrismaDelegationStatus.zgloszony,
   PrismaDelegationStatus.gotowy,
   PrismaDelegationStatus.w_trasie,
 ];
+
+/**
+ * The vehicle's active outing as the watchdog reads it (docs/33 §4.3): id,
+ * status and the PLANNED departure — `Delegation.departureAt`, a TRUE-UTC
+ * instant (docs/19 #16).
+ */
+export interface WatchdogActiveDelegation {
+  id: string;
+  status: ActiveDelegationStatus;
+  departureAt: Date;
+}
+
+/** Narrows a Prisma status to the active subset, `null` for a terminal one. */
+function activeStatusOf(
+  status: PrismaDelegationStatus,
+): ActiveDelegationStatus | null {
+  switch (status) {
+    case PrismaDelegationStatus.zgloszony:
+    case PrismaDelegationStatus.gotowy:
+    case PrismaDelegationStatus.w_trasie:
+      return status;
+    default:
+      return null;
+  }
+}
+
+/**
+ * THE active outing of one vehicle, from its live active delegation rows.
+ * "≤ 1 active per vehicle" is enforced at create time (409), not by the
+ * database, so on anomalous data the pick is the one that silences the
+ * counter most readily — `w_trasie`, else the earliest planned departure —
+ * matching the old "any active outing silences" reading as closely as the new
+ * rule allows. Terminal statuses are ignored; no row → `null`.
+ */
+export function pickWatchdogDelegation(
+  rows: readonly { id: string; status: PrismaDelegationStatus; departureAt: Date }[],
+): WatchdogActiveDelegation | null {
+  let pick: WatchdogActiveDelegation | null = null;
+  for (const row of rows) {
+    const status = activeStatusOf(row.status);
+    if (status === null) continue;
+    const candidate = { id: row.id, status, departureAt: row.departureAt };
+    if (pick === null || ranksBefore(candidate, pick)) pick = candidate;
+  }
+  return pick;
+}
+
+function ranksBefore(
+  a: WatchdogActiveDelegation,
+  b: WatchdogActiveDelegation,
+): boolean {
+  const aOnRoute = a.status === PrismaDelegationStatus.w_trasie;
+  const bOnRoute = b.status === PrismaDelegationStatus.w_trasie;
+  if (aOnRoute !== bOnRoute) return aOnRoute;
+  return a.departureAt.getTime() < b.departureAt.getTime();
+}
 
 /**
  * One in-scope guaranteed vehicle plus everything the state computation needs.
@@ -30,11 +95,25 @@ export interface WatchdogVehicleScopeRow {
   vehicleId: string;
   plateNumber: string;
   sideNumber: string | null;
-  /** `Vehicle.agreementSince` (date-only, UTC midnight), or `null`. */
-  agreementSince: Date | null;
-  /** True while a zgloszony/gotowy/w_trasie delegation exists (non-deleted). */
-  hasActiveDelegation: boolean;
-  /** `date(actualReturnAt)` of the latest zjechał delegation, or `null`. */
+  // No `agreementSince` / porozumienie scans on the row since 2026-11-12: they
+  // decide the SCOPE (`isAgreementEffective`, in the query below) but no
+  // longer date anything — the counter starts at the first `zjechał`.
+  /**
+   * The vehicle's live (non-deleted) zgloszony / gotowy / w_trasie delegation
+   * ({@link pickWatchdogDelegation}), or `null`. Fed to the engine as is: it
+   * silences the counter only when `w_trasie` or planned within the deadline
+   * (docs/33 §4.3); otherwise the board reports it as `lateDelegation`.
+   */
+  activeDelegation: WatchdogActiveDelegation | null;
+  /**
+   * Full `actualReturnAt` of the latest zjechał delegation — the counter's only
+   * anchor — or `null` (never returned → no counter, `inactive`). NOT a
+   * date-only value: a Warsaw wall-clock LABELLED UTC (docs/19 #16). The row
+   * carries the raw value; the service reduces it with `startOfWallClockDayUtc`
+   * (its raw UTC date part) before the engine, so the process time zone never
+   * shifts a return typed at 23:00–23:59 CET / 22:00–23:59 CEST onto the next
+   * day (UWAGI #31, `GuaranteeWatchdogService._runEngine`).
+   */
   lastReturnAt: Date | null;
   carrier: {
     id: string;
@@ -87,6 +166,29 @@ export interface CreateGuaranteeEpisodeData {
   violatedAt?: Date | null;
 }
 
+/** The per-episode "mail sent" dedup stamps. */
+export const EPISODE_STAMP_FIELDS = [
+  'reminder3SentAt',
+  'reminder1SentAt',
+  'violationSentAt',
+] as const;
+export type EpisodeStampField = (typeof EPISODE_STAMP_FIELDS)[number];
+
+/** `{ <field>: value }` with a literal key, so Prisma's input types accept it. */
+function stampPatch(
+  field: EpisodeStampField,
+  value: Date | null,
+): Pick<UpdateGuaranteeEpisodeData, EpisodeStampField> {
+  switch (field) {
+    case 'reminder3SentAt':
+      return { reminder3SentAt: value };
+    case 'reminder1SentAt':
+      return { reminder1SentAt: value };
+    case 'violationSentAt':
+      return { violationSentAt: value };
+  }
+}
+
 /** Partial patch for an existing episode row (escalation / flags / resolve). */
 export interface UpdateGuaranteeEpisodeData {
   state?: PrismaEpisodeState;
@@ -114,23 +216,33 @@ export class GuaranteeWatchdogRepository {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * SCOPE QUERY (plan §1). Every guaranteed, alive vehicle of an alive carrier,
-   * plus its active-delegation flag and last-return date. This single query
-   * feeds BOTH the cron and the board endpoints.
+   * SCOPE QUERY (plan §1; docs/31 §4.5, 2026-11-04). Every alive vehicle of an
+   * alive carrier that is «na porozumieniu», plus its active outing (id,
+   * status, planned departure — docs/33 §4.3) and last-return date. The live
+   * porozumienie scans are read only to decide the scope; they are not on the
+   * row (2026-11-12 — nothing dates the counter from them any more). This
+   * single query feeds BOTH the cron and the board endpoints.
    *
-   * Predicate: `agreement = true` (NULL is false → the equality excludes it),
+   * «Na porozumieniu» is decided in TypeScript by the shared predicate
+   * `isAgreementEffective` (flag + approved live `agreement` scan; an expired
+   * approved scan counts) — the rule lives once, not in SQL. The SQL only
+   * narrows: `agreement = true` (a necessary half of the predicate that keeps
+   * the read small; NULL is false → the equality excludes it),
    * `active = true`, `deletedAt IS NULL`, and the carrier not soft-deleted
    * (`carrier.deletedAt IS NULL` — the soft-delete extension already injects
    * the vehicle's own `deletedAt: null`, but the carrier relation needs it
-   * explicit). Latest zjechał return and active-delegation existence are read
-   * via nested relation queries (bounded: a carrier has a handful of guaranteed
-   * vehicles).
+   * explicit). The scans and the active outings ride the same `findMany` as
+   * nested relation reads (Prisma batches each into one `IN` query — no N+1);
+   * nested reads bypass the soft-delete extension, so their `deletedAt: null`
+   * is explicit (until docs/33 stage 3a the outings lacked it, and a
+   * soft-deleted active wyjazd silenced the counter). The latest zjechał
+   * return is one grouped query over the vehicles that passed.
    *
    * Runs on the ROOT client (`this.prisma.client`): the cron and read endpoints
    * are not audited requests, so there is no ambient tx to enrol into.
    */
   async findGuaranteedVehiclesInScope(): Promise<WatchdogVehicleScopeRow[]> {
-    const rows = await this.prisma.client.vehicle.findMany({
+    const candidates = await this.prisma.client.vehicle.findMany({
       where: {
         agreement: true,
         active: true,
@@ -141,7 +253,20 @@ export class GuaranteeWatchdogRepository {
         id: true,
         plateNumber: true,
         sideNumber: true,
-        agreementSince: true,
+        agreement: true,
+        // Scope only (`isAgreementEffective` below) — no approval stamps needed.
+        attachments: {
+          where: {
+            category: PrismaVehicleAttachmentCategory.agreement,
+            deletedAt: null,
+          },
+          select: {
+            category: true,
+            status: true,
+            expiresAt: true,
+            deletedAt: true,
+          },
+        },
         carrier: {
           select: {
             id: true,
@@ -151,13 +276,18 @@ export class GuaranteeWatchdogRepository {
           },
         },
         delegations: {
-          where: { status: { in: [...ACTIVE_DELEGATION_STATUSES] } },
-          select: { id: true },
-          take: 1,
+          where: {
+            status: { in: [...ACTIVE_DELEGATION_STATUSES] },
+            deletedAt: null,
+          },
+          select: { id: true, status: true, departureAt: true },
         },
       },
       orderBy: { plateNumber: 'asc' },
     });
+    const rows = candidates.filter((r) =>
+      isAgreementEffective({ agreement: r.agreement, attachments: r.attachments }),
+    );
 
     // The latest zjechał return per vehicle — one grouped query over all in-scope
     // vehicles, then mapped back. Avoids an N+1 nested `orderBy+take:1`.
@@ -168,8 +298,7 @@ export class GuaranteeWatchdogRepository {
       vehicleId: r.id,
       plateNumber: r.plateNumber,
       sideNumber: r.sideNumber ?? null,
-      agreementSince: r.agreementSince ?? null,
-      hasActiveDelegation: r.delegations.length > 0,
+      activeDelegation: pickWatchdogDelegation(r.delegations),
       lastReturnAt: lastReturns.get(r.id) ?? null,
       carrier: {
         id: r.carrier.id,
@@ -204,6 +333,29 @@ export class GuaranteeWatchdogRepository {
       if (g._max.actualReturnAt) map.set(g.vehicleId, g._max.actualReturnAt);
     }
     return map;
+  }
+
+  /**
+   * Of `vehicleIds`, the ones still ALIVE: `active = true`, not soft-deleted
+   * (the extension injects `deletedAt: null` on this top-level read; explicit
+   * here for the reader), carrier not soft-deleted. The cron's out-of-scope
+   * pass uses it to tell why an open episode's vehicle left the scope: alive ⇒
+   * no longer «na porozumieniu» (`agreement_off`), otherwise
+   * `vehicle_inactive`. A vehicle that no longer exists is simply absent. One
+   * query.
+   */
+  async findLiveVehicleIds(vehicleIds: string[]): Promise<Set<string>> {
+    if (vehicleIds.length === 0) return new Set();
+    const rows = await this.prisma.client.vehicle.findMany({
+      where: {
+        id: { in: vehicleIds },
+        active: true,
+        deletedAt: null,
+        carrier: { deletedAt: null },
+      },
+      select: { id: true },
+    });
+    return new Set(rows.map((r) => r.id));
   }
 
   // ── Episode journal ──────────────────────────────────────
@@ -276,6 +428,25 @@ export class GuaranteeWatchdogRepository {
   }
 
   /**
+   * Compare-and-clear of one "mail sent" stamp: sets `field` back to NULL only
+   * while it still holds `stampedAt` — the value this run claimed. A stamp a
+   * LATER run wrote (after a successful re-send) is left alone. Returns whether
+   * a row was cleared. Used to release a claim when the reminder / digest mail
+   * could not be enqueued or failed permanently in the queue.
+   */
+  async clearEpisodeStampIfUnchanged(
+    id: string,
+    field: EpisodeStampField,
+    stampedAt: Date,
+  ): Promise<boolean> {
+    const res = await this.prisma.client.guaranteeIdleEpisode.updateMany({
+      where: { id, ...stampPatch(field, stampedAt) },
+      data: stampPatch(field, null),
+    });
+    return res.count > 0;
+  }
+
+  /**
    * Archive list (`GET /guarantee-episodes` + `/me`). Newest first,
    * cursor-paginated on `id`. `opiekunScopeId` restricts to episodes whose
    * carrier is supervised by the opiekun (`carrier.opiekunId`);
@@ -297,12 +468,15 @@ export class GuaranteeWatchdogRepository {
     if (filters.carrierId) where.carrierId = filters.carrierId;
     if (filters.vehicleId) where.vehicleId = filters.vehicleId;
     if (filters.state) where.state = filters.state;
-    if (filters.opiekunScopeId) {
-      where.carrier = { opiekunId: filters.opiekunScopeId };
-    }
-    if (filters.carrierUserScopeId) {
-      where.carrier = { userId: filters.carrierUserScopeId };
-    }
+    // docs/39 §5 — an archived carrier leaves the watchdog, its episode list
+    // included. `GuaranteeIdleEpisode` is not a soft-delete model and the
+    // nested `carrier` filter bypasses the extension, so the carrier's
+    // `deletedAt` is explicit (the wnioski / wyjazdy lists keep theirs).
+    where.carrier = {
+      ...LIVE_CARRIER,
+      ...(filters.opiekunScopeId ? { opiekunId: filters.opiekunScopeId } : {}),
+      ...(filters.carrierUserScopeId ? { userId: filters.carrierUserScopeId } : {}),
+    };
 
     const rows = await this.prisma.client.guaranteeIdleEpisode.findMany({
       where,

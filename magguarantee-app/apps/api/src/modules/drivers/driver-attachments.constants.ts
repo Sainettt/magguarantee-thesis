@@ -27,4 +27,6 @@ export {
 export const ATTACHMENT_FILE_FIELDS: ReadonlyArray<{
   field: string;
   category: DriverAttachmentCategory;
-}> = [{ field: 'adr', category: 'adr' }];
+  /** Text part with the expiry of the NEW files of this field (docs/30 §3 row 1). */
+  expiresAtField: 'adrExpiresAt';
+}> = [{ field: 'adr', category: 'adr', expiresAtField: 'adrExpiresAt' }];

@@ -10,9 +10,11 @@
 // keystrokes hit the cache.
 
 import {
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type UseMutationOptions,
 } from '@tanstack/react-query';
 import type {
@@ -20,6 +22,7 @@ import type {
   ClaimFilters,
   PreviewClaimDto,
   PreviewClaimResponse,
+  RecalcLimitsPreviewDto,
   SubmitClaimDto,
   SubmitReklamacjaDto,
   UpdateClaimDto,
@@ -28,22 +31,74 @@ import type {
 
 import {
   getClaim,
+  getClaimsSummary,
   listClaims,
   previewExistingClaim,
   previewNewClaim,
+  previewRecalcClaimLimits,
+  recalcClaimLimits,
   submitClaim,
   submitReklamacja,
   updateClaim,
   uploadAuthorizationConfirmation,
   verifyClaim,
 } from '@/lib/api/claims';
+import { DELEGATIONS_KEY } from '@/lib/hooks/useDelegations';
+import { SUPPRESS_GLOBAL_ERROR } from '@/lib/query/globalErrors';
 
 export const CLAIMS_KEY = ['claims'] as const;
+
+/**
+ * `GET /claims/summary` — under `CLAIMS_KEY`, so every claim mutation (submit,
+ * reklamacja, decisions) and the live `claim` topic refresh the money tiles.
+ */
+export const CLAIMS_SUMMARY_KEY = [...CLAIMS_KEY, 'summary'] as const;
+
+/**
+ * The money tiles of the carrier portal (`<ClaimMoneySummary>`, docs/14
+ * §27.7.1, docs/42 stage 5) — on «Start» and above the «Wnioski» list.
+ */
+export function useClaimsSummary() {
+  return useQuery({
+    queryKey: CLAIMS_SUMMARY_KEY,
+    queryFn: getClaimsSummary,
+  });
+}
+
+/**
+ * What a filed claim changes in the author's tab: every claim read (the list,
+ * the money tiles) AND every trip read — the trip now carries `claimId` /
+ * `claimNrZgl`, so it leaves the claimable list (the new-claim picker, item
+ * «Złóż wniosek» of «Start») and the «Wniosek» column of «Wyjazdy» shows its
+ * number (docs/42 stage 5). The carrier has no live stream to learn it later.
+ */
+export function invalidateAfterClaimSubmit(qc: QueryClient): Promise<unknown> {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: CLAIMS_KEY }),
+    qc.invalidateQueries({ queryKey: DELEGATIONS_KEY }),
+  ]);
+}
 
 export function useClaims(filters: ClaimFilters = { limit: 50 }) {
   return useQuery({
     queryKey: [...CLAIMS_KEY, 'list', filters],
     queryFn: () => listClaims(filters),
+  });
+}
+
+/**
+ * `GET /claims` as an infinite list — the carrier's «Wnioski» (docs/14
+ * §27.15.1, docs/42 stage 3): «Pokaż więcej» appends the next cursor page.
+ * The cursor is the page param; a filter / sort change is a new key, so the
+ * pages start over. Under `CLAIMS_KEY` (['claims', 'infinite', filters]) —
+ * claim mutations and the live `claim` / `delegation` topics refresh it.
+ */
+export function useInfiniteClaims(filters: Omit<ClaimFilters, 'cursor'>) {
+  return useInfiniteQuery({
+    queryKey: [...CLAIMS_KEY, 'infinite', filters],
+    queryFn: ({ pageParam }) => listClaims({ ...filters, cursor: pageParam }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
 }
 
@@ -76,6 +131,9 @@ export function useClaimPreview(
     enabled,
     // Don't retry on 422 — invalid input is the user's problem to fix.
     retry: false,
+    // 422s are expected while the form is mid-edit; LivePreviewPanel renders
+    // its own error state, so no global toast.
+    meta: SUPPRESS_GLOBAL_ERROR,
     // Keep the prior preview visible while new keystrokes settle.
     placeholderData: (prev) => prev,
     staleTime: 60_000,
@@ -94,7 +152,7 @@ export function useSubmitClaim(
     mutationFn: ({ body, idempotencyKey }) => submitClaim(body, idempotencyKey),
     ...opts,
     onSuccess: (...args) => {
-      qc.invalidateQueries({ queryKey: CLAIMS_KEY });
+      void invalidateAfterClaimSubmit(qc);
       opts?.onSuccess?.(...args);
     },
   });
@@ -139,6 +197,8 @@ export function useClaimPreviewExisting(
     queryFn: () => previewExistingClaim(nrZgl as string, body as PreviewClaimDto),
     enabled,
     retry: false,
+    // Mid-edit 422s are expected; the recalc badge owns the error UX.
+    meta: SUPPRESS_GLOBAL_ERROR,
     placeholderData: (prev) => prev,
     staleTime: 60_000,
   });
@@ -220,5 +280,55 @@ export function useUploadAuthorizationConfirmation(
       qc.invalidateQueries({ queryKey: CLAIMS_KEY });
       opts?.onSuccess?.(...args);
     },
+  });
+}
+
+/**
+ * `POST /claims/:nrZgl/recalc-limits` — re-price the wniosek with today's
+ * limits (docs/14 §16.6). Invalidates the whole claims tree, not just the
+ * detail: the amounts change, so the list row, the live `/preview` (which is
+ * pinned to the wniosek's limits SNAPSHOT — a different snapshot now) and the
+ * verification checkpoint state all have to be refetched.
+ */
+export function useRecalcClaimLimits(
+  nrZgl: string,
+  opts?: UseMutationOptions<ClaimDto, Error, void>,
+) {
+  const qc = useQueryClient();
+  return useMutation<ClaimDto, Error, void>({
+    mutationFn: () => recalcClaimLimits(nrZgl),
+    // The 422 gate carries a ready Polish message the dialog renders itself.
+    meta: SUPPRESS_GLOBAL_ERROR,
+    ...opts,
+    onSuccess: (...args) => {
+      qc.invalidateQueries({ queryKey: [...CLAIMS_KEY, 'detail', nrZgl] });
+      qc.invalidateQueries({ queryKey: CLAIMS_KEY });
+      opts?.onSuccess?.(...args);
+    },
+  });
+}
+
+/**
+ * `GET /claims/:nrZgl/recalc-limits/preview` — the dry run the confirmation
+ * dialog is built on (docs/14 §16.6).
+ *
+ * Gated on the dialog being open: it must run on EVERY open (the limits may
+ * have moved since the last look), hence `staleTime: 0`. `retry: false` +
+ * `SUPPRESS_GLOBAL_ERROR` because the expected failure is the 422 status gate,
+ * whose Polish text the dialog renders itself — a global toast would say the
+ * same thing twice and a retry would just re-fail.
+ */
+export function useRecalcClaimLimitsPreview(
+  nrZgl: string,
+  options?: { enabled?: boolean },
+) {
+  return useQuery<RecalcLimitsPreviewDto>({
+    queryKey: [...CLAIMS_KEY, 'recalcLimitsPreview', nrZgl],
+    queryFn: () => previewRecalcClaimLimits(nrZgl),
+    enabled: (options?.enabled ?? true) && Boolean(nrZgl),
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    meta: SUPPRESS_GLOBAL_ERROR,
   });
 }

@@ -39,13 +39,26 @@
     "clearFilters": "Wyczyść filtry",
     "showPassword": "Pokaż hasło",
     "hidePassword": "Ukryj hasło",
-    "refreshHint": "Kliknij, aby odświeżyć dane"
+    "refreshHint": "Kliknij, aby odświeżyć dane",
+    "isoWeek": {
+      "short": "Tydz. {week}",
+      "full": "Tydzień {week}",
+      "withRange": "Tydz. {week} · {from}–{to}",
+      "withDay": "Tydz. {week} · {day}",
+      "fullWithRange": "Tydzień {week} · {from}–{to}",
+      "count": "{count, plural, one {# tydzień} few {# tygodnie} many {# tygodni} other {# tygodnia}}",
+      "fullWeekTitle": "Pełny tydzień: {from}–{to}"
+    },
+    "table": {
+      "sortBy": "Sortuj według: {column}",
+      "sortedAsc": "sortowanie rosnąco",
+      "sortedDesc": "sortowanie malejąco"
+    }
   },
   "formActive": {
     "vehicleConsequence": "Nieaktywny ciągnik znika z list wyboru i nie może być użyty w nowych wyjazdach ani wnioskach.",
     "trailerConsequence": "Nieaktywna naczepa znika z list wyboru i nie może być użyta w nowych wyjazdach.",
-    "driverConsequence": "Nieaktywny kierowca znika z list wyboru i nie może być przypisany do nowych wyjazdów.",
-    "carrierConsequence": "Nieaktywny przewoźnik traci dostęp do panelu, a jego ciągniki i kierowcy znikają z list wyboru."
+    "driverConsequence": "Nieaktywny kierowca znika z list wyboru i nie może być przypisany do nowych wyjazdów."
   },
   "confirmDelete": {
     "title": "Trwałe usunięcie — {entityLabel}",
@@ -67,7 +80,7 @@
       "driver": "kierowca",
       "trailer": "naczepa",
       "trailerType": "typ naczepy",
-      "team": "zespół prowadzący"
+      "team": "zespół"
     }
   },
   "users": {
@@ -87,19 +100,39 @@
       "activeLabel": "Filtruj po statusie aktywności",
       "allActive": "Wszyscy",
       "onlyActive": "Tylko aktywni",
-      "onlyInactive": "Tylko nieaktywni"
+      "onlyInactive": "Tylko nieaktywni",
+      "onlyLiders": "Tylko liderzy"
     },
     "fields": {
       "login": "Login",
       "name": "Imię i nazwisko",
       "email": "E-mail",
       "role": "Rola",
+      "lider": "Lider",
+      "liderHint": "Panel i zakres danych pozostają te same co dla roli — flaga dodaje tylko uprawnienia lidera.",
+      "liderPendingSyncHint": "Flagę lidera będzie można ustawić po następnym logowaniu lub synchronizacji — wtedy rola przyznana ręcznie zastąpi obecną rolę konta.",
       "password": "Hasło tymczasowe",
       "passwordHint": "≥10 znaków, ≥1 litera, ≥1 cyfra. Zostaw puste, aby wygenerować automatycznie.",
-      "liderEmail": "E-mail lidera",
-      "liderEmailHint": "Tylko dla roli planista — adres przełożonego.",
       "active": "Aktywny",
-      "createdAt": "Utworzono"
+      "createdAt": "Utworzono",
+      "managedBy": "Zarządzanie",
+      "managedByHint": "MAGSpace — rola i aktywność są synchronizowane ze zwolnieniami i zmianami stanowisk. Lokalne — zarządzasz kontem tutaj (tak działają konta administratorów).",
+      "local": "Lokalne",
+      "magspace": "MAGSpace",
+      "managedHint": "Zarządzane w MAGSpace — zmiana zostałaby nadpisana przy następnej synchronizacji.",
+      "roleOverride": "Rola przyznana ręcznie",
+      "roleOverrideHint": "Dla stanowisk bez mapowania (np. Controlling, Handel). Ustawiona rola nie zostanie zmieniona przez synchronizację, ale konto nadal wyłączy się w dniu zwolnienia.",
+      "roleOverrideNone": "Brak — rola ze stanowiska",
+      "roleOverrideShort": "ręcznie",
+      "roleOverrideHintShort": "Rola przyznana ręcznie przez administratora",
+      "liderId": "Przełożony (lider)",
+      "liderIdHint": "Zatwierdza przekazania ciągników tego planisty i dostaje kopię (CC) decyzji w wnioskach jego ciągników.",
+      "liderIdNone": "— brak (decyduje administrator) —",
+      "liderIdNoOptions": "Brak aktywnych liderów planistów — najpierw nadaj flagę „Lider” jednemu z planistów.",
+      "liderIdStaleNotLider": "{name} (nie jest już liderem)",
+      "liderIdStaleInactive": "{name} (nieaktywny)",
+      "liderIdStaleHint": "Wybrany przełożony nie jest aktywnym liderem — wnioski tego planisty rozpatruje administrator. Wybierz innego lidera.",
+      "carrierLocked": "Zablokowane — konto przewoźnika ma stałą rolę i jest zarządzane lokalnie."
     },
     "actions": {
       "resetPassword": "Zresetuj hasło…",
@@ -130,7 +163,56 @@
     },
     "tempPasswordToast": "Hasło tymczasowe: {password}",
     "deactivatedToast": "Użytkownik dezaktywowany",
-    "reactivatedToast": "Użytkownik aktywowany"
+    "reactivatedToast": "Użytkownik aktywowany",
+    "errors": {
+      "liderRequiresLiderRole": "Flagę lidera można nadać tylko rolom: {roles}.",
+      "liderManagedByMagspace": "Flaga lidera tego konta pochodzi z mapowania stanowiska w MAGSpace. Ustaw „Rolę przyznaną ręcznie” albo przełącz konto na zarządzanie lokalne.",
+      "liderIdInvalid": "Przełożonym może być tylko aktywny planista z flagą „Lider”, inny niż ten użytkownik.",
+      "carrierRoleLocked": "Roli przewoźnika nie można zmienić — konto jest powiązane z firmą przewoźnika. Odśwież formularz i spróbuj ponownie."
+    },
+    "permissions": {
+      "title": "Uprawnienia indywidualne",
+      "description": "Wyjątki od roli dla tego konta. Rola nadal decyduje o panelu i zakresie danych.",
+      "magspaceHint": "Synchronizacja z MAGSpace nie zmienia tych ustawień. Jeśli zmieni rolę konta, niepasujące wyjątki zostaną usunięte.",
+      "roleOverridePendingHint": "Po następnym logowaniu rola zmieni się na {role} — uprawnienia niepasujące do niej zostaną usunięte.",
+      "empty": "Brak wyjątków — konto ma dokładnie uprawnienia roli {role}.",
+      "extra": {
+        "title": "Dodatkowe",
+        "hint": "Uprawnienia ponad rolę {role}.",
+        "autoAdded": "Zaznaczono również: {list} — jest wymagane.",
+        "autoRemoved": "Odznaczono również: {list} — bez odznaczonego uprawnienia nie działa."
+      },
+      "denied": {
+        "title": "Odebrane",
+        "hint": "Zaznacz uprawnienia roli, których ten użytkownik ma nie mieć.",
+        "summary": "{count, plural, =0 {Nic nie odebrano} one {Odebrano # uprawnienie} few {Odebrano # uprawnienia} many {Odebrano # uprawnień} other {Odebrano # uprawnienia}}",
+        "toggleShow": "Pokaż uprawnienia roli ({count})",
+        "toggleHide": "Ukryj uprawnienia roli",
+        "dependentsHint": "Bez tego uprawnienia nie zadziała: {list}.",
+        "dependentsApply": "Odbierz również"
+      },
+      "effective": {
+        "title": "Uprawnienia efektywne",
+        "hint": "Tak będzie po zapisaniu: rola + dodatkowe − odebrane.",
+        "count": "{count, plural, one {# uprawnienie} few {# uprawnienia} many {# uprawnień} other {# uprawnienia}}",
+        "extraAria": "dodatkowe",
+        "none": "Brak uprawnień — użytkownik zobaczy pusty panel."
+      },
+      "drop": {
+        "title": "Po zapisaniu zostaną usunięte — nie pasują do nowej roli:",
+        "extraTag": "dodatkowe",
+        "deniedTag": "odebrane"
+      },
+      "auditNote": "Zmiana działa od następnej akcji użytkownika i trafia do audytu.",
+      "listMarkerAria": "Uprawnienia indywidualne: dodatkowe {extra}, odebrane {denied}",
+      "errors": {
+        "notGrantable": "Tych uprawnień nie można nadać roli {role}: {list}. Odśwież formularz i spróbuj ponownie.",
+        "notGrantableGeneric": "Część uprawnień nie może być nadana roli {role}. Odśwież formularz i spróbuj ponownie.",
+        "notRevocable": "Tych uprawnień nie można odebrać roli {role}: {list}.",
+        "notRevocableGeneric": "Części uprawnień nie można odebrać roli {role}.",
+        "adminCannotBeDenied": "Administratorowi nie można odebrać uprawnień. Odśwież formularz i spróbuj ponownie."
+      }
+    }
   },
   "forms": {
     "country": {
@@ -176,6 +258,90 @@
     "pl": "Polski",
     "en": "Angielski"
   },
+  "bugbot": {
+    "report": "Zgłoś problem",
+    "idea": "Zgłoś pomysł",
+    "error": "Nie udało się otworzyć formularza. Spróbuj ponownie."
+  },
+  "browserNotifications": {
+    "title": "Powiadomienia w przeglądarce",
+    "description": {
+      "eksport": "O nowych wyjazdach do akceptacji — także przy zamkniętej karcie aplikacji.",
+      "weryfikator": "O wyjazdach gotowych do oznaczenia „W trasie” — także przy zamkniętej karcie aplikacji.",
+      "generic": "O wyjazdach — także przy zamkniętej karcie aplikacji."
+    },
+    "status": {
+      "on": "Włączone",
+      "off": "Wyłączone",
+      "blocked": "Zablokowane",
+      "unsupported": "Niedostępne"
+    },
+    "trigger": {
+      "label": "Powiadomienia w przeglądarce: {status, select, on {włączone} off {wyłączone} blocked {zablokowane} other {niedostępne}}"
+    },
+    "actions": {
+      "enable": "Włącz powiadomienia",
+      "enabling": "Włączanie…",
+      "retry": "Spróbuj ponownie",
+      "disable": "Wyłącz",
+      "disabling": "Wyłączanie…",
+      "test": "Wyślij test",
+      "reconnect": "Połącz ponownie"
+    },
+    "off": {
+      "promptHint": "Przeglądarka zapyta o zgodę.",
+      "grantedHint": "Ta przeglądarka ma już zgodę — powiadomienia włączą się od razu.",
+      "dismissed": "Przeglądarka nie zapisała odpowiedzi. Jeśli w pasku adresu widać przekreślony dzwonek, kliknij go i wybierz „Zezwalaj”. Możesz też spróbować jeszcze raz."
+    },
+    "on": {
+      "scope": "Dla konta {name} w tej przeglądarce. Wylogowanie albo zalogowanie się tu innej osoby je wyłącza."
+    },
+    "unsupported": {
+      "body": "Ta przeglądarka albo to okno nie obsługuje powiadomień (na przykład okno prywatne). Otwórz aplikację w zwykłym oknie Chrome, Edge lub Firefox na komputerze."
+    },
+    "blocked": {
+      "intro": "Powiadomienia dla tej strony są zablokowane w ustawieniach przeglądarki. Aby je odblokować:",
+      "chrome": {
+        "step1": "Kliknij ikonę po lewej stronie adresu strony.",
+        "step2": "Przy „Powiadomienia” włącz przełącznik albo wybierz „Ustawienia witryny” → „Powiadomienia” → „Zezwalaj”."
+      },
+      "edge": {
+        "step1": "Kliknij ikonę kłódki po lewej stronie adresu strony.",
+        "step2": "Wybierz „Uprawnienia dla tej witryny” → „Powiadomienia” → „Zezwalaj”."
+      },
+      "firefox": {
+        "step1": "Kliknij ikonę po lewej stronie adresu strony (przekreślony dzwonek lub kłódka).",
+        "step2": "Przy „Wysyłanie powiadomień” kliknij ×, a potem tutaj „Włącz powiadomienia”."
+      },
+      "other": {
+        "step1": "Otwórz ustawienia tej strony w przeglądarce (zwykle ikona po lewej stronie adresu).",
+        "step2": "Zezwól na powiadomienia."
+      },
+      "footnote": "Menu przeglądarki może wyglądać trochę inaczej. Zmiana pojawi się tu sama."
+    },
+    "errors": {
+      "browser": "Przeglądarka nie mogła włączyć powiadomień. Sieć firmowa albo ustawienia prywatności przeglądarki mogą blokować usługę powiadomień.",
+      "brave": "W Brave: Ustawienia → Prywatność i bezpieczeństwo → włącz „Use Google services for push messaging”.",
+      "save": "Nie udało się zapisać ustawienia. Sprawdź połączenie i spróbuj ponownie.",
+      "serviceNotSupported": "Tej przeglądarki nie da się podłączyć. Użyj Chrome, Edge lub Firefox.",
+      "disable": "Nie udało się wyłączyć. Spróbuj ponownie.",
+      "unavailable": "Powiadomienia w przeglądarce są teraz niedostępne. Spróbuj później."
+    },
+    "test": {
+      "waiting": "Wysłano. Czekam, aż powiadomienie dotrze do tej przeglądarki…",
+      "received": "Dotarło do tej przeglądarki.",
+      "receivedHint": "Nie widzisz go na ekranie? Sprawdź w Windows:",
+      "windowsDnd": "wyłącz „Nie przeszkadzać” (w Windows 10: „Asystent koncentracji”),",
+      "windowsApp": "Ustawienia → System → Powiadomienia: włącz powiadomienia tej przeglądarki.",
+      "browserClosed": "Gdy przeglądarka jest zamknięta, powiadomienia nie przychodzą.",
+      "timeout": "Nie dotarło w ciągu 30 sekund.",
+      "timeoutHint": "Kliknij „Połącz ponownie” i wyślij test jeszcze raz. Jeśli nadal nie dotrze, sieć firmowa albo ustawienia prywatności przeglądarki mogą blokować powiadomienia — zgłoś to administratorowi.",
+      "reconnected": "Połączono ponownie. Wyślij test jeszcze raz.",
+      "rateLimited": "Za dużo testów w krótkim czasie. Spróbuj za minutę.",
+      "failed": "Nie udało się wysłać testu. Spróbuj ponownie.",
+      "relinkFailed": "Nie udało się połączyć tej przeglądarki z kontem. Kliknij „Połącz ponownie”."
+    }
+  },
   "login": {
     "title": "MAGGuarantee",
     "subtitle": "Zaloguj się, aby kontynuować",
@@ -189,7 +355,18 @@
     "submitting": "Logowanie...",
     "forgotPassword": "Nie pamiętam hasła",
     "errorWrong": "Nieprawidłowy login lub hasło",
-    "errorNetwork": "Brak połączenia. Spróbuj ponownie."
+    "errorNetwork": "Brak połączenia. Spróbuj ponownie.",
+    "sso": {
+      "divider": "lub zaloguj się hasłem",
+      "errorDomain": "Zaloguj się kontem @example.com.",
+      "errorNotEmployee": "Nie znaleziono Cię w MAGSpace. Skontaktuj się z przełożonym.",
+      "errorInactive": "Twoje konto pracownika jest nieaktywne.",
+      "errorNoRole": "Twoje stanowisko nie ma jeszcze dostępu do MAGGuarantee. Administrator został powiadomiony.",
+      "errorCarrier": "Przewoźnicy logują się loginem i hasłem.",
+      "errorUnavailable": "MAGSpace chwilowo niedostępny. Spróbuj za chwilę lub zaloguj się hasłem.",
+      "errorScript": "Nie udało się załadować logowania Google. Zaloguj się hasłem.",
+      "errorNetwork": "Logowanie przez Google nie powiodło się. Spróbuj ponownie lub zaloguj się hasłem."
+    }
   },
   "verify": {
     "title": "MAGGuarantee",
@@ -256,7 +433,146 @@
     "dyspozytor": "Dyspozytor",
     "przewoznik": "Przewoźnik",
     "eksport": "Eksport",
-    "weryfikator": "Weryfikator"
+    "weryfikator": "Weryfikator",
+    "lider": {
+      "planista": "Lider planistów",
+      "dyspozytor": "Lider dyspozytorów",
+      "opiekun": "Lider DAF",
+      "pracownik": "Lider pracowników",
+      "eksport": "Lider eksportu"
+    }
+  },
+  "permissions": {
+    "liderSuffix": "(lider)",
+    "groups": {
+      "claims": "Wnioski",
+      "carriers": "Przewoźnicy",
+      "fleet": "Flota",
+      "delegations": "Wyjazdy i przebieg",
+      "panels": "Panele",
+      "integrations": "Słowniki i integracje",
+      "notifications": "Powiadomienia",
+      "administration": "Administracja"
+    },
+    "labels": {
+      "claims": {
+        "read": "Podgląd wniosków",
+        "submit": "Składanie wniosków",
+        "verify": "Weryfikacja wniosków",
+        "verify_pending_authorization": "Weryfikacja wniosków czekających na autoryzację"
+      },
+      "dashboard": {
+        "read": "Podgląd pulpitu"
+      },
+      "carriers": {
+        "read": "Podgląd przewoźników",
+        "write": "Edycja przewoźników",
+        "delete": "Usuwanie przewoźników",
+        "archive": "Archiwizacja przewoźników",
+        "read_own": "Podgląd danych własnej firmy"
+      },
+      "carrier_documents": {
+        "read": "Podgląd dokumentów firmy i floty",
+        "add": "Dodawanie dokumentów przewoźnika",
+        "delete": "Usuwanie dokumentów przewoźnika",
+        "verify": "Weryfikacja dokumentów przewoźników",
+        "edit_expiry": "Zmiana daty ważności dokumentu"
+      },
+      "vehicles": {
+        "read": "Podgląd ciągników",
+        "rates": {
+          "read": "Podgląd stawek ciągnika"
+        },
+        "fuel_card": {
+          "read": "Podgląd karty paliwowej"
+        },
+        "planner_transfer": {
+          "request": "Zgłaszanie przekazań ciągników",
+          "decide": "Decydowanie o przekazaniach ciągników"
+        },
+        "planner_history": {
+          "read": "Podgląd historii planistów ciągnika"
+        }
+      },
+      "drivers": {
+        "read": "Podgląd kierowców"
+      },
+      "trailers": {
+        "read": "Podgląd naczep"
+      },
+      "fleet": {
+        "write": "Edycja floty (ciągniki, kierowcy, naczepy)",
+        "hard_delete": "Trwałe usuwanie kierowców i naczep",
+        "carrier_fields": {
+          "write": "Uzupełnianie pól przewoźnika (maty naczep)"
+        }
+      },
+      "gps": {
+        "read": "Podgląd pozycji GPS",
+        "refresh": "Odświeżanie pozycji GPS"
+      },
+      "gps_devices": {
+        "read": "Podgląd rejestru urządzeń GPS",
+        "manage": "Zarządzanie rejestrem urządzeń GPS",
+        "rename": "Zmiana numerów urządzeń GPS"
+      },
+      "delegations": {
+        "read": "Podgląd wyjazdów",
+        "create": "Zgłaszanie wyjazdów",
+        "cancel": "Anulowanie wyjazdów",
+        "mark_ready": "Oznaczanie wyjazdów jako załadowane",
+        "transit": "Oznaczanie wyjazdów w trasie i zjazdów",
+        "restore": "Przywracanie anulowanych wyjazdów"
+      },
+      "km": {
+        "read": "Podgląd przebiegu",
+        "verify": "Weryfikacja przebiegu dziennego",
+        "explain": "Wyjaśnianie dni poniżej progu"
+      },
+      "panel": {
+        "opiekun": "Panel opiekuna",
+        "planista": "Panel planisty",
+        "dyspozytor": "Panel dyspozytora",
+        "carrier": "Panel przewoźnika"
+      },
+      "lookups": {
+        "staff": "Wybór pracowników z listy",
+        "carriers": "Wybór przewoźników z listy"
+      },
+      "integrations": {
+        "external": "Sprawdzanie w rejestrach VIES i Biała Lista"
+      },
+      "bugbot": {
+        "submit_idea": "Zgłaszanie pomysłów"
+      },
+      "live": {
+        "subscribe": "Odświeżanie danych na żywo"
+      },
+      "push": {
+        "subscribe": "Powiadomienia o wyjazdach w przeglądarce"
+      },
+      "users": {
+        "manage": "Zarządzanie użytkownikami"
+      },
+      "sso": {
+        "manage": "Zarządzanie logowaniem Google"
+      },
+      "teams": {
+        "manage": "Zarządzanie zespołami"
+      },
+      "trailer_types": {
+        "manage": "Zarządzanie typami naczep"
+      },
+      "limits": {
+        "manage": "Zarządzanie limitami gwarancji km"
+      },
+      "audit": {
+        "read": "Podgląd dziennika audytu"
+      },
+      "diagnostics": {
+        "manage": "Zarządzanie diagnostyką"
+      }
+    }
   },
   "landing": {
     "welcome": "Witaj, {name}",
@@ -267,16 +583,20 @@
   "nav": {
     "dashboard": "Dashboard",
     "claims": "Wnioski",
+    "documentVerification": "Weryfikacja dokumentów",
+    "documentVerificationBadge": "{count, plural, one {# dokument czeka na weryfikację} few {# dokumenty czekają na weryfikację} many {# dokumentów czeka na weryfikację} other {# dokumentu czeka na weryfikację}}",
     "opieka": "Moja opieka",
     "carriers": "Przewoźnicy",
     "vehicles": "Ciągniki",
     "drivers": "Kierowcy",
     "trailers": "Naczepy",
     "trailerTypes": "Typy naczep",
-    "teams": "Zespoły prowadzące",
+    "gpsDevices": "Urządzenia GPS",
+    "teams": "Zespoły",
     "delegations": "Wyjazdy",
     "limits": "Limity",
     "users": "Użytkownicy",
+    "sso": "Logowanie Google",
     "audit": "Audyt",
     "diagnostics": "Diagnostyka",
     "openMenu": "Otwórz menu",
@@ -284,12 +604,15 @@
     "sectionLabel": "Sekcje panelu",
     "opiekaAttentionBadge": "{count, plural, one {# przewoźnik wymaga uwagi} few {# przewoźników wymaga uwagi} many {# przewoźników wymaga uwagi} other {# przewoźników wymaga uwagi}}",
     "alerts": "Alerty",
-    "alertsBadge": "{count, plural, one {# dokument wymaga uwagi} few {# dokumenty wymagają uwagi} many {# dokumentów wymaga uwagi} other {# dokumentów wymaga uwagi}}"
+    "alertsBadge": "{count, plural, one {# dokument wymaga uwagi} few {# dokumenty wymagają uwagi} many {# dokumentów wymaga uwagi} other {# dokumentów wymaga uwagi}}",
+    "transfers": "Przekazania",
+    "transfersBadge": "{count, plural, one {# wniosek czeka na decyzję} few {# wnioski czekają na decyzję} many {# wniosków czeka na decyzję} other {# wniosku czeka na decyzję}}",
+    "settings": "Ustawienia"
   },
   "forbidden": {
     "title": "Brak dostępu",
     "message": "Nie masz uprawnień do tej sekcji. Skontaktuj się z administratorem, jeśli uważasz, że to błąd.",
-    "backToDashboard": "Wróć do dashboardu"
+    "backToDashboard": "Wróć na stronę główną"
   },
   "wizard": {
     "ariaLabel": "Postęp dodawania przewoźnika",
@@ -341,7 +664,12 @@
     "groupLabel": "Brakujące elementy konfiguracji",
     "vehicle": "Brak: Ciągnik",
     "trailer": "Brak: Naczepa",
-    "driver": "Brak: Kierowca"
+    "driver": "Brak: Kierowca",
+    "addAction": {
+      "vehicle": "Dodaj ciągnik",
+      "trailer": "Dodaj naczepę",
+      "driver": "Dodaj kierowcę"
+    }
   },
   "carriers": {
     "title": "Przewoźnicy",
@@ -357,9 +685,6 @@
       "searchPlaceholder": "Szukaj loginu / nazwy / NIP",
       "opiekun": "Opiekun",
       "allOpiekun": "Wszyscy opiekuni",
-      "allActive": "Wszyscy",
-      "onlyActive": "Tylko aktywni",
-      "onlyInactive": "Tylko nieaktywni",
       "onboardingLabel": "Filtruj po statusie onboardingu",
       "allOnboarding": "Onboarding: wszyscy",
       "onlyIncomplete": "Tylko niedokończeni",
@@ -371,11 +696,12 @@
       "company": "Firma",
       "email": "E-mail",
       "password": "Hasło tymczasowe",
+      "passwordHint": "Co najmniej 10 znaków. Zostaw puste — hasło zostanie wygenerowane automatycznie.",
       "phone": "Telefon",
       "contactPerson": "Osoba kontaktowa",
       "ordersEmail": "E-mail zleceń",
       "nip": "NIP / Tax ID",
-      "nipHint": "10 cyfr (PL NIP) lub zagraniczny numer identyfikacji podatkowej (5–20 znaków)",
+      "nipHint": "10 cyfr (PL NIP) lub zagraniczny numer (5–20 znaków). Polski NIP sam uzupełni Firmę, Adres i Konto EUR z Białej Listy MF.",
       "vatId": "VAT-ID",
       "vatHint": "Wybierz kraj i wpisz numer",
       "vatCountry": "Kraj VAT",
@@ -385,23 +711,40 @@
       "paymentTerms": "Termin płatności (dni)",
       "insuranceValue": "Suma ubezpieczenia OCP",
       "insuranceMinHint": "Min. 250 000 EUR",
-      "insuranceExpiry": "Ważność OCP",
-      "licenseExpiry": "Ważność licencji",
-      "numberOfVehicle": "Liczba ciągników",
+      "numberOfVehicle": "Liczba ciągników w KREPTD",
       "companyAddress": "Adres firmy",
       "opiekun": "Opiekun",
-      "active": "Aktywny"
+      "cabotageDe": "Kabotaż DE",
+      "cabotageDeHint": "Przewoźnik wykonuje przewozy kabotażowe w Niemczech."
     },
     "sections": {
       "account": "Konto i kontakt",
       "company": "Dane firmy",
       "finance": "Finanse",
       "permits": "Zezwolenia",
-      "assignment": "Przypisanie"
+      "assignment": "Przypisanie",
+      "requiredDocuments": "Dokumenty wymagane"
     },
     "accountSelector": {
       "label": "Znaleziono kilka kont w rejestrze MF. Wybierz konto EUR:",
       "placeholder": "Wybierz konto EUR"
+    },
+    "nipLookup": {
+      "whitelistLoading": "Biała Lista MF: sprawdzam NIP…",
+      "whitelistFound": "Biała Lista MF: {name}",
+      "whitelistFoundStatus": "Biała Lista MF: {name} (VAT: {status})",
+      "whitelistFoundNoName": "Biała Lista MF: NIP jest w wykazie",
+      "whitelistNotFound": "Biała Lista MF: brak tego NIP w wykazie — wpisz dane ręcznie",
+      "whitelistUnavailable": "Biała Lista MF nie odpowiada — wpisz dane ręcznie",
+      "viesLoading": "VIES (VAT UE): sprawdzam…",
+      "viesValid": "VIES (VAT UE): numer aktywny",
+      "viesInvalid": "VIES (VAT UE): numer nieaktywny",
+      "viesUnavailable": "VIES (VAT UE) nie odpowiada",
+      "fieldLoading": "Pobieram dane z rejestru po NIP…",
+      "sourceWhitelist": "Z Białej Listy MF, stan na {date}",
+      "sourceVies": "Z VIES (VAT UE), stan na {date}",
+      "editedWhitelist": "Zmieniono ręcznie — inaczej niż w Białej Liście MF",
+      "editedVies": "Zmieniono ręcznie — inaczej niż w VIES"
     },
     "paymentTermsValue": "{n} dni",
     "tempPasswordToast": "Hasło tymczasowe: {password}",
@@ -417,6 +760,134 @@
       "passwordLabel": "Hasło tymczasowe",
       "copyAria": "Kopiuj hasło tymczasowe",
       "errorToast": "Nie udało się zresetować hasła."
+    },
+    "documents": {
+      "insurance": "Ubezpieczenie/OCP",
+      "registry": "Rejestr firmy",
+      "registryCeidg": "CEIDG",
+      "registryKrs": "KRS",
+      "registryForeign": "Zagraniczny",
+      "registryHint": "CEIDG — działalność jednoosobowa i spółka cywilna; KRS — spółki handlowe; Zagraniczny — firma zarejestrowana poza Polską.",
+      "registryFileCeidg": "Wydruk z CEIDG",
+      "registryFileKrs": "Odpis z KRS",
+      "registryFileForeign": "Dokument z rejestru zagranicznego",
+      "registryRequired": "Wybierz rodzaj rejestru.",
+      "registryCountry": "Kraj rejestru",
+      "registryCountryRequired": "Wybierz kraj rejestru.",
+      "registryDetails": "Nazwa i numer rejestru",
+      "registryDetailsHint": "Nazwa rejestru, numer wpisu i organ rejestrowy — tak jak w dokumencie.",
+      "registryDetailsPlaceholder": "np. HRB 19445, Amtsgericht Frankfurt (Oder)",
+      "registryDetailsRequired": "Podaj nazwę i numer rejestru.",
+      "registryDetailsTooLong": "Maksymalnie 200 znaków.",
+      "registryDetailsNotAllowed": "Kraj i numer rejestru podaje się tylko przy rejestrze zagranicznym. Odśwież formularz i spróbuj ponownie.",
+      "registryChangeWarning": "Po zapisaniu zostaną usunięte dotychczasowe pliki: {from}.",
+      "registryChangeWarningForeignData": "Po zapisaniu kraj oraz nazwa i numer rejestru zagranicznego zostaną usunięte.",
+      "registryChangedNeedsFile": "{kind, select, ceidg {Zmieniono rejestr — dołącz wydruk z CEIDG.} krs {Zmieniono rejestr — dołącz odpis z KRS.} other {Zmieniono rejestr — dołącz dokument z rejestru zagranicznego.}}",
+      "registryKindMismatch": "Plik rejestru nie pasuje do rodzaju rejestru przewoźnika.",
+      "cabotageInsurance": "Ubezpieczenie kabotażowe DE",
+      "required": {
+        "insurance": "Wymagany plik polisy OCP.",
+        "registry": "{kind, select, ceidg {Wymagany wydruk z CEIDG.} krs {Wymagany odpis z KRS.} other {Wymagany dokument z rejestru zagranicznego.}}",
+        "cabotage": "Wymagane ubezpieczenie kabotażowe DE."
+      },
+      "current": "Aktualne:",
+      "currentValidUntil": "ważny do {date}",
+      "noCurrent": "Brak zatwierdzonego pliku",
+      "pendingMore": "{count, plural, one {+ # plik czeka na weryfikację} few {+ # pliki czekają na weryfikację} many {+ # plików czeka na weryfikację} other {+ # pliku czeka na weryfikację}}",
+      "addHint": "Dodaj nowy plik tylko wtedy, gdy dokument się zmienił."
+    },
+    "documentUpload": {
+      "title": "Dodaj dokument: {document}",
+      "success": "Dokument dodany"
+    },
+    "view": {
+      "ariaLabel": "Widok listy przewoźników",
+      "working": "Robocze",
+      "archive": "Archiwum"
+    },
+    "archive": {
+      "columns": {
+        "archivedAt": "Zarchiwizowano",
+        "reason": "Powód"
+      },
+      "by": "przez {name}",
+      "rowAria": "Pokaż kartę przewoźnika w archiwum: {name}",
+      "empty": {
+        "title": "Archiwum jest puste",
+        "message": "Tu trafiają przewoźnicy zarchiwizowani przyciskiem „Archiwizuj”. Ich wnioski i wyjazdy zostają w systemie."
+      },
+      "action": "Archiwizuj",
+      "openCard": "Otwórz kartę",
+      "back": "Wróć",
+      "badge": "Archiwum",
+      "badgeTitle": "Przewoźnik w archiwum",
+      "dialog": {
+        "title": "Zarchiwizować przewoźnika?",
+        "description": "{carrier} przestanie pojawiać się w pracy. Można go w każdej chwili przywrócić.",
+        "hidden": "Przewoźnik i cała jego flota znikną z list, alertów, raportów km i „Do uzupełnienia”.",
+        "account": "Konto zostanie zamknięte: przewoźnik nie zaloguje się i nie dostanie już e-maili z systemu (o archiwizacji też nie).",
+        "gps": "Urządzenia GPS z jego ciągników wrócą do statusu „Wolny”.",
+        "transfers": "Oczekujące wnioski o przekazanie jego ciągników zostaną anulowane.",
+        "historyStays": "Wnioski, wyjazdy i przebiegi km zostają — w listach dostaną oznaczenie „Archiwum”.",
+        "loginKept": "Login {login} pozostaje zajęty, dopóki przewoźnik jest w archiwum.",
+        "reasonLabel": "Powód (opcjonalnie)",
+        "reasonPlaceholder": "Np. koniec współpracy",
+        "reasonCount": "{count}/500",
+        "confirm": "Archiwizuj",
+        "pending": "Archiwizowanie…",
+        "toast": "Przewoźnik {carrier} przeniesiony do archiwum",
+        "alreadyArchived": "Ten przewoźnik jest już w archiwum.",
+        "errorToast": "Nie udało się zarchiwizować przewoźnika. Spróbuj ponownie."
+      },
+      "openWork": {
+        "title": "Nie można zarchiwizować",
+        "description": "{carrier} ma niezakończone sprawy. Archiwizacja będzie możliwa, gdy wyjazdy zjadą albo zostaną anulowane, a wnioski zostaną rozpatrzone.",
+        "tripsHeading": "Wyjazdy niezakończone ({count})",
+        "claimsHeading": "Wnioski nierozpatrzone ({count})",
+        "departure": "wyjazd {date}",
+        "showTrip": "Pokaż wyjazd",
+        "showTripAria": "Pokaż wyjazd {vehicle} z {date}",
+        "showClaim": "Pokaż wniosek",
+        "showClaimAria": "Pokaż wniosek {nrZgl}",
+        "claimsNoAccess": "Wnioski rozpatrują pracownicy weryfikacji."
+      }
+    },
+    "hardDelete": {
+      "details": {
+        "gone": "Razem z przewoźnikiem znikną jego ciągniki, naczepy, kierowcy, wszystkie pliki i konto logowania.",
+        "gps": "Urządzenia GPS z jego ciągników wrócą do statusu „Wolny”.",
+        "login": "Login {login} znowu będzie wolny.",
+        "onlyEmpty": "Działa tylko dla przewoźnika bez wyjazdów, wniosków i epizodów porozumienia. Inaczej można go tylko zarchiwizować."
+      },
+      "toast": "Przewoźnik {carrier} usunięty trwale",
+      "history": {
+        "title": "Nie można usunąć trwale",
+        "description": "{carrier} ma historię w systemie. Takich danych nie usuwamy.",
+        "delegations": "{count, plural, one {# wyjazd} few {# wyjazdy} many {# wyjazdów} other {# wyjazdu}}",
+        "claims": "{count, plural, one {# wniosek} few {# wnioski} many {# wniosków} other {# wniosku}}",
+        "episodes": "{count, plural, one {# epizod porozumienia} few {# epizody porozumienia} many {# epizodów porozumienia} other {# epizodu porozumienia}}",
+        "archiveHint": "Przewoźnika można zarchiwizować — zniknie z pracy, a historia zostanie.",
+        "alreadyArchived": "Przewoźnik jest już w archiwum i tam zostanie."
+      }
+    },
+    "restore": {
+      "action": "Przywróć",
+      "title": "Przywrócić przewoźnika?",
+      "description": "{carrier} wróci do pracy razem z flotą, która trafiła z nim do archiwum.",
+      "fleet": "Wrócą: {vehicles, plural, one {# ciągnik} few {# ciągniki} many {# ciągników} other {# ciągnika}}, {trailers, plural, one {# naczepa} few {# naczepy} many {# naczep} other {# naczepy}}, {drivers, plural, one {# kierowca} few {# kierowcy} many {# kierowców} other {# kierowcy}} — każdy z dawnym statusem (wyłączone zostaną wyłączone).",
+      "fleetGeneric": "Wróci flota zarchiwizowana razem z nim — każdy rekord z dawnym statusem.",
+      "account": "Konto zostanie odblokowane z tym samym loginem i hasłem. Przewoźnik dostanie e-mail o przywróceniu konta.",
+      "notBack": "Nie wrócą: montaże urządzeń GPS i anulowane wnioski o przekazanie ciągników — w razie potrzeby trzeba je zrobić od nowa.",
+      "deletedEarlier": "Ciągniki, naczepy i kierowcy usunięci przed archiwizacją pozostaną usunięci.",
+      "confirm": "Przywróć",
+      "pending": "Przywracanie…",
+      "toast": "Przewoźnik {carrier} przywrócony",
+      "notArchived": "Ten przewoźnik nie jest już w archiwum.",
+      "errorToast": "Nie udało się przywrócić przewoźnika. Spróbuj ponownie."
+    },
+    "form": {
+      "loginArchivedAdmin": "Ten login należy do przewoźnika w archiwum. Przywróć go albo usuń trwale (Przewoźnicy → Archiwum).",
+      "loginArchivedOpiekun": "Ten login należy do przewoźnika w archiwum. Przywróć go (Przewoźnicy → Archiwum) albo poproś administratora o trwałe usunięcie."
     }
   },
   "entityDetail": {
@@ -424,7 +895,7 @@
     "close": "Zamknij",
     "createdAt": "Utworzono",
     "updatedAt": "Zaktualizowano",
-    "gpsDeviceId": "ID urządzenia GPS"
+    "back": "Wstecz"
   },
   "fileUpload": {
     "prompt": "Przeciągnij pliki tutaj lub kliknij, aby wybrać",
@@ -432,6 +903,11 @@
     "constraints": "JPG, PNG, PDF · maks. 10 MB",
     "constraintsPdf": "tylko PDF · maks. 10 MB",
     "change": "Zmień",
+    "changeAria": "Zmień plik — {label}",
+    "addNew": "Dodaj nowy plik",
+    "addNewAria": "Dodaj nowy plik — {label}",
+    "keepExistingHint": "Istniejących plików nie można usunąć — nowy plik zostanie dodany obok.",
+    "removeForbidden": "Brak uprawnień do usuwania plików.",
     "errTooLarge": "Plik przekracza 10 MB",
     "errWrongType": "Nieobsługiwany typ pliku",
     "errUploadFailed": "Nie udało się przesłać pliku",
@@ -441,16 +917,20 @@
     "fields": {
       "gps": "Umowa GPS",
       "agreement": "Skan porozumienia",
-      "cabotageDeInsurance": "Ubezpieczenie kabotażowe",
       "certXl": "Certyfikat XL (PDF)",
       "adr": "Świadectwo ADR",
       "adrHint": "Załącz skan lub zdjęcie świadectwa ADR kierowcy."
     },
     "required": {
-      "gps": "Wymagany skan umowy GPS, gdy podano numer GPS.",
-      "cabotage_de_insurance": "Wymagane ubezpieczenie kabotażowe DE.",
+      "gps": "Wymagany skan umowy GPS przy montażu lub zmianie urządzenia GPS.",
       "cert_xl": "Wymagany skan certyfikatu XL (PDF).",
       "adr": "Wymagany skan świadectwa ADR gdy zaznaczono ADR."
+    },
+    "expiry": {
+      "label": "Ważny do",
+      "required": "Podaj datę ważności dokumentu.",
+      "pickFileFirst": "Najpierw wybierz plik.",
+      "pastHint": "Ta data już minęła — dokument będzie od razu nieważny."
     }
   },
   "multiSelect": {
@@ -462,6 +942,25 @@
     "wastePlaceholder": "Wybierz kraje odpadowe…",
     "adrPlaceholder": "Wybierz klasy ADR…",
     "langPlaceholder": "Wybierz języki…"
+  },
+  "searchSelect": {
+    "placeholder": "Wybierz…",
+    "searchPlaceholder": "Szukaj…",
+    "noResults": "Brak wyników dla „{query}”",
+    "empty": "Brak pozycji do wyboru",
+    "unknownValue": "Pozycja niedostępna",
+    "loadError": "Nie udało się wczytać listy.",
+    "retry": "Spróbuj ponownie",
+    "selectedSr": "— wybrano",
+    "resultsCount": "{count, plural, one {# wynik} few {# wyniki} many {# wyników} other {# wyniku}}",
+    "nip": "NIP {nip}",
+    "plannerTeam": "zespół {team}",
+    "plannerNoTeam": "bez zespołu",
+    "liderBadge": "Lider",
+    "carrierSearch": "Szukaj: firma, login, NIP",
+    "plannerSearch": "Szukaj: imię, login, zespół",
+    "vehicleSearch": "Szukaj: nr rej., nr boczny",
+    "countrySearch": "Szukaj kraju lub kodu"
   },
   "countries": {
     "AT": "Austria",
@@ -498,6 +997,7 @@
   "vehicles": {
     "title": "Ciągniki",
     "newVehicle": "Nowy ciągnik",
+    "newVehicleForCarrier": "Nowy ciągnik — {carrier}",
     "editVehicle": "Edytuj ciągnik",
     "emptyTitle": "Brak ciągników",
     "emptyMessage": "Nie dodano jeszcze żadnego ciągnika.",
@@ -506,12 +1006,29 @@
       "message": "Brak ciągników spełniających wybrane filtry."
     },
     "filters": {
-      "searchPlaceholder": "Szukaj numeru rejestracyjnego",
+      "searchPlaceholder": "Szukaj numeru rejestracyjnego lub bocznego",
       "carrier": "Przewoźnik",
       "carrierLabel": "Filtruj po przewoźniku",
       "allCarriers": "Wszyscy przewoźnicy",
       "statusLabel": "Filtruj po statusie",
-      "allStatuses": "Wszystkie statusy"
+      "allStatuses": "Wszystkie statusy",
+      "inRoute": {
+        "0": "Bez wyjazdu w trasie",
+        "1": "W trasie"
+      },
+      "gps": {
+        "0": "Bez GPS",
+        "1": "Z GPS"
+      },
+      "agreement": {
+        "0": "Bez porozumienia",
+        "1": "Na porozumieniu"
+      },
+      "removeChipAria": "Usuń filtr: {label}",
+      "activeFlagsLabel": "Aktywne filtry"
+    },
+    "columns": {
+      "vehicle": "Ciągnik"
     },
     "fields": {
       "carrier": "Przewoźnik",
@@ -522,8 +1039,20 @@
       "certificateL": "Certyfikat L",
       "opiekun": "Opiekun",
       "planner": "Planista",
-      "dispatchTeam": "Zespół prowadzący",
-      "gpsMobilePhone": "Numer GPS",
+      "dispatchTeam": "Zespół",
+      "teamPickPlannerFirst": "Zespół wynika z planisty — najpierw wybierz planistę.",
+      "teamFromPlanner": "Zablokowane — ciągnik należy do zespołu swojego planisty.",
+      "teamManualHint": "Planista nie należy do żadnego zespołu — wybierz zespół ręcznie.",
+      "teamManualHintInactive": "Zespół planisty ({team}) jest nieaktywny — wybierz zespół ręcznie.",
+      "choosePlaceholder": "Wybierz…",
+      "plannerNone": "Bez planisty (na razie)",
+      "teamNone": "Bez zespołu (na razie)",
+      "plannerChoiceRequired": "Wybierz planistę albo „Bez planisty (na razie)”.",
+      "teamChoiceRequired": "Wybierz zespół albo „Bez zespołu (na razie)”.",
+      "teamNoPlannerHint": "Planista nie jest wybrany — wybierz zespół ręcznie.",
+      "plannerAssignedMeanwhile": "Nic nie zapisano: w międzyczasie ciągnik otrzymał planistę. Dane ciągnika odświeżono — sprawdź je i zapisz ponownie.",
+      "gpsDevice": "Numer urządzenia GPS",
+      "gpsDeviceDetail": "Urządzenie GPS",
       "fuelCard": "Karta paliwowa",
       "fuelCardNumber": "Numer karty",
       "fuelCardExpiry": "Data ważności",
@@ -533,10 +1062,9 @@
       "rateUe": "Stawka UE",
       "rateExport": "Stawka eksport",
       "rateImport": "Stawka import",
+      "ratesPlusTolls": "+ opłaty drogowe",
       "wasteAllowed": "Odpady",
       "wasteCountries": "Kraje odpadowe",
-      "cabotageDe": "Kabotaż DE",
-      "cabotageFr": "Kabotaż FR",
       "adr": "ADR",
       "adrClasses": "Klasy ADR",
       "gb": "GB",
@@ -545,6 +1073,29 @@
       "lastDroveAt": "Ostatni przejazd",
       "notes": "Notatki",
       "active": "Aktywny"
+    },
+    "gpsDevice": {
+      "freeGroup": "Wolne urządzenia",
+      "addNew": "Dodaj nowe: „{number}”",
+      "statusFree": "Wolne urządzenie z rejestru — po zapisaniu zostanie zamontowane.",
+      "statusNew": "Nowe urządzenie — po zapisaniu trafi do rejestru jako „Używane”.",
+      "statusRemoved": "Urządzenie {number} zostanie zdjęte i wróci do rejestru jako „Wolne”.",
+      "statusReplaced": "Poprzednie urządzenie {number} wróci do rejestru jako „Wolne”.",
+      "errorMounted": "Urządzenie jest zamontowane w pojeździe {vehicle}. Zdejmij je najpierw w „Urządzenia GPS”.",
+      "errorMountedUnknown": "Urządzenie jest zamontowane w innym pojeździe. Zdejmij je najpierw w „Urządzenia GPS”.",
+      "errorService": "Urządzenie jest w serwisie. Zmień jego status w „Urządzenia GPS”.",
+      "errorIsGpsId": "„{value}” to ID urządzenia {number}. Wybierz je z listy — w tym polu zapisuje się numer.",
+      "errorRace": "Rejestr urządzeń zmienił się podczas zapisu. Sprawdź numer i zapisz ponownie.",
+      "idLine": "ID: {gpsId}",
+      "unavailable": "niedostępne",
+      "mountedIn": "w pojeździe {vehicle}",
+      "showInRegistry": "Pokaż w rejestrze",
+      "newTab": "(otwiera się w nowej karcie)",
+      "openList": "Pokaż urządzenia z rejestru",
+      "noFree": "Brak wolnych urządzeń",
+      "current": "obecne urządzenie",
+      "searching": "Szukanie w rejestrze…",
+      "lookupError": "Nie udało się sprawdzić rejestru. Numer zostanie sprawdzony przy zapisie."
     },
     "euroBadge": "EURO VI",
     "fuelCardAgreementRequired": "Karta paliwowa wymaga zaznaczenia porozumienia",
@@ -555,6 +1106,17 @@
       "blockedReason": "Wymaga aktywnego porozumienia i wgranego skanu"
     },
     "agreementScanMissing": "Brak skanu porozumienia",
+    "gpsAgreement": {
+      "missingHint": "Brak zatwierdzonej umowy GPS — dopóki umowa nie zostanie dodana i zatwierdzona, przewoźnik nie wybierze tego ciągnika do wyjazdu."
+    },
+    "awaitingAssignment": "Czeka na przypisanie",
+    "awaitingAssignmentMessage": "Ciągnik czeka na przypisanie w myfloat — wyjazd będzie można zgłosić po przypisaniu. Skontaktuj się z opiekunem.",
+    "awaitingAssignmentRowLabel": "Przypisanie w myfloat",
+    "unassigned": {
+      "warning": "Bez planisty i zespołu przewoźnik nie zgłosi wyjazdu tym ciągnikiem.",
+      "warningHint": "Uzupełnisz je później w edycji ciągnika.",
+      "noPlanner": "Brak planisty"
+    },
     "wasteCountryOptions": {
       "DE": "Niemcy",
       "NL": "Holandia",
@@ -577,7 +1139,6 @@
       "fuelCard": "Karta paliwowa",
       "agreement": "Porozumienie",
       "waste": "Odpady",
-      "cabotage": "Kabotaż",
       "adr": "ADR",
       "permissions": "Pozwolenia",
       "specialCountries": "Kraje specjalne",
@@ -585,13 +1146,13 @@
       "gbHint": "Wielka Brytania — pozwolenie ECMT (po Brexicie)",
       "itHint": "Włochy — ograniczenia tranzytowe/weekendowe",
       "frHint": "Francja — Loi Macron / SIPSI",
+      "ratesPlusTollsHint": "Dotyczy wszystkich czterech stawek — opłaty drogowe doliczane do stawki.",
       "other": "Pozostałe",
       "attachments": "Załączniki"
     },
     "attachmentCategory": {
       "gps": "Umowa GPS",
-      "agreement": "Porozumienie",
-      "cabotage_de_insurance": "Ubezpieczenie kabotażowe DE"
+      "agreement": "Porozumienie"
     },
     "attachmentOpen": "Otwórz",
     "attachmentOpenError": "Nie udało się otworzyć pliku. Spróbuj ponownie.",
@@ -600,6 +1161,7 @@
   "drivers": {
     "title": "Kierowcy",
     "newDriver": "Nowy kierowca",
+    "newDriverForCarrier": "Nowy kierowca — {carrier}",
     "editDriver": "Edytuj kierowcę",
     "emptyTitle": "Brak kierowców",
     "emptyMessage": "Nie dodano jeszcze żadnego kierowcy.",
@@ -667,6 +1229,7 @@
   "trailers": {
     "title": "Naczepy",
     "newTrailer": "Nowa naczepa",
+    "newTrailerForCarrier": "Nowa naczepa — {carrier}",
     "editTrailer": "Edytuj naczepę",
     "emptyTitle": "Brak naczep",
     "emptyMessage": "Nie dodano jeszcze żadnej naczepy.",
@@ -691,12 +1254,12 @@
       "innerWidth": "Szerokość wewn. (m)",
       "innerHeight": "Wysokość wewn. (m)",
       "capacity": "Ładowność (t)",
-      "sideClearanceCm": "Boczny prześwit ład. (cm)",
+      "sideClearance": "Boczny prześwit ład. (m)",
       "belts": "Pasy",
       "beltsCount": "Liczba pasów",
       "mats": "Maty",
       "matsCount": "Liczba mat",
-      "beams": "Belki zabezpieczające",
+      "beams": "Belki poprzeczne",
       "beamsCount": "Liczba belek",
       "liftingRoof": "Dach podnoszony",
       "slidingRoof": "Dach przesuwany",
@@ -706,6 +1269,13 @@
       "multilock": "Multilock",
       "notes": "Notatki",
       "active": "Aktywny"
+    },
+    "certXl": {
+      "none": "Brak",
+      "valid": "Jest, ważny",
+      "invalid": "Jest, nieważny",
+      "present": "Jest",
+      "chooseError": "Wybierz jedną z opcji."
     },
     "sections": {
       "identification": "Identyfikacja",
@@ -720,7 +1290,41 @@
     "attachmentCategory": {
       "cert_xl": "Certyfikat XL"
     },
-    "attachmentOpen": "Otwórz"
+    "attachmentOpen": "Otwórz",
+    "errors": {
+      "stdTypeMissing": "Brak typu naczepy „STD” w katalogu. Wybierz typ naczepy albo poproś administratora o dodanie typu STD.",
+      "matsCarrierOwned": "Maty uzupełnia przewoźnik — nie masz uprawnień do ich zmiany. Odśwież stronę i zapisz ponownie."
+    },
+    "securing": {
+      "short": {
+        "belts": "Pasy",
+        "mats": "Maty",
+        "beams": "Belki"
+      },
+      "badgeItem": "{label} {count}/{target}",
+      "badgeAria": "Za mało wyposażenia (wymagane {target} szt.): {items}",
+      "missing": "brakuje {missing} do {target}",
+      "formHint": "Brakuje {missing} do wymaganych {target}. Można zapisać — brak będzie widoczny na czerwono.",
+      "countRequired": "Podaj liczbę.",
+      "countMin": "Minimum {min}. Jeśli brak, odznacz pole."
+    },
+    "carrierMats": {
+      "staffCaption": "Uzupełnia przewoźnik",
+      "notFilled": "Nie uzupełniono",
+      "adminHint": "Uzupełnia przewoźnik — zmieniaj tylko przy korekcie.",
+      "adminNotFilled": "Przewoźnik jeszcze nie uzupełnił. Bez wyboru pole zostanie puste.",
+      "adminUndo": "Cofnij wybór",
+      "hint": "Uzupełnij maty",
+      "tabCount": "{count, plural, one {# naczepa bez uzupełnionych mat} few {# naczepy bez uzupełnionych mat} many {# naczep bez uzupełnionych mat} other {# naczepy bez uzupełnionych mat}}",
+      "change": "Zmień",
+      "changeAria": "Zmień maty",
+      "dialogTitle": "Maty naczepy",
+      "question": "Czy naczepa ma maty?",
+      "chooseError": "Wybierz „Tak” albo „Nie”.",
+      "saved": "Zapisano maty naczepy {plate}",
+      "saveError": "Nie udało się zapisać mat. Spróbuj ponownie.",
+      "notFound": "Ta naczepa nie jest już dostępna."
+    }
   },
   "trailerTypes": {
     "title": "Typy naczep",
@@ -741,37 +1345,51 @@
   },
   "team": {
     "emptyMembers": "Brak dyspozytorów w zespole",
-    "noTeam": "Brak zespołu prowadzącego",
+    "noTeam": "Brak zespołu",
     "inactiveBadge": "Nieaktywny",
     "leadingTeamHeader": "ZESPÓŁ PROWADZĄCY",
     "planista": "Planista",
     "eksport": "Eksport",
-    "codeAria": "Kod zespołu: {code}",
-    "membersAria": "Dyspozytorzy zespołu {code}"
+    "nameAria": "Zespół: {name}",
+    "membersAria": "Dyspozytorzy zespołu {name}",
+    "planistaNow": "Ciągnik prowadzi obecnie: {name}",
+    "emptyPlanners": "Brak planistów w zespole",
+    "plannersAria": "Planiści zespołu {name}",
+    "memberInactive": "(nieaktywny)",
+    "showMore": "+{count} więcej",
+    "showLess": "Zwiń"
   },
   "teams": {
-    "title": "Zespoły prowadzące",
-    "subtitle": "Numerowane zespoły dyspozytorów, do których przypisywane są ciągniki.",
+    "title": "Zespoły",
+    "subtitle": "Zespoły łączą dyspozytorów i planistów. Ciągnik należy do zespołu swojego planisty.",
     "newTeam": "Nowy zespół",
     "editTeam": "Edytuj zespół",
     "emptyTitle": "Brak zespołów",
-    "emptyMessage": "Nie zdefiniowano jeszcze żadnego zespołu prowadzącego.",
+    "emptyMessage": "Nie zdefiniowano jeszcze żadnego zespołu.",
     "emptyFiltered": {
       "title": "Brak wyników",
       "message": "Brak zespołów spełniających wyszukiwanie."
     },
     "filters": {
-      "searchPlaceholder": "Szukaj kodu lub nazwy"
+      "searchPlaceholder": "Szukaj zespołu"
     },
     "fields": {
-      "code": "Kod",
-      "codeHint": "Format N.N.N, np. 1.1.13",
-      "name": "Nazwa",
+      "name": "Nazwa zespołu",
       "dispatchers": "Dyspozytorzy",
       "dispatchersHint": "Dyspozytorzy widzą ciągniki przypisane do tego zespołu.",
       "dispatchersPlaceholder": "Wybierz dyspozytorów…",
       "dispatchersEmpty": "Nie znaleziono dyspozytora",
       "dispatchersSelected": "Dyspozytorzy, wybrano {count}",
+      "dispatcherAlsoIn": "także w: {teams}",
+      "planners": "Planiści",
+      "plannersHint": "Planista należy tylko do jednego zespołu i nadal widzi tylko swoje ciągniki.",
+      "plannersPlaceholder": "Wybierz planistów…",
+      "plannersEmpty": "Nie znaleziono planisty",
+      "plannersSelected": "Planiści, wybrano {count}",
+      "plannerCurrentTeam": "obecnie: {team}",
+      "plannerMove": "{name} — obecnie w zespole {team}; po zapisaniu przejdzie do tego zespołu.",
+      "plannerRemoved": "{name} nie będzie w żadnym zespole. Ciągniki tego planisty zostaną w zespole {team}.",
+      "inactiveNoMove": "Zespół jest nieaktywny — ciągniki planistów przejdą do niego dopiero po aktywacji.",
       "vehicleCount": "Ciągniki",
       "active": "Aktywny"
     },
@@ -781,9 +1399,19 @@
     },
     "confirmToggle": {
       "deactivateTitle": "Dezaktywować zespół?",
-      "deactivateBody": "Zespół {code} nie będzie dostępny do przypisania, ale dane pozostaną w systemie.",
+      "deactivateBody": "Zespół {name} nie będzie dostępny do przypisania, ale dane pozostaną w systemie.",
       "reactivateTitle": "Aktywować zespół?",
-      "reactivateBody": "Zespół {code} ponownie będzie dostępny do przypisania."
+      "reactivateBody": "Zespół {name} ponownie będzie dostępny do przypisania.",
+      "reactivateVehicles": "{count, plural, one {# ciągnik planistów tego zespołu przejdzie} few {# ciągniki planistów tego zespołu przejdą} many {# ciągników planistów tego zespołu przejdzie} other {# ciągnika planistów tego zespołu przejdzie}} do zespołu {name}."
+    },
+    "moveVehicles": {
+      "title": "Przenieść ciągniki do zespołu {team}?",
+      "intro": "Ciągniki tych planistów przejdą do zespołu {team}.",
+      "line": "{name} — {count, plural, one {# ciągnik} few {# ciągniki} many {# ciągników} other {# ciągnika}} z zespołu {from}",
+      "lineNoTeam": "{name} — {count, plural, one {# ciągnik} few {# ciągniki} many {# ciągników} other {# ciągnika}} bez zespołu",
+      "confirm": "Zapisz i przenieś",
+      "success": "Zapisano. Ciągniki przeniesiono do zespołu {team}.",
+      "previewError": "Nie udało się sprawdzić, które ciągniki zostaną przeniesione. Spróbuj ponownie."
     }
   },
   "validation": {
@@ -799,6 +1427,7 @@
       "stringMax": "Maksymalnie {max} znaków",
       "numberMin": "Wartość nie może być mniejsza niż {min}",
       "numberMax": "Wartość nie może być większa niż {max}",
+      "numberDecimals": "Maksymalnie {decimals, plural, one {# miejsce} few {# miejsca} many {# miejsc} other {# miejsca}} po przecinku",
       "arrayMin": "Wybierz co najmniej {min}",
       "arrayMax": "Maksymalnie {max} pozycji",
       "dateMin": "Data jest zbyt wczesna",
@@ -848,7 +1477,7 @@
       "overdueTitle": "Po terminie",
       "dueSoonTitle": "Zbliża się termin",
       "allClear": "Brak wniosków wymagających uwagi",
-      "rowAria": "Wniosek {nrZgl} — {status}, otwórz weryfikację",
+      "rowAria": "Wniosek {nrZgl}{kind, select, reklamacja {, reklamacja} other {}} — {status}, otwórz wniosek",
       "countdown": {
         "overdue": "{days, plural, one {# dzień po terminie} few {# dni po terminie} many {# dni po terminie} other {# dni po terminie}}",
         "lastDay": "dziś ostatni dzień",
@@ -897,8 +1526,27 @@
         "title": "Jak działa porozumienie o gwarancji",
         "obligation": "Po każdym zjeździe zgłoś kolejny wyjazd w ciągu 10 polskich dni roboczych.",
         "reminders": "Przypomnienia wysyłamy na 3 dni i 1 dzień przed terminem.",
-        "silence": "Aktywny wyjazd zatrzymuje licznik — w trasie nic nie musisz robić.",
+        "silence": "Zgłoszony wyjazd zatrzymuje licznik tylko wtedy, gdy jego data mieści się w terminie. Wyjazd w trasie zatrzymuje go zawsze.",
+        "notice": "Wyjazd zgłaszaj co najmniej {hours} h przed jego rozpoczęciem — późniejsze zgłoszenie nie jest objęte gwarancją.",
+        "gps": "W chwili wyjazdu ciągnik musi mieć urządzenie GPS — bez niego wyjazd nie jest objęty gwarancją.",
+        "autoCancel": "Wyjazd, który do końca następnego dnia roboczego po zgłoszonej dacie pozostaje w statusie „Zgłoszony”, anulujemy automatycznie.",
         "restart": "Zjazd ciągnika restartuje licznik od nowa (10 dni roboczych)."
+      }
+    },
+    "lateDelegation": {
+      "line": "Zgłoszony wyjazd {date} — po terminie",
+      "cta": "Zgłoś wcześniejszy",
+      "dialog": {
+        "title": "Wyjazd zgłoszony po terminie",
+        "body": "Ciągnik {vehicle} ma zgłoszony wyjazd na {date}, a termin przerwy upływa {deadline}. Taki wyjazd nie zatrzymuje licznika — przypomnienia i powiadomienie o naruszeniu przychodzą jak przy postoju.",
+        "howTo": "Aby zdążyć, anuluj ten wyjazd i zgłoś wcześniejszy. Jeden ciągnik może mieć tylko jeden aktywny wyjazd.",
+        "irreversible": "Anulowania nie można cofnąć.",
+        "loaded": "Ten wyjazd ma już ładunek (status „Załadowany”) — nie możesz go anulować. Skontaktuj się z opiekunem.",
+        "back": "Wróć",
+        "show": "Pokaż wyjazd",
+        "cancelAndReport": "Anuluj i zgłoś nowy",
+        "cancelling": "Anulowanie…",
+        "cancelledToast": "Wyjazd z {date} anulowany — zgłoś nowy termin"
       }
     },
     "episodes": {
@@ -938,7 +1586,7 @@
       "sectionWatched": "Pod obserwacją",
       "showAllWatched": "Pokaż wszystkie obserwowane",
       "allClear": "Wszyscy przewoźnicy w terminie",
-      "searchPlaceholder": "Szukaj po numerze rej. lub przewoźniku",
+      "searchPlaceholder": "Szukaj po numerze rej., bocznym lub przewoźniku",
       "filterState": "Filtruj wg stanu",
       "stateAll": "Wszystkie stany",
       "deadline": "termin: {date}",
@@ -952,7 +1600,9 @@
         "watched": "Pod obserwacją"
       },
       "emptyFilteredTitle": "Brak wyników",
-      "emptyFilteredMessage": "Zmień kryteria wyszukiwania lub wyczyść filtry."
+      "emptyFilteredMessage": "Zmień kryteria wyszukiwania lub wyczyść filtry.",
+      "tabKontrola": "Kontrola",
+      "tabAlarmSr": "— alarm"
     },
     "history": {
       "tab": "Porozumienia",
@@ -991,16 +1641,45 @@
   },
   "limits": {
     "title": "Limity gwarancji km",
-    "subtitle": "Stawki km/dzień i €/km dla każdego miesiąca w roku",
+    "subtitle": "Km/dzień, km/sobota i stawka €/km dla każdego tygodnia ISO",
+    "isoHint": "Tygodnie ISO (pn–nd). Tydzień należy do miesiąca i roku, w którym wypada jego czwartek.",
+    "yearSpan": "{weeks} · {from} – {to}",
     "prevYear": "Poprzedni rok",
     "nextYear": "Następny rok",
+    "currentWeek": "Bieżący tydzień",
+    "currentBadge": "bieżący",
+    "quarter": "{q, select, 1 {I} 2 {II} 3 {III} other {IV}} kwartał · tyg. {from}–{to}",
+    "legend": {
+      "kmPerDay": "km/dzień",
+      "saturday": "sobota",
+      "rate": "€/km"
+    },
+    "valueDefault": "{value} dom.",
+    "valueOff": "wył.",
+    "tileAria": "Tydzień {week}, {range}: gwarancja dzienna {kmPerDay}, sobota {saturday}, stawka {rate}{current, select, true {, bieżący tydzień} other {}}",
+    "sr": {
+      "km": "{value} km",
+      "rate": "{value} €",
+      "default": "{value} (wartość domyślna)",
+      "off": "wyłączona",
+      "saturdayNone": "brak gwarancji"
+    },
     "saveError": "Nie udało się zapisać",
+    "toggleDay": "Gwarancja km/dzień — {week}",
+    "toggleSaturday": "Gwarancja w sobotę — {week}",
+    "unsaved": "Nie zapisano — obowiązuje 0 km",
+    "unsavedHint": "Wpisz wartość, aby włączyć gwarancję. Puste pole = tydzień pozostaje wyłączony.",
+    "unsavedRevertedSr": "Gwarancja pozostaje wyłączona",
+    "disabledRateHint": "Stawka zachowana — zostanie użyta po ponownym włączeniu gwarancji.",
+    "independenceHint": "Gwarancja dzienna i sobotnia są niezależne — tydzień może mieć włączoną tylko sobotę.",
+    "defaultsNotice": "{count, plural, one {# tydzień nie ma konfiguracji} few {# tygodnie nie mają konfiguracji} many {# tygodni nie ma konfiguracji} other {# tygodnia nie ma konfiguracji}} — obowiązuje {kmPerDay} km/dzień i {rate} €/km.",
+    "defaultsSelect": "Zaznacz te tygodnie",
+    "placeholderDefault": "{value} (domyślnie)",
+    "placeholderNoChange": "bez zmian",
     "columns": {
-      "month": "Miesiąc",
       "kmPerDay": "Km / dzień",
       "kmPerSaturday": "Km / sobota",
-      "ratePerKm": "Stawka € / km",
-      "updatedAt": "Zaktualizowano"
+      "ratePerKm": "Stawka € / km"
     },
     "months": {
       "1": "Styczeń",
@@ -1015,6 +1694,69 @@
       "10": "Październik",
       "11": "Listopad",
       "12": "Grudzień"
+    },
+    "panel": {
+      "enabled": "Włączona",
+      "weekdays": "Km / dzień (pn–pt)",
+      "saturday": "Km / sobota ({date})",
+      "notConfigured": "Nie skonfigurowano — obowiązuje {value}",
+      "maxWeekly": "Maks. w tygodniu (bez świąt): {formula} = {total} km",
+      "copyPrev": "Kopiuj z tyg. {week}",
+      "copySkipped": "Pominięto: {fields} — tydzień {week} nie ma wartości.",
+      "pastWeek": "Tydzień już minął. Zmiana nie przelicza złożonych wniosków — służy do tego „Przelicz wg aktualnych limitów” we wniosku.",
+      "saving": "Zapisywanie…",
+      "saved": "Wszystkie zmiany zapisane · ostatnia {time}",
+      "failed": "Nie zapisano — ",
+      "retry": "Ponów",
+      "keysHint": "Enter — następny tydzień · Shift+Enter — poprzedni",
+      "prevWeek": "Tydz. {week}",
+      "nextWeek": "Tydz. {week}",
+      "prevWeekAria": "Poprzedni tydzień — Tydz. {week}",
+      "nextWeekAria": "Następny tydzień — Tydz. {week}",
+      "emptyTitle": "Wybierz tydzień",
+      "emptyBody": "Kliknij tydzień, aby go edytować. Shift+klik zaznacza zakres, nazwa miesiąca — cały miesiąc.",
+      "lastWeekOfYear": "Ostatni tydzień roku"
+    },
+    "selection": {
+      "title": "Zaznaczono {count, plural, one {# tydzień} few {# tygodnie} many {# tygodni} other {# tygodnia}}",
+      "weeks": "tyg. {list}",
+      "from": "Od tyg.",
+      "to": "do",
+      "selectQuarter": "Zaznacz",
+      "selectQuarterAria": "Zaznacz tygodnie: {quarter}",
+      "selectMonthAria": "Zaznacz tygodnie miesiąca {month}",
+      "selectYear": "Zaznacz cały rok",
+      "clear": "Wyczyść zaznaczenie"
+    },
+    "bulk": {
+      "valuesLegend": "Wartości",
+      "actionNoChange": "Bez zmian",
+      "actionSet": "Włącz i ustaw wartość",
+      "actionDisable": "Wyłącz (0 km)",
+      "kmPerDayAction": "Km / dzień",
+      "kmPerSaturdayAction": "Km / sobota",
+      "ratePerKm": "Stawka € / km",
+      "rateHint": "Puste pole = bez zmian. Stawka jest zachowywana również przy wyłączeniu gwarancji.",
+      "fillFrom": "Wypełnij wartościami tyg. {week}",
+      "errorValueRequired": "Podaj wartość albo wybierz „Bez zmian” lub „Wyłącz (0 km)”.",
+      "errorNoChanges": "Nie wybrano żadnej zmiany.",
+      "summaryLegend": "Podsumowanie",
+      "summaryHeadline": "Zmienisz {changed} z {total} {total, plural, one {tygodnia} other {tygodni}}.",
+      "summaryOverwrite": "{count, plural, one {# tydzień ma już ustawione wartości — zostanie nadpisany} few {# tygodnie mają już ustawione wartości — zostaną nadpisane} many {# tygodni ma już ustawione wartości — zostaną nadpisane} other {# tygodnia ma już ustawione wartości — zostaną nadpisane}}.",
+      "summaryNoop": "{count, plural, one {# tydzień bez zmian} few {# tygodnie bez zmian} many {# tygodni bez zmian} other {# tygodnia bez zmian}}.",
+      "summaryIrreversible": "Operacji nie można cofnąć. Poprzednie wartości pozostaną widoczne w audycie.",
+      "changesTable": "Tabela zmian ({count})",
+      "colWeek": "Tydzień",
+      "colCurrent": "Obecnie",
+      "colNew": "Po zmianie",
+      "arrowSr": "zmiana na",
+      "valueNone": "brak (domyślne)",
+      "valueDisabled": "wyłączone",
+      "valueNoChange": "bez zmian",
+      "valueDefaultShort": "dom.",
+      "apply": "{count, plural, one {Zastosuj do # tygodnia} few {Zastosuj do # tygodni} many {Zastosuj do # tygodni} other {Zastosuj do # tygodnia}}",
+      "applying": "Zapisywanie…",
+      "successToast": "{count, plural, one {Zaktualizowano # tydzień} few {Zaktualizowano # tygodnie} many {Zaktualizowano # tygodni} other {Zaktualizowano # tygodnia}}"
     }
   },
   "audit": {
@@ -1042,7 +1784,7 @@
       "Carrier": "Przewoźnik",
       "CarrierAttachment": "Załącznik przewoźnika",
       "User": "Użytkownik",
-      "Team": "Zespół prowadzący",
+      "Team": "Zespół",
       "Vehicle": "Ciągnik",
       "VehicleAttachment": "Załącznik ciągnika",
       "Trailer": "Naczepa",
@@ -1050,8 +1792,12 @@
       "TrailerType": "Typ naczepy",
       "Driver": "Kierowca",
       "DriverAttachment": "Załącznik kierowcy",
+      "WeeklyLimit": "Limit tygodniowy",
       "MonthlyLimit": "Limit miesięczny",
-      "MailJob": "Wiadomość e-mail"
+      "MailJob": "Wiadomość e-mail",
+      "VehicleDailyKm": "Przebieg dzienny ciągnika",
+      "AppConfig": "Ustawienia systemu",
+      "GpsDevice": "Urządzenie GPS"
     },
     "columns": {
       "createdAt": "Czas",
@@ -1106,6 +1852,11 @@
     "db": {
       "postgres": "PostgreSQL",
       "redis": "Redis",
+      "magspace": "MAGSpace",
+      "magspaceNotConfigured": "nie skonfigurowano",
+      "magspaceDown": "niedostępny",
+      "magspaceNeverSynced": "brak synchronizacji",
+      "magspaceLastSync": "sync {at}",
       "tablesTitle": "Rozmiar tabel",
       "tableName": "Nazwa",
       "tableSize": "Rozmiar",
@@ -1122,7 +1873,7 @@
         "message": "Nie znaleziono wniosków pasujących do wybranych filtrów."
       },
       "filters": {
-        "searchPlaceholder": "Szukaj nr zgłoszenia / NIP / rejestracji",
+        "searchPlaceholder": "Szukaj nr zgłoszenia / NIP / nr rejestracji / nr bocznego",
         "status": "Status",
         "allStatuses": "Wszystkie statusy",
         "dateFrom": "Okres od",
@@ -1149,7 +1900,7 @@
       },
       "modal": {
         "title": "Wniosek {nrZgl}",
-        "carrierAndPlate": "{carrier} · {plate}",
+        "carrierAndVehicle": "{carrier}<archived></archived> · {vehicle}",
         "submittedAt": "Złożono {date}",
         "unified": {
           "edycja": "Edycja",
@@ -1176,7 +1927,18 @@
           "verifiedBadge": "Zweryfikowano {date} przez {name}",
           "weryfikatorHeader": "Dane weryfikatora",
           "weryfikatorHint": "Z wyjazdu i tablicy km — do porównania.",
-          "weryfikatorCaption": "Dane zarejestrowane przez weryfikatora"
+          "weryfikatorCaption": "Dane zarejestrowane przez weryfikatora",
+          "idleHint": {
+            "title": "Przewoźnik nie jeździł {count, plural, one {# dzień} few {# dni} many {# dni} other {# dni}} ({dates})",
+            "date": "{weekday, select, mon {pn} tue {wt} wed {śr} thu {cz} fri {pt} sat {sb} other {nd}} {date}",
+            "more": "+{n}",
+            "source": "według tablicy km — dni gwarancyjne ze stanem „nie jeździ”",
+            "saturday": "{count, plural, one {Sobota {dates} nie jest wliczona} other {Soboty {dates} nie są wliczone}} — zdecyduj sam.",
+            "apply": "Wstaw korektę {n} × 24 h",
+            "applied": "Korekta wstawiona",
+            "appliedNote": "Zapisz weryfikację, aby zastosować.",
+            "replaces": "Zastąpi bieżącą wartość {h, number} h."
+          }
         },
         "approverGate": {
           "bannerTitle": "Czeka na autoryzację",
@@ -1203,11 +1965,41 @@
           "actionsBlockedHint": "Akcje są zablokowane, dopóki wyjazd jest w trasie. Poczekaj na zjazd.",
           "blockedToast": "Wyjazd jest jeszcze w trasie — poczekaj na zjazd, aby zweryfikować lub podjąć decyzję."
         },
+        "boardGate": {
+          "title": "{count, plural, =0 {Brak danych na tablicy km} one {Brak danych za # dzień} few {Brak danych za # dni} many {Brak danych za # dni} other {Brak danych za # dni}}",
+          "body": "Weryfikator nie wpisał jeszcze przebiegu na tablicy km za poniższe dni w tygodniach z gwarancją. Zaakceptować wniosek można dopiero po uzupełnieniu danych; odrzucić — w każdej chwili.",
+          "datesLabel": "Dni bez przebiegu na tablicy km",
+          "showAll": "Pokaż wszystkie ({count})",
+          "showLess": "Zwiń",
+          "returnDayHint": "Ostatni dzień okresu to zwykle dzień zjazdu — na tablicy km można go wpisać dopiero następnego dnia.",
+          "incompleteToast": "Nie można zaakceptować wniosku — {count, plural, =0 {brak przebiegu na tablicy km w dniach z gwarancją} one {brak przebiegu na tablicy km za # dzień} few {brak przebiegu na tablicy km za # dni} many {brak przebiegu na tablicy km za # dni} other {brak przebiegu na tablicy km za # dni}}. Poczekaj, aż weryfikator uzupełni dane.",
+          "changedToast": "Kwota dopłaty różni się od zapisanej przy weryfikacji — zmieniła się tablica km albo dane wniosku. Zapisz weryfikację ponownie, a następnie podejmij decyzję.",
+          "changedHint": "Kwota dopłaty zmieniła się od zapisania weryfikacji — zapisz weryfikację ponownie, aby podjąć decyzję.",
+          "changedHintNoEdit": "Kwota dopłaty zmieniła się od zapisania weryfikacji — weryfikację musi ponownie zapisać administrator."
+        },
+        "shortfall": {
+          "line": "{scope, select, board {W tygodniach z gwarancją pojazd przejechał} other {Pojazd przejechał}} o <b>{km} km mniej</b>, niż gwarantowano.",
+          "formula": "Niedojazd: {guaranteed} km gwarant. − {driven} {scope, select, board {km wg weryfikatora} other {km przebiegu}} = {km} km × {rate} €/km",
+          "metEqual": "{scope, select, board {W tygodniach z gwarancją pojazd przejechał} other {Pojazd przejechał}} dokładnie tyle, ile gwarantowano ({guaranteed} km). Gwarancja wyjeżdżona — dopłata nie przysługuje.",
+          "metOver": "{scope, select, board {W tygodniach z gwarancją pojazd przejechał} other {Pojazd przejechał}} {driven} km przy {guaranteed} km gwarantowanych — o {km} km więcej. Gwarancja wyjeżdżona — dopłata nie przysługuje."
+        },
         "linkedDelegation": {
           "heading": "Powiązany wyjazd",
           "vehicle": "Ciągnik",
           "planned": "Planowany powrót",
-          "actual": "Faktyczny zjazd"
+          "actual": "Faktyczny zjazd",
+          "break": {
+            "title": "Przerwa przed wyjazdem (limit {limit} dni rob.)",
+            "since": "licząc od {date}",
+            "planned": "plan.",
+            "actual": "fakt.",
+            "days": "{n, plural, one {# dzień rob.} few {# dni rob.} many {# dni rob.} other {# dni rob.}}",
+            "departure": "wyjazd {date}",
+            "aria": "{prefix} Przerwa przed wyjazdem: {n, plural, one {# dzień rob.} few {# dni rob.} many {# dni rob.} other {# dni rob.}} (limit {limit}), wyjazd {date}",
+            "warnPlanLate": "Wyjazd zgłoszony po terminie przerwy ({deadline}).",
+            "warnActualLate": "Wyjazd zgłoszony w terminie, ale faktycznie ruszył po terminie przerwy ({deadline}).",
+            "warnNote": "Informacja — nie blokuje decyzji. Zdecyduj, czy gwarancja przysługuje."
+          }
         },
         "tabs": {
           "edit": "Edytuj",
@@ -1239,6 +2031,8 @@
           "doplata": "Dopłata gwarancyjna",
           "comment": "Komentarz",
           "commentRejected": "Powód odrzucenia",
+          "decisionCommentAccepted": "Uzasadnienie decyzji (opcjonalnie)",
+          "decisionCommentVisibleHint": "Widoczne dla przewoźnika",
           "reklamacjaOrderNumber": "Nr zlecenia",
           "reklamacjaOrderNumberHint": "Może to być poprawiony numer poprzedniego zlecenia albo całkiem nowe zlecenie — wpisz numer, na który zostanie wypłacona kwota reklamacji.",
           "reklamacjaPayoutAmount": "Kwota do wypłaty (z reklamacji)",
@@ -1259,6 +2053,13 @@
           "verifyDirtyHint": "Masz niezapisane korekty — zapisz weryfikację",
           "boardSumHint": "Wg tablicy przebiegów: {km} km",
           "boardSumApply": "Zastosuj"
+        },
+        "notes": {
+          "carrierComment": "Komentarz przewoźnika",
+          "carrierAuthor": "przewoźnik",
+          "decisionCommentAccepted": "Uzasadnienie decyzji",
+          "decisionCommentRejected": "Powód odrzucenia",
+          "myfloatAuthor": "myfloat"
         },
         "locked": {
           "factsPendingAuthorization": "Dane weryfikacji są zablokowane — wniosek czeka na autoryzację przełożonego. Zmiany może wprowadzić tylko administrator.",
@@ -1301,6 +2102,32 @@
           "ODRZUCONO": "Odrzuć",
           "REKLAMACJA_ZAAKCEPTOWANO": "Uznaj reklamację",
           "REKLAMACJA_ODRZUCONO": "Odrzuć reklamację"
+        },
+        "recalcLimits": {
+          "button": "Przelicz wg aktualnych limitów",
+          "buttonHint": "Pobierz aktualne limity i przelicz kwoty wniosku.",
+          "snapshotNote": "Kwoty wyliczono wg limitów z dnia złożenia wniosku ({date}).",
+          "dialogTitle": "Przelicz wg aktualnych limitów",
+          "dialogBody": "Porównaj kwoty wyliczone przy złożeniu wniosku z kwotami wg aktualnych limitów. Zapis nadpisze kwoty wniosku.",
+          "colBefore": "Wniosek (obecnie)",
+          "colAfter": "Wg aktualnych limitów",
+          "rowKmGuaranteed": "Km gwarantowane",
+          "rowPayment": "Dopłata",
+          "delta": "Różnica: {value}",
+          "noChange": "Limity nie zmieniły się — kwoty pozostaną bez zmian.",
+          "toZero": "Po przeliczeniu wniosek nie generuje dopłaty — będzie można go tylko odrzucić.",
+          "confirm": "Zastosuj nowe kwoty",
+          "loading": "Przeliczanie…",
+          "success": "Przeliczono wg aktualnych limitów",
+          "error": "Nie udało się przeliczyć wniosku",
+          "changedWeeks": "Zmienione limity ({count, plural, one {# tydzień} few {# tygodnie} many {# tygodni} other {# tygodnia}})",
+          "unchangedWeeks": "{count, plural, one {Pozostały # tydzień bez zmian.} few {Pozostałe # tygodnie bez zmian.} many {Pozostałych # tygodni bez zmian.} other {Pozostałe # tygodnia bez zmian.}}",
+          "showAll": "Pokaż wszystkie ({count})",
+          "showLess": "Zwiń",
+          "fieldKmPerDay": "Km/dz.",
+          "fieldSaturday": "Sobota",
+          "fieldRate": "€/km",
+          "valueOff": "wył."
         }
       }
     }
@@ -1310,6 +2137,14 @@
     "subtitle": "Przegląd przypisanych przewoźników i ich floty",
     "emptyTitle": "Nie masz przypisanych przewoźników",
     "emptyMessage": "Gdy administrator przypisze do Ciebie przewoźników, pojawią się tutaj.",
+    "search": {
+      "ariaLabel": "Wyszukiwanie przewoźników",
+      "label": "Szukaj przewoźnika po nazwie, loginie lub NIP",
+      "placeholder": "Szukaj: nazwa, login, NIP",
+      "count": "Pokazano {shown} z {total, plural, one {# przewoźnika} other {# przewoźników}}",
+      "noResultsTitle": "Nic nie znaleziono",
+      "noResultsMessage": "Żaden przewoźnik nie pasuje do wyszukiwania. Szukamy po nazwie firmy, loginie i NIP."
+    },
     "totals": {
       "carriers": "Przewoźnicy",
       "vehicles": "Ciągniki",
@@ -1330,7 +2165,7 @@
       "openDetailAria": "Otwórz szczegóły przewoźnika {firma}"
     },
     "card": {
-      "aktywne": "Aktyw.",
+      "aktywne": "Z wyj.",
       "stojace": "Stoj.",
       "nieaktywne": "Dł. stoj.",
       "doUsuniecia": "Do usun.",
@@ -1339,8 +2174,12 @@
     "attention": {
       "title": "Wymaga uwagi",
       "reason": {
-        "incompleteFleet": "Niekompletna flota (brak ciągnika / naczepy / kierowcy)"
-      }
+        "incompleteFleet": "Niekompletna flota (brak ciągnika / naczepy / kierowcy)",
+        "pendingData": "Braki danych",
+        "pendingFleet": "Braki we flocie"
+      },
+      "pendingFleetTitle": "Część ciągników, naczep lub kierowców ma braki danych — tych nie da się wybrać do wyjazdu. Pozostałymi przewoźnik zgłasza wyjazdy normalnie.",
+      "pendingFleetAria": "Braki we flocie: {firma} — pokaż flotę"
     },
     "detail": {
       "backToList": "← Wróć do listy",
@@ -1366,8 +2205,7 @@
       "emptyTitle": "Brak ciągników",
       "emptyMessage": "Ten przewoźnik nie ma jeszcze dodanych ciągników.",
       "columns": {
-        "plate": "Numer rejestracyjny",
-        "side": "Numer boczny",
+        "vehicle": "Ciągnik",
         "type": "Typ",
         "euro": "EURO",
         "adr": "ADR",
@@ -1424,19 +2262,21 @@
         "insurance": "Ubezpieczenie/OCP",
         "license": "Licencja",
         "kreptd": "KREPTD",
-        "other": "Inne"
+        "other": "Inne",
+        "ceidg": "CEIDG",
+        "krs": "KRS",
+        "foreign": "Rejestr zagraniczny",
+        "cabotage_de_insurance": "Ubezpieczenie kabotażowe DE"
       },
       "group": {
         "company": "Dokumenty firmowe",
         "vehicles": "Dokumenty ciągników",
-        "adrVehicles": "ADR ciągników",
         "trailers": "Dokumenty naczep",
         "drivers": "Dokumenty kierowców"
       },
       "type": {
         "gps": "Umowa GPS",
         "agreement": "Porozumienie",
-        "cabotage_de_insurance": "Ubezpieczenie kabotażowe DE",
         "cert_xl": "Certyfikat XL",
         "driverAdr": "Świadectwo ADR kierowcy"
       },
@@ -1446,36 +2286,233 @@
         "trailers": "{count, plural, one {# naczepa} few {# naczepy} many {# naczep} other {# naczepy}}",
         "drivers": "{count, plural, one {# kierowca} few {# kierowców} many {# kierowców} other {# kierowcy}}",
         "summary": "{files} · {entities}",
-        "noFiles": "Brak plików",
-        "adrVehiclesCount": "{count, plural, one {# ciągnik z ADR} few {# ciągniki z ADR} many {# ciągników z ADR} other {# ciągnika z ADR}}",
-        "noAdrVehicles": "Brak ciągników ADR"
+        "noFiles": "Brak plików"
       },
       "columns": {
         "fileName": "Nazwa pliku",
-        "size": "Rozmiar",
         "uploadedAt": "Data przesłania",
         "actions": "Akcje",
         "entityVehicle": "Ciągnik",
         "entityTrailer": "Naczepa",
-        "entityDriver": "Kierowca"
+        "entityDriver": "Kierowca",
+        "expiresAt": "Ważny do",
+        "status": "Status"
       },
       "sheet": {
-        "manageInVehicle": "Zarządzaj w oknie ciągnika.",
-        "manageInTrailer": "Zarządzaj w oknie naczepy.",
-        "manageInDriver": "Zarządzaj w oknie kierowcy.",
-        "uploadHint": "Prześlij dokument dla tej kategorii.",
+        "uploadHint": "Prześlij nowy plik. Plik dodany przez pracownika myfloat jest od razu zatwierdzony.",
+        "uploadHintAddOnly": "Możesz dodać nowy plik — przed zatwierdzeniem sprawdzi go myfloat. Dodanego pliku nie można usunąć ani zastąpić; w razie pomyłki skontaktuj się ze swoim opiekunem.",
+        "uploadHintNoDelete": "Prześlij nowy plik. Plik dodany przez pracownika myfloat jest od razu zatwierdzony; usunąć go może tylko administrator.",
+        "companyByOpiekun": "Dokumenty firmy dodaje Twój opiekun.",
+        "fleetByOpiekun": "Dokumenty floty uzupełnia Twój opiekun.",
         "openAria": "Otwórz listę: {type}"
       },
       "empty": {
         "title": "Brak dokumentów",
         "message": "Nie przesłano jeszcze dokumentów tego typu."
+      },
+      "registry": {
+        "unsetTitle": "Rejestr firmy",
+        "unsetLine": "Nie wybrano rodzaju rejestru",
+        "unsetHintStaff": "Wybierz rodzaj rejestru w danych przewoźnika.",
+        "unsetHintCarrier": "Rodzaj rejestru ustawia Twój opiekun."
+      },
+      "chip": {
+        "pending": "Oczekuje: {count}",
+        "missing": "Brak"
+      },
+      "status": {
+        "pending": "Oczekuje na weryfikację",
+        "rejected": "Odrzucony",
+        "approvedSr": "Zatwierdzony",
+        "reasonLabel": "Powód:"
+      },
+      "expiry": {
+        "none": "brak daty",
+        "edit": "Zmień datę ważności — {fileName}",
+        "inputAria": "Data ważności — {fileName}",
+        "save": "Zapisz datę",
+        "savedToast": "Data ważności zapisana"
+      },
+      "upload": {
+        "pickVehicle": "Wybierz ciągnik",
+        "pickTrailer": "Wybierz naczepę",
+        "pickDriver": "Wybierz kierowcę",
+        "noVehicles": "Brak aktywnych ciągników",
+        "noTrailers": "Brak aktywnych naczep",
+        "noDrivers": "Brak aktywnych kierowców"
+      },
+      "uploadedPendingToast": "Dokument przesłany — czeka na weryfikację",
+      "registryMismatchToast": "Rodzaj rejestru przewoźnika się zmienił — lista została odświeżona.",
+      "deleteMarkWarning": "{kind, select, vehicle {To ostatnia zatwierdzona umowa GPS ciągnika z zamontowanym urządzeniem. Po usunięciu ciągnik dostanie oznaczenie „Do uzupełnienia” i przewoźnik nie wybierze go do wyjazdu, dopóki nowa umowa nie zostanie zatwierdzona.} trailer {To ostatni zatwierdzony certyfikat XL naczepy, która ma certyfikat XL („Jest”). Po usunięciu naczepa dostanie oznaczenie „Do uzupełnienia” i przewoźnik nie wybierze jej do wyjazdu, dopóki nowy certyfikat nie zostanie zatwierdzony.} driver {To ostatnie zatwierdzone świadectwo ADR kierowcy z zaznaczonym ADR. Po usunięciu kierowca dostanie oznaczenie „Do uzupełnienia” i przewoźnik nie wybierze go do wyjazdu, dopóki nowe świadectwo nie zostanie zatwierdzone.} other {Po usunięciu rekord dostanie oznaczenie „Do uzupełnienia”.}}"
+    },
+    "kontrola": {
+      "title": "Kontrola floty",
+      "subtitle": {
+        "opiekun": "Wskaźniki i ciągniki do wyjaśnienia — Twoi przewoźnicy",
+        "admin": "Wskaźniki i ciągniki do wyjaśnienia — wszyscy przewoźnicy"
+      },
+      "strip": {
+        "title": "Kontrola",
+        "meta": "stan na teraz · tydzień {week}",
+        "open": "Otwórz kontrolę",
+        "openShort": "Otwórz",
+        "ariaLabel": "Kontrola floty — podsumowanie",
+        "cellAria": "{label}: {value} — otwórz kontrolę",
+        "cellAlarmAria": "{label}: {value}, poniżej progu {pct} % — otwórz kontrolę"
+      },
+      "metric": {
+        "obsadzenie": "Obsadzenie",
+        "gps": "Ciągniki z GPS",
+        "porozumienie": "Na porozumieniu",
+        "postoj": "Postój > {days, plural, one {# dzień} other {# dni}}",
+        "porPostoj": "Porozumienie — postój > {days, plural, one {# dzień} other {# dni}}",
+        "ponizej": "Dni poniżej progu"
+      },
+      "metricShort": {
+        "obsadzenie": "Obsadz.",
+        "gps": "GPS",
+        "porozumienie": "Poroz.",
+        "postoj": "Postój>{days}",
+        "porPostoj": "Por.>{days}",
+        "ponizej": "Pon. progu"
+      },
+      "groups": {
+        "indicators": "Wskaźniki · stan na teraz",
+        "toExplain": "Do wyjaśnienia"
+      },
+      "tile": {
+        "inRouteSub": "{n} z {total} w trasie",
+        "ofTotal": "{n} z {total}",
+        "ratio": "{n} / {total}",
+        "fleetShare": "{pct} % floty",
+        "threshold": "próg {pct} %",
+        "belowThreshold": "poniżej progu {pct} %",
+        "thresholdShort": "< {pct} %",
+        "freeDevices": "Wolne urządzenia: {n}",
+        "overdue": "{n} po terminie",
+        "weekUnexplained": "{week} · bez wyjaśnienia: {n}",
+        "noData": "brak danych za {week}",
+        "noVehicles": "brak ciągników",
+        "sortAria": "{label} {value} — sortuj przewoźników według tego wskaźnika",
+        "sortAlarmAria": "{label} {value}, poniżej progu {pct} % — sortuj przewoźników według tego wskaźnika",
+        "sectionAria": "{label}: {value} — przejdź do listy"
+      },
+      "filters": {
+        "search": "Szukaj: nr rej., nr boczny, przewoźnik",
+        "carrier": "Przewoźnik",
+        "carrierAll": "Wszyscy przewoźnicy",
+        "planista": "Planista",
+        "planistaAll": "Wszyscy planiści",
+        "noPlanista": "Bez planisty",
+        "opiekun": "Opiekun",
+        "opiekunAll": "Wszyscy opiekunowie",
+        "noOpiekun": "Bez opiekuna",
+        "clear": "Wyczyść filtry",
+        "ariaLabel": "Filtry kontroli",
+        "unknownCleared": "{count, plural, one {Wyczyszczono filtr spoza listy} other {Wyczyszczono filtry spoza listy}}: {filters}."
+      },
+      "section": {
+        "ponizej": {
+          "title": "Dni poniżej progu",
+          "sub": "< {km} km w dniu gwarancyjnym",
+          "planners": "Planiści:",
+          "chip": "{name} · {count}",
+          "onlyUnexplained": "Tylko bez wyjaśnienia",
+          "notFilled": "Weryfikator nie uzupełnił jeszcze przebiegów za tydzień {week}.",
+          "allClear": "Brak dni poniżej progu w tym tygodniu"
+        },
+        "porPostoj": {
+          "title": "Porozumienie — postój > {days, plural, one {# dzień} other {# dni}}",
+          "boardLink": "Tablica porozumień",
+          "allClear": "Brak ciągników na porozumieniu stojących ponad {days, plural, one {# dzień} other {# dni}}"
+        },
+        "postoj": {
+          "title": "Postój > {days, plural, one {# dzień} other {# dni}}",
+          "allClear": "Brak ciągników stojących ponad {days, plural, one {# dzień} other {# dni}}"
+        },
+        "planners": {
+          "title": "Planiści — tydzień {week}",
+          "allClear": "Żaden planista nie ma dni poniżej progu w tym tygodniu"
+        },
+        "compare": {
+          "title": "Przewoźnicy — porównanie"
+        },
+        "countAria": "{count, plural, one {# pozycja} few {# pozycje} many {# pozycji} other {# pozycji}}",
+        "sort": "Sortuj",
+        "sortOptionAsc": "{column} — rosnąco",
+        "sortOptionDesc": "{column} — malejąco",
+        "filteredEmptyTitle": "Brak wyników",
+        "filteredEmptyMessage": "Żadna pozycja nie pasuje do wybranych filtrów."
+      },
+      "col": {
+        "vehicle": "Pojazd",
+        "day": "Dzień",
+        "carrier": "Przewoźnik",
+        "planista": "Planista",
+        "opiekun": "Opiekun",
+        "km": "Km",
+        "explanation": "Wyjaśnienie",
+        "postoj": "Postój",
+        "lastReturn": "Ostatni zjazd",
+        "deadline": "Termin",
+        "left": "Pozostało",
+        "status": "Status",
+        "vehicles": "Ciągniki",
+        "daysBelow": "Dni poniżej progu",
+        "unexplained": "Bez wyjaśnienia",
+        "obsadzenie": "Obsadzenie",
+        "gps": "GPS",
+        "porozumienie": "Porozumienie",
+        "ponizej": "Poniżej progu",
+        "porPostoj": "Por. postój"
+      },
+      "value": {
+        "days": "{n, plural, one {# dzień} other {# dni}}",
+        "pct": "{pct} %",
+        "explained": "Wyjaśnione",
+        "unexplained": "Brak",
+        "unexplainedShort": "{n} bez wyj.",
+        "onAgreementSr": "na porozumieniu",
+        "overdueTitle": "w tym {n} po terminie",
+        "noPlanista": "Bez planisty",
+        "noOpiekun": "—",
+        "vehiclesCount": "Ciągniki: {n}",
+        "km": "{km} km"
+      },
+      "row": {
+        "ponizejAria": "{vehicle}, {day}: {km} km — otwórz przebieg miesiąca",
+        "porPostojAria": "{vehicle} ({carrier}) — otwórz porozumienia przewoźnika",
+        "postojAria": "{vehicle} ({carrier}) — otwórz ciągnik u przewoźnika"
+      },
+      "compare": {
+        "listAria": "{carrier}, {label}: {value} — otwórz ciągniki poza wskaźnikiem",
+        "sectionAria": "{carrier}, {label}: {value} — filtruj przewoźnika i przejdź do listy"
+      },
+      "planners": {
+        "filterAria": "Filtruj według planisty: {name}"
       }
+    },
+    "archived": {
+      "backToArchive": "Wróć do archiwum",
+      "bannerBy": "Zarchiwizowano {date} przez {name}",
+      "bannerNoActor": "Zarchiwizowano {date}",
+      "reasonLabel": "Powód:",
+      "bannerNote": "Przewoźnik i jego flota są ukryci w listach, alertach i raportach, konto jest zamknięte. Dane są tylko do odczytu.",
+      "tabs": {
+        "company": "Dane firmy",
+        "claims": "Wnioski"
+      },
+      "statusAfterRestore": "Status po przywróceniu",
+      "emptyVehicles": "Z przewoźnikiem nie zarchiwizowano żadnego ciągnika.",
+      "emptyDrivers": "Z przewoźnikiem nie zarchiwizowano żadnego kierowcy.",
+      "emptyTrailers": "Z przewoźnikiem nie zarchiwizowano żadnej naczepy.",
+      "claimsEmpty": "Przewoźnik nie ma wniosków."
     }
   },
   "planista": {
     "title": "Panel planisty",
     "subtitle": "Przegląd planowanej floty — ciągniki, kierowcy i naczepy",
-    "readOnlyBanner": "Dane są tylko do podglądu — edytuje administrator.",
+    "readOnlyBanner": "Dane floty edytuje opiekun przewoźnika. Ciągnik możesz przekazać innemu planiście wnioskiem w zakładce „Moje wnioski”.",
     "tabs": {
       "ariaLabel": "Sekcje floty planisty",
       "vehicles": "Ciągniki",
@@ -1487,8 +2524,7 @@
       "emptyTitle": "Brak ciągników",
       "emptyMessage": "Do tego planisty nie przypisano żadnych ciągników.",
       "columns": {
-        "plate": "Nr rej.",
-        "side": "Nr boczny",
+        "vehicle": "Ciągnik",
         "type": "Typ",
         "euro": "EURO",
         "adr": "ADR",
@@ -1536,6 +2572,13 @@
         "period": "Okres",
         "status": "Status"
       }
+    },
+    "nav": {
+      "ariaLabel": "Sekcje panelu planisty",
+      "fleet": "Flota",
+      "myTransfers": "Moje wnioski",
+      "approvals": "Do zatwierdzenia",
+      "approvalsBadge": "{count, plural, one {# wniosek czeka na decyzję} few {# wnioski czekają na decyzję} many {# wniosków czeka na decyzję} other {# wniosku czeka na decyzję}}"
     }
   },
   "dyspozytor": {
@@ -1562,8 +2605,7 @@
       "emptyTitle": "Brak ciągników",
       "emptyMessage": "Do tego dyspozytora nie przypisano żadnych ciągników.",
       "columns": {
-        "plate": "Nr rej.",
-        "side": "Nr boczny",
+        "vehicle": "Ciągnik",
         "type": "Typ",
         "euro": "EURO",
         "adr": "ADR",
@@ -1607,11 +2649,62 @@
   "carrier": {
     "tabs": {
       "ariaLabel": "Sekcje przewoźnika",
+      "start": "Start",
       "claims": "Wnioski",
-      "newClaim": "Nowy",
       "fleet": "Flota",
       "delegations": "Wyjazdy",
-      "porozumienie": "Porozumienie"
+      "porozumienie": "Porozumienie",
+      "company": "Moja firma",
+      "documents": "Dokumenty"
+    },
+    "nav": {
+      "more": "Więcej",
+      "moreAria": "Więcej sekcji",
+      "moreAriaCount": "Więcej sekcji, {count} pilnych"
+    },
+    "start": {
+      "title": "Start",
+      "attention": {
+        "title": "Wymaga uwagi",
+        "empty": "Wszystko w porządku — nic nie czeka na Twoją reakcję.",
+        "companyPending": "Dane firmy czekają na uzupełnienie w myfloat — do tego czasu nie zgłosisz wyjazdu ani wniosku.",
+        "violated": "{vehicle}: minął termin wyjazdu ({date})",
+        "dueSoon": "{vehicle}: zgłoś wyjazd do {date}",
+        "returnOverdue": "{vehicle}: planowany powrót {date} minął",
+        "claimable": "{vehicle}: wyjazd {from} – {to} bez wniosku",
+        "fleetPending": "{count, plural, one {# pozycja floty czeka} few {# pozycje floty czekają} many {# pozycji floty czeka} other {# pozycji floty czeka}} na uzupełnienie danych w myfloat",
+        "docsExpiring": "{count, plural, one {# dokument wygasa} few {# dokumenty wygasają} many {# dokumentów wygasa} other {# dokumentu wygasa}} wkrótce",
+        "docsExpired": "{count, plural, one {# dokument wygasł} few {# dokumenty wygasły} many {# dokumentów wygasło} other {# dokumentu wygasło}}",
+        "reportTrip": "Zgłoś wyjazd",
+        "fileClaim": "Złóż wniosek",
+        "view": "Zobacz",
+        "more": "+ {count} więcej"
+      },
+      "inTransit": {
+        "title": "Teraz w trasie",
+        "meta": "od {date} · powrót {planned}",
+        "empty": "Żaden ciągnik nie jest teraz w trasie.",
+        "all": "Wszystkie w trasie ({count})"
+      },
+      "claims": {
+        "title": "Wnioski",
+        "all": "Wszystkie wnioski"
+      },
+      "preview": {
+        "title": "Podgląd panelu przewoźnika",
+        "message": "Twoje konto nie należy do firmy przewoźnika, więc ten ekran nie ma czego pokazać. Pozostałe zakładki działają jak dotąd."
+      }
+    },
+    "opiekun": {
+      "title": "Twój opiekun",
+      "writeEmail": "Napisz e-mail",
+      "mailSubject": "MAGGuarantee — {company}",
+      "contact": "Skontaktuj się z opiekunem"
+    },
+    "documents": {
+      "title": "Dokumenty",
+      "subtitleAdd": "Dokumenty Twojej firmy i floty. Możesz dodawać nowe pliki — każdy przesłany plik czeka na weryfikację przez myfloat.",
+      "subtitleRead": "Dokumenty Twojej firmy i floty — tylko do podglądu."
     },
     "fleetTabs": {
       "ariaLabel": "Sekcje floty",
@@ -1625,7 +2718,7 @@
       "submit": "Złóż wniosek",
       "submitting": "Wysyłanie…",
       "backToList": "Wróć do listy",
-      "searchPlaceholder": "Szukaj numeru zgłoszenia",
+      "searchPlaceholder": "Szukaj: numer, ciągnik, zlecenie",
       "filterByStatus": "Filtruj po statusie",
       "filterByVehicle": "Filtruj po pojeździe",
       "allStatuses": "Wszystkie statusy",
@@ -1652,35 +2745,27 @@
         "kmGuaranteed": "Km gwarantowane",
         "payment": "Dopłata gwarancyjna",
         "submitReklamacja": "Złóż reklamację",
-        "monthlyBreakdown": "Podział na miesiące",
+        "weeklyBreakdown": "Podział na tygodnie",
         "details": "Szczegóły",
-        "amountRequested": "Kwota wnioskowana",
-        "amountApproved": "Kwota zatwierdzona",
-        "totalPaid": "Wypłacono łącznie",
         "orderNumber": "Numer zlecenia",
         "orderDate": "Data zlecenia",
-        "comment": "Komentarz",
-        "moneyLabelApproved": "kwota zatwierdzona",
-        "moneyLabelCalc": "kalkulacja",
-        "moneyLabelTotalPaid": "wypłacono łącznie",
-        "totalBreakdown": "w tym decyzja: {approved} € · reklamacja: {reklamacja} €",
-        "moneyRequested": "Wnioskowano",
-        "moneyAfterVerification": "Po weryfikacji",
+        "comment": "Twój komentarz",
+        "decisionCommentAccepted": "Uzasadnienie myfloat",
+        "decisionCommentRejected": "Powód odrzucenia",
         "vehiclePlate": "Ciągnik",
         "submittedAt": "Data zgłoszenia",
-        "decidedAt": "Data decyzji",
         "reklamacjaOutcome": {
           "title": "Reklamacja",
           "bannerPending": "Reklamacja została zgłoszona i czeka na rozpatrzenie.",
-          "bannerUznana": "Reklamacja uznana — kwota {amount} € zostanie wypłacona.",
+          "bannerUznana": "Reklamacja uznana.",
           "bannerOdrzucona": "Reklamacja odrzucona.",
-          "amount": "Kwota reklamacji",
           "submittedAt": "Data zgłoszenia",
           "text": "Treść reklamacji",
           "orderNumber": "Nr zlecenia",
           "decidedAt": "Data rozpatrzenia",
           "response": "Odpowiedź myfloat"
-        }
+        },
+        "howWeCount": "Jak liczymy"
       },
       "form": {
         "sectionVehicleAndDriver": "Ciągnik i kierowca",
@@ -1716,17 +2801,107 @@
       "wyjazdPicker": {
         "section": "Wyjazd",
         "label": "Wybierz wyjazd",
-        "help": "Wniosek można złożyć tylko do zakończonego wyjazdu (oznaczonego jako „zjechał”), który nie ma jeszcze wniosku.",
+        "help": "Wniosek można złożyć tylko do zakończonego wyjazdu („Zjechał”), który nie ma jeszcze wniosku. Wyjazdy bez gwarancji są na liście, ale nie można ich wybrać.",
         "placeholder": "— wybierz wyjazd —",
-        "loading": "Wczytywanie wyjazdów…",
-        "empty": "Brak wyjazdów, do których można złożyć wniosek. Wniosek można złożyć po oznaczeniu ciągnika jako „zjechał”.",
         "selectedStatus": "Status wybranego wyjazdu:",
-        "noGuaranteeMarker": "(bez gwarancji)"
+        "groupEligible": "Można złożyć wniosek",
+        "groupIneligible": "Bez gwarancji — nie można złożyć wniosku",
+        "ineligibleMarker": "bez gwarancji: {reason}",
+        "reason": {
+          "notGuaranteed": "brak porozumienia w chwili wyjazdu",
+          "noGps": "bez GPS w chwili wyjazdu",
+          "lateNotice": "zgłoszony < {hours} h przed wyjazdem"
+        }
       },
       "noGuarantee": {
-        "title": "Ten samochód nie jest objęty gwarancją",
-        "message": "Nie możesz złożyć wniosku dla tego samochodu. W sprawie objęcia go gwarancją skontaktuj się ze swoim opiekunem.",
-        "toast": "Ten samochód nie jest objęty gwarancją — wniosek nie został złożony."
+        "title": "Wyjazd bez porozumienia — bez gwarancji",
+        "message": "W chwili wyjazdu ciągnik nie był na porozumieniu — ten wyjazd nie jest objęty gwarancją. Porozumienie zawarte po wyjeździe tego nie zmienia. Jeśli uważasz, że to pomyłka, skontaktuj się ze swoim opiekunem.",
+        "toast": "Wyjazd bez porozumienia — wniosek nie został złożony."
+      },
+      "noGps": {
+        "title": "Wyjazd bez GPS — bez gwarancji",
+        "message": "W chwili wyjazdu w ciągniku nie było urządzenia GPS. Zgodnie z porozumieniem (§3.5) taki wyjazd nie jest objęty gwarancją.",
+        "toast": "Wyjazd bez GPS — wniosek nie został złożony."
+      },
+      "lateNotice": {
+        "title": "Wyjazd zgłoszony za późno — bez gwarancji",
+        "message": "Wyjazd zgłoszono mniej niż {hours} h przed jego rozpoczęciem. Zgodnie z porozumieniem (§3.4) taki wyjazd nie jest objęty gwarancją.",
+        "toast": "Wyjazd zgłoszony za późno — wniosek nie został złożony."
+      },
+      "dataIncomplete": {
+        "title": "Nie można złożyć wniosku",
+        "message": "Złożenie wniosku dla tego wyjazdu nie jest możliwe, ponieważ nie wszystkie wymagane dane są uzupełnione w systemie. Skontaktuj się ze swoim opiekunem, aby uzupełnić brakujące informacje.",
+        "toast": "Nie można złożyć — skontaktuj się ze swoim opiekunem."
+      },
+      "periodLabel": "Okres wniosku",
+      "sort": {
+        "label": "Sortuj",
+        "newest": "Najnowsze",
+        "oldest": "Najstarsze"
+      },
+      "kmLine": "Przebieg {mileage} km · gwarancja {guaranteed} km",
+      "viewTrip": "Zobacz wyjazd",
+      "summary": {
+        "awaitingDecision": "Czekają na decyzję",
+        "awaitingDecisionTitle": "Suma kwot wyliczonych dla wniosków w weryfikacji i czekających na autoryzację",
+        "awaitingAuthorisation": "w tym {count} czeka na autoryzację",
+        "acceptedMonth": "Zaakceptowane — {month}",
+        "acceptedMonthTitle": "Suma kwot zatwierdzonych w decyzjach z bieżącego miesiąca",
+        "count": "{count, plural, one {# wniosek} few {# wnioski} many {# wniosków} other {# wniosku}}"
+      },
+      "newEmpty": {
+        "noTripsTitle": "Brak wyjazdów, do których można złożyć wniosek",
+        "noTripsMessage": "Wniosek składasz do zakończonego wyjazdu (status „Zjechał”), który nie ma jeszcze wniosku. Gdy ciągnik wróci z trasy, wyjazd pojawi się tutaj.",
+        "allIneligibleTitle": "Żaden zakończony wyjazd nie jest objęty gwarancją",
+        "allIneligibleMessage": "Powód widać przy każdym wyjeździe w zakładce „Wyjazdy” — w kolumnie „Wniosek”.",
+        "goToTrips": "Przejdź do wyjazdów",
+        "preselectIneligible": "Wybrany wyjazd nie kwalifikuje się do wniosku: {reason}"
+      },
+      "exportCsv": "Pobierz CSV",
+      "exportError": "Nie udało się pobrać pliku. Spróbuj ponownie.",
+      "history": {
+        "title": "Historia wniosku",
+        "submitted": "Złożony",
+        "verification": "Weryfikacja",
+        "inProgress": "w toku",
+        "authorisation": "Autoryzacja",
+        "decision": "Decyzja",
+        "accepted": "Zaakceptowany",
+        "rejected": "Odrzucony",
+        "pending": "— oczekuje",
+        "reklamacja": "Reklamacja",
+        "reklamacjaDecision": "Decyzja w reklamacji",
+        "reklamacjaUpheld": "Reklamacja uznana",
+        "reklamacjaRejected": "Reklamacja odrzucona"
+      },
+      "amounts": {
+        "title": "Kwoty wniosku",
+        "requested": "Wnioskowano",
+        "afterVerification": "Po weryfikacji",
+        "approved": "Zatwierdzono",
+        "reklamacja": "Kwota reklamacji",
+        "approvedInReklamacja": "Zatwierdzono w reklamacji",
+        "total": "Razem zatwierdzono"
+      },
+      "csv": {
+        "number": "Numer",
+        "vehicle": "Ciągnik",
+        "periodFrom": "Okres od",
+        "periodTo": "Okres do",
+        "mileage": "Przebieg km",
+        "guarantee": "Gwarancja km",
+        "status": "Status",
+        "amountRequested": "Kwota wnioskowana EUR",
+        "amountAfterVerification": "Kwota po weryfikacji EUR",
+        "amountApproved": "Kwota zatwierdzona EUR",
+        "reklamacjaAmount": "Reklamacja EUR",
+        "reklamacjaResult": "Reklamacja — wynik",
+        "reklamacjaResultPending": "w toku",
+        "reklamacjaResultUpheld": "uznana",
+        "reklamacjaResultRejected": "odrzucona",
+        "total": "Razem zatwierdzono EUR",
+        "submittedAt": "Data złożenia",
+        "decidedAt": "Data decyzji"
       }
     },
     "preview": {
@@ -1744,13 +2919,14 @@
       "paymentEur": "Dopłata gwarancyjna (EUR)"
     },
     "breakdown": {
-      "month": "Miesiąc",
+      "week": "Tydzień",
       "workingDays": "Dni rob.",
       "kmPerDay": "Km/dz.",
+      "saturday": "Sob.",
       "ratePerKm": "€/km",
-      "kmInMonth": "Km/mc",
-      "saturdays": "Soboty",
-      "saturdaysDetail": "{count} × {perSaturday} = {total} km",
+      "kmInWeek": "Km/tydz.",
+      "saturdayNoneTitle": "Brak gwarancji sobotniej w tym tygodniu",
+      "saturdayNotCountedTitle": "Sobota z gwarancją, ale niezaliczona — poza okresem wniosku albo dzień wyłączony.",
       "empty": "Brak danych do podziału",
       "totalKmGuaranteed": "Razem (km gwarant.)",
       "excludedDays": "Dni wyłączone (święta / zakaz UE)",
@@ -1765,7 +2941,24 @@
       "boundarySingle": "Dzień okresu",
       "boundaryCounted": "{value} dnia",
       "boundaryExcluded": "{value} dnia · nie zaliczony",
-      "boundaryHint": "Dni graniczne liczone są proporcjonalnie do godzin wyjazdu i powrotu."
+      "boundaryHint": "Dni graniczne liczone są proporcjonalnie do godzin wyjazdu i powrotu.",
+      "guaranteeDisabled": "Gwarancja wyłączona",
+      "guaranteeSaturdayOnly": "Tylko sobota",
+      "guaranteeDisabledShort": "Wyłączona",
+      "guaranteeSaturdayOnlyShort": "Tylko sob.",
+      "rateNoneTitle": "Brak stawki — gwarancja wyłączona w tym tygodniu",
+      "mixedPeriodNotice": "Okres obejmuje {count, plural, one {tydzień bez gwarancji} few {tygodnie bez gwarancji} many {tygodni bez gwarancji} other {tygodnia bez gwarancji}}. Dopłata zależy wtedy od przebiegu pojazdu w dniach objętych gwarancją, a nie od łącznego przebiegu podanego we wniosku. <b>Ostateczną kwotę ustala się po weryfikacji wniosku.</b>",
+      "boardNotice": "Okres obejmuje {count, plural, one {tydzień bez gwarancji} few {tygodnie bez gwarancji} many {tygodni bez gwarancji} other {tygodnia bez gwarancji}}. Dopłatę liczy się z tablicy km weryfikatora — tylko z dni w tygodniach z gwarancją. <b>Przebieg podany przez przewoźnika nie wpływa na kwotę — służy tylko do porównania.</b>",
+      "boardKm": "Km wg weryfikatora",
+      "boardDays": "Wpisane dni",
+      "boardDaysValue": "{filled} z {required}",
+      "boardSaturdaysValue": "{filled} z {required} sob.",
+      "boardDaysMissingSr": "brak danych za {count, plural, one {# dzień} few {# dni} many {# dni} other {# dni}}",
+      "boardOffTitle": "Nie liczy się — gwarancja wyłączona w tym tygodniu",
+      "total": "Razem",
+      "boardTotalKm": "Razem (km wg weryfikatora)",
+      "allDisabledTitle": "Brak gwarancji w tym okresie",
+      "allDisabledBody": "Dla wszystkich tygodni tego okresu gwarancja przebiegu jest wyłączona, dlatego wniosek nie generuje dopłaty. Skontaktuj się z opiekunem, jeśli to pomyłka."
     },
     "reklamacja": {
       "sheetTitle": "Złóż reklamację",
@@ -1780,12 +2973,12 @@
       "fieldText": "Treść reklamacji",
       "fieldTextHint": "Opisz powód reklamacji — maksymalnie 4000 znaków.",
       "fieldAmount": "Kwota reklamacji (EUR)",
-      "maxHint": "Maksymalnie: {max} € — kwota wnioskowana ({requested} €) minus wypłacona ({paid} €).",
-      "maxHintRejected": "Maksymalnie: {max} € — cała kwota wnioskowana (wniosek został odrzucony, nic nie wypłacono).",
+      "maxHint": "Maksymalnie: {max} € — kwota wnioskowana ({requested} €) minus zatwierdzona ({paid} €).",
+      "maxHintRejected": "Maksymalnie: {max} € — cała kwota wnioskowana (wniosek został odrzucony, nic nie zatwierdzono).",
       "deadlinePassed": "Termin reklamacji upłynął (48 godzin od decyzji).",
-      "noDelta": "Reklamacja nie jest możliwa — wypłacona kwota pokrywa całą kwotę wnioskowaną.",
+      "noDelta": "Reklamacja nie jest możliwa — zatwierdzona kwota pokrywa całą kwotę wnioskowaną.",
       "noDeltaZero": "Reklamacja nie jest możliwa — wniosek nie zawierał kwoty do wypłaty.",
-      "noDeltaTitle": "Reklamacja dotyczy niewypłaconej różnicy; w tym wniosku różnicy nie ma (wnioskowano {requested} €, wypłacono {paid} €).",
+      "noDeltaTitle": "Reklamacja dotyczy niezatwierdzonej różnicy; w tym wniosku różnicy nie ma (wnioskowano {requested} €, zatwierdzono {paid} €).",
       "submit": "Wyślij reklamację",
       "submitting": "Wysyłanie…",
       "submittedToast": "Reklamacja wysłana",
@@ -1793,8 +2986,13 @@
       "errorAlreadySubmitted": "Reklamacja do tego wniosku została już złożona.",
       "errorNotDecided": "Wniosek nie został jeszcze rozpatrzony — reklamację można złożyć po decyzji.",
       "errorWindowExpired": "Termin reklamacji upłynął (48 godzin od decyzji).",
-      "errorNoDelta": "Reklamacja nie jest możliwa — wypłacona kwota pokrywa całą kwotę wnioskowaną.",
+      "errorNoDelta": "Reklamacja nie jest możliwa — zatwierdzona kwota pokrywa całą kwotę wnioskowaną.",
       "errorExceedsCap": "Kwota reklamacji nie może przekroczyć {max} €.",
+      "dataIncomplete": {
+        "title": "Nie można złożyć reklamacji",
+        "message": "Złożenie reklamacji nie jest możliwe, ponieważ nie wszystkie wymagane dane są uzupełnione w systemie. Skontaktuj się ze swoim opiekunem, aby uzupełnić brakujące informacje.",
+        "toast": "Nie można złożyć — skontaktuj się ze swoim opiekunem."
+      },
       "countdownExpired": "Termin reklamacji upłynął",
       "countdownRemainingLabel": "Pozostało:"
     },
@@ -1810,7 +3008,7 @@
       "emptyMessage": "Zarejestruj pierwszy wyjazd.",
       "emptyFiltered": {
         "title": "Brak wyników",
-        "message": "Brak wyjazdów o wybranym statusie."
+        "message": "Brak wyjazdów spełniających wybrane filtry."
       },
       "columns": {
         "vehicle": "Ciągnik",
@@ -1818,7 +3016,8 @@
         "departure": "Wyjazd",
         "plannedReturn": "Planowany powrót",
         "status": "Status",
-        "actions": "Akcje"
+        "actions": "Akcje",
+        "claim": "Wniosek"
       },
       "cancel": "Anuluj",
       "cancelAriaLabel": "Anuluj wyjazd",
@@ -1852,7 +3051,16 @@
         "verifiedBy": "Zweryfikowany przez",
         "verifiedAt": "Zweryfikowany",
         "notes": "Notatki",
-        "comment": "Komentarz"
+        "comment": "Komentarz",
+        "lateNoticeWarning": "Zgłoszenie mniej niż {hours} h przed wyjazdem — ten wyjazd nie będzie objęty gwarancją.",
+        "noGpsWarning": "Ciągnik bez GPS — wyjazd nie będzie objęty gwarancją.",
+        "noGpsHint": "Liczy się urządzenie zamontowane w chwili wyjazdu. W sprawie montażu skontaktuj się z opiekunem.",
+        "activeConflict": "Ten ciągnik ma już aktywny wyjazd. Aby zgłosić inny termin, anuluj tamten na liście wyjazdów.",
+        "activeConflictLink": "Przejdź do wyjazdów",
+        "vehicleAwaitingReason": "czeka na przypisanie",
+        "someAwaitingHint": "Ciągniki oznaczone „czeka na przypisanie” będą dostępne po przypisaniu w myfloat. Skontaktuj się z opiekunem.",
+        "recordUnavailableReason": "czeka na uzupełnienie danych w myfloat",
+        "someUnavailableHint": "{kind, select, vehicle {Ciągniki oznaczone „czeka na uzupełnienie danych w myfloat” będą dostępne} trailer {Naczepy oznaczone „czeka na uzupełnienie danych w myfloat” będą dostępne} driver {Kierowcy oznaczeni „czeka na uzupełnienie danych w myfloat” będą dostępni} other {Pozycje oznaczone „czeka na uzupełnienie danych w myfloat” będą dostępne}} po uzupełnieniu danych. Skontaktuj się z opiekunem."
       },
       "sections": {
         "vehicleAndDriver": "Ciągnik i kierowca",
@@ -1860,7 +3068,8 @@
         "return": "Powrót",
         "audit": "Historia statusu",
         "notes": "Notatki",
-        "route": "Trasa"
+        "route": "Trasa",
+        "guarantee": "Gwarancja i terminy"
       },
       "audit": {
         "registeredBy": "Zgłoszony przez",
@@ -1868,19 +3077,28 @@
         "readiedCaption": "akceptacja ładunku",
         "confirmedInTransit": "Potwierdzony w trasie",
         "spedOrderNumber": "Nr zlecenia ze spedu",
-        "pending": "— oczekuje"
+        "pending": "— oczekuje",
+        "autoCancelled": "Anulowany automatycznie",
+        "cancelledBy": "Anulowany przez",
+        "restoredBy": "Przywrócony przez",
+        "system": "System"
       },
       "status": {
         "zgloszony": "Zgłoszony",
         "gotowy": "Załadowany",
         "w_trasie": "W trasie",
         "zjechal": "Zjechał",
-        "anulowany": "Anulowany"
+        "anulowany": "Anulowany",
+        "anulowanyAuto": "Anulowany automatycznie"
       },
       "blocked": {
         "title": "Nie można zarejestrować wyjazdu",
         "message": "Rejestracja wyjazdu nie jest możliwa, ponieważ nie wszystkie wymagane dane są uzupełnione w systemie. Skontaktuj się ze swoim opiekunem, aby uzupełnić brakujące informacje.",
         "toast": "Nie można zarejestrować wyjazdu — skontaktuj się ze swoim opiekunem."
+      },
+      "awaiting": {
+        "title": "Ciągniki czekają na przypisanie",
+        "message": "Wszystkie Twoje ciągniki czekają na przypisanie w myfloat — wyjazd będzie można zgłosić po przypisaniu. Skontaktuj się z opiekunem."
       },
       "routeCard": {
         "aria": "Trasa wyjazdu z {from} do {to}",
@@ -1894,19 +3112,79 @@
         "postalPrefix": "kod:"
       },
       "strip": {
-        "trailer": "Naczepa {plate}"
-      }
+        "trailer": "Naczepa {plate}",
+        "gps": "GPS {number}"
+      },
+      "flags": {
+        "lateNotice": "< {hours} h",
+        "lateNoticeTitle": "Zgłoszony {notice} h przed wyjazdem (wymagane {hours} h) — bez gwarancji",
+        "noGps": "Bez GPS",
+        "noGpsTitle": "W chwili wyjazdu w ciągniku nie było urządzenia GPS — bez gwarancji",
+        "pastBreak": "Po terminie przerwy",
+        "pastBreakTitle": "Termin przerwy {deadline} · plan. {planned} · fakt. {actual}",
+        "restored": "Przywrócony",
+        "restoredTitle": "Przywrócony {date} — nie zostanie anulowany automatycznie",
+        "autoCancelledTitle": "Pozostał „Zgłoszony” dłużej niż 1 dzień roboczy po {date} — anulowany {cancelledAt}",
+        "returnOverdue": "Powrót opóźniony",
+        "returnOverdueTitle": "Planowany powrót {date} minął, a wyjazd nadal ma status „W trasie”. Jeśli ciągnik już wrócił, myfloat jeszcze nie odnotował zjazdu."
+      },
+      "notice": {
+        "autoCancelled": "Anulowany automatycznie {cancelledAt}: do końca następnego dnia roboczego po zgłoszonej dacie ({date}) pozostał w statusie „Zgłoszony”.",
+        "autoCancelledCarrier": "Jeśli to pomyłka, skontaktuj się z opiekunem.",
+        "autoCancelledAdmin": "Możesz go przywrócić — nie zostanie wtedy ponownie anulowany automatycznie.",
+        "restored": "Przywrócony {date} ({name}) — nie zostanie anulowany automatycznie.",
+        "lateNotice": "Zgłoszony {notice} h przed wyjazdem — porozumienie wymaga co najmniej {hours} h. Wyjazd nie jest objęty gwarancją.",
+        "noGps": "W chwili wyjazdu w ciągniku nie było urządzenia GPS. Wyjazd nie jest objęty gwarancją.",
+        "pastBreakPlanOk": "Zgłoszony w terminie przerwy ({deadline}), ale faktycznie ruszył {actual} — po terminie.",
+        "pastBreakPlanLate": "Zgłoszony na {planned} — po terminie przerwy ({deadline}); faktycznie ruszył {actual}.",
+        "pastBreakNote": "Informacja — decyzję podejmują osoby odpowiedzialne."
+      },
+      "restore": {
+        "action": "Przywróć",
+        "title": "Przywrócić wyjazd?",
+        "description": "Wyjazd {vehicle} z {date} wróci do statusu „Zgłoszony”.",
+        "noAutoCancel": "Nie zostanie już anulowany automatycznie — nawet jeśli znowu nie wyruszy w terminie.",
+        "datesKept": "Data wyjazdu i data zgłoszenia się nie zmieniają — reguła 48 h liczy się od pierwotnego zgłoszenia.",
+        "departurePast": "Zgłoszony dzień wyjazdu ({date}) już minął.",
+        "planner": "Planista wyjazdu: {name} (obecny planista ciągnika).",
+        "mail": "Przewoźnik, opiekun i planista dostaną e-mail.",
+        "back": "Wróć",
+        "confirm": "Przywróć wyjazd",
+        "pending": "Przywracanie…",
+        "toast": "Wyjazd przywrócony — nie zostanie anulowany automatycznie",
+        "errorActive": "Nie można przywrócić: ciągnik {vehicle} ma już inny aktywny wyjazd. Najpierw trzeba go anulować albo zakończyć.",
+        "errorVehicle": "Nie można przywrócić: ciągnik {vehicle} lub przewoźnik jest nieaktywny albo usunięty.",
+        "errorAwaiting": "Nie można przywrócić: ciągnik {vehicle} nie ma {missing, select, planner {planisty} team {zespołu} both {planisty ani zespołu} other {planisty lub zespołu}}. Uzupełnij przypisanie w edycji ciągnika.",
+        "errorStale": "Tego wyjazdu nie można już przywrócić — dane się zmieniły. Odśwież listę.",
+        "errorToast": "Nie udało się przywrócić wyjazdu"
+      },
+      "registeredLateToast": "Wyjazd zarejestrowany — bez gwarancji (zgłoszenie mniej niż {hours} h przed wyjazdem)",
+      "unavailable": {
+        "title": "Nie można teraz zgłosić wyjazdu",
+        "message": "Do wyjazdu potrzebne są ciągnik, naczepa i kierowca. Teraz nie masz dostępnych: {list}. {assignment, select, yes {Czekają na uzupełnienie danych lub przypisanie w myfloat} other {Czekają na uzupełnienie danych w myfloat}} — wyjazd zgłosisz, gdy będą dostępne. Skontaktuj się z opiekunem.",
+        "kinds": {
+          "vehicle": "ciągników",
+          "trailer": "naczep",
+          "driver": "kierowców"
+        }
+      },
+      "searchPlaceholder": "Szukaj: ciągnik, nr boczny, kierowca",
+      "periodLabel": "Okres wyjazdu",
+      "claim": {
+        "file": "Złóż wniosek",
+        "noGuarantee": "Bez gwarancji",
+        "none": "Brak wniosku",
+        "openAria": "Otwórz wniosek {nr}"
+      },
+      "rowAria": "Szczegóły wyjazdu: {vehicle}, {date}"
     },
     "fleet": {
       "vehicles": {
         "title": "Ciągniki",
-        "contactOpiekun": "Skontaktuj się z opiekunem",
-        "contactOpiekunSubject": "Zmiana danych ciągnika",
         "emptyTitle": "Brak ciągników",
         "emptyMessage": "Skontaktuj się z opiekunem, aby dodać ciągnik.",
         "columns": {
-          "plate": "Numer rejestracyjny",
-          "side": "Numer boczny",
+          "vehicle": "Ciągnik",
           "type": "Typ",
           "status": "Status",
           "euro": "EURO",
@@ -1915,12 +3193,15 @@
           "it": "IT",
           "fr": "FR",
           "lastDroveAt": "Ostatni przejazd"
+        },
+        "searchPlaceholder": "Szukaj: nr rej., nr boczny",
+        "emptyFiltered": {
+          "title": "Brak wyników",
+          "message": "Brak ciągników spełniających wyszukiwanie."
         }
       },
       "drivers": {
         "title": "Kierowcy",
-        "contactOpiekun": "Skontaktuj się z opiekunem",
-        "contactOpiekunSubject": "Zmiana danych kierowcy",
         "searchPlaceholder": "Szukaj imienia / nazwiska",
         "emptyTitle": "Brak kierowców",
         "emptyMessage": "Skontaktuj się z opiekunem, aby dodać kierowcę.",
@@ -1937,8 +3218,6 @@
       },
       "trailers": {
         "title": "Naczepy",
-        "contactOpiekun": "Skontaktuj się z opiekunem",
-        "contactOpiekunSubject": "Zmiana danych naczepy",
         "searchPlaceholder": "Szukaj numeru rejestracyjnego",
         "filterByType": "Filtruj po typie",
         "allTypes": "Wszystkie typy",
@@ -1956,25 +3235,74 @@
       },
       "title": "Flota",
       "subtitle": "Twoje ciągniki, kierowcy i naczepy. Dane są tylko do podglądu — zarządza nimi opiekun.",
-      "contactOpiekun": "Skontaktuj się z opiekunem",
-      "contactOpiekunSubject": "Zmiana danych floty",
       "kpi": {
         "vehicles": "Ciągniki"
       },
       "resources": "{drivers, plural, one {# kierowca} few {# kierowcy} many {# kierowców} other {# kierowców}} · {trailers, plural, one {# naczepa} few {# naczepy} many {# naczep} other {# naczep}}",
       "needsAttention": {
-        "removeTitle": "Ciągniki do usunięcia (stoją ≥ 29 dni):",
-        "longIdleTitle": "Długo stojące ciągniki (15–28 dni):",
-        "days": "{days, plural, one {# dzień} few {# dni} many {# dni} other {# dni}}"
+        "days": "{days, plural, one {# dzień} few {# dni} many {# dni} other {# dni}}",
+        "longIdleTitleCarrier": "Długo stojące ciągniki (15 dni i dłużej):"
+      },
+      "idle29": {
+        "badge": "Stoi od 29+ dni",
+        "tooltip": "Ciągnik stoi bez wyjazdu 29 dni lub dłużej."
+      },
+      "withTrip": {
+        "label": "Z wyjazdem",
+        "tooltip": "Ma niezakończony wyjazd (zgłoszony, załadowany lub w trasie)"
+      },
+      "porozumienie": {
+        "column": "Porozumienie",
+        "okActive": "W trasie / zgłoszony",
+        "inactive": "Nieaktywne"
       }
+    },
+    "filters": {
+      "period": "Okres",
+      "periodAll": "Cały okres",
+      "periodThisMonth": "Ten miesiąc",
+      "periodLastMonth": "Poprzedni miesiąc",
+      "periodLast3": "Ostatnie 3 miesiące",
+      "periodThisYear": "Ten rok",
+      "periodCustom": "Własny zakres…",
+      "from": "Od",
+      "to": "Do"
+    },
+    "list": {
+      "loadMore": "Pokaż więcej",
+      "loadedMore": "Załadowano kolejne: {count}"
+    },
+    "legend": {
+      "title": "Co oznaczają oznaczenia?",
+      "returnOverdue": "Planowany powrót minął, a wyjazd nadal ma status „W trasie”. Jeśli ciągnik już wrócił, myfloat jeszcze nie odnotował zjazdu.",
+      "lateNotice": "Zgłoszony mniej niż {hours} h przed wyjazdem — bez gwarancji.",
+      "restored": "Wyjazd przywrócony po automatycznym anulowaniu — nie zostanie już anulowany automatycznie.",
+      "adr": "Ciągnik wyposażony do przewozu towarów niebezpiecznych (ADR)."
+    },
+    "company": {
+      "title": "Moja firma",
+      "subtitle": "Dane Twojej firmy zapisane w myfloat. Zmianę zgłoś opiekunowi.",
+      "sections": {
+        "company": "Firma",
+        "contact": "Kontakt",
+        "finance": "Finanse",
+        "fleet": "Flota"
+      },
+      "pendingNotice": "Część danych czeka na uzupełnienie w myfloat. Do tego czasu nie zgłosisz wyjazdu ani wniosku.",
+      "registryForeign": "Rejestr zagraniczny — {country}"
     }
   },
   "vehicleStatus": {
     "daysCount": "{days, plural, one {# dzień} few {# dni} many {# dni} other {# dni}}",
     "aktywna": {
-      "badge": "Aktywna",
-      "tile": "Aktywne",
-      "tooltip": "Ma aktywną delegację"
+      "badge": "Z wyjazdem",
+      "tile": "Z wyjazdem",
+      "tooltip": "Ma niezakończony wyjazd (zgłoszony, gotowy lub w trasie)"
+    },
+    "bez_wyjazdu": {
+      "badge": "Bez wyjazdu",
+      "tile": "Bez wyjazdu",
+      "tooltip": "Nie ma jeszcze zakończonego wyjazdu — postój liczy się od pierwszego zjazdu"
     },
     "stojaca": {
       "badge": "Stojąca",
@@ -2032,6 +3360,10 @@
         "roof": "Dach",
         "equipment": "Wyposażenie"
       }
+    },
+    "recordUnavailable": {
+      "badge": "Czeka na uzupełnienie danych w myfloat",
+      "message": "{kind, select, vehicle {Ten ciągnik czeka} trailer {Ta naczepa czeka} driver {Ten kierowca czeka} other {Ta pozycja czeka}} na uzupełnienie danych w myfloat — do tego czasu nie można {kind, select, vehicle {go} driver {go} other {jej}} wybrać do wyjazdu. Skontaktuj się z opiekunem."
     }
   },
   "delegations": {
@@ -2042,9 +3374,10 @@
         "status": "Status",
         "allStatuses": "Wszystkie statusy",
         "search": "Szukaj",
-        "searchPlaceholder": "Szukaj przewoźnika / nr rej.…",
+        "searchPlaceholder": "Szukaj przewoźnika / nr rej. / nr bocznego…",
         "dateFrom": "Data od",
-        "dateTo": "Data do"
+        "dateTo": "Data do",
+        "autoCancelled": "Anulowane automatycznie"
       },
       "table": {
         "emptyTitle": "Brak wyjazdów",
@@ -2069,7 +3402,7 @@
         "status": "Status",
         "allStatuses": "Wszystkie statusy",
         "search": "Szukaj",
-        "searchPlaceholder": "Szukaj przewoźnika / nr rej.…",
+        "searchPlaceholder": "Szukaj przewoźnika / nr rej. / nr bocznego…",
         "dateFrom": "Data od",
         "dateTo": "Data do"
       },
@@ -2119,12 +3452,12 @@
         "markReady": "Oznacz jako załadowany",
         "rollback": "Cofnij do: zgłoszony",
         "advanceTitle": "Oznacz jako załadowany",
-        "advanceDescription": "Wyjazd {plate} zostanie oznaczony jako załadowany (ładunek znaleziony, zlecenie wystawione).",
+        "advanceDescription": "Wyjazd {vehicle} zostanie oznaczony jako załadowany (ładunek znaleziony, zlecenie wystawione).",
         "spedOrderNumberLabel": "Nr zlecenia ze spedu",
         "spedOrderNumberPlaceholder": "np. ZL12345/01/26",
         "spedOrderNumberRequired": "Nr zlecenia ze spedu jest wymagany.",
         "rollbackTitle": "Cofnij do: zgłoszony",
-        "rollbackDescription": "Wyjazd {plate} wróci do statusu zgłoszony. Możliwe tylko zanim ruszy w trasę.",
+        "rollbackDescription": "Wyjazd {vehicle} wróci do statusu zgłoszony. Możliwe tylko zanim ruszy w trasę.",
         "rollbackConfirm": "Cofnij status",
         "cancel": "Anuluj",
         "readyToast": "Oznaczono jako załadowany",
@@ -2167,13 +3500,13 @@
         "markInTransit": "Oznacz w trasie",
         "markReturned": "Oznacz zjechał",
         "inTransitTitle": "Oznacz jako w trasie",
-        "inTransitDescription": "Podaj faktyczną datę i godzinę wyjazdu dla wyjazdu {plate}.",
+        "inTransitDescription": "Podaj faktyczną datę i godzinę wyjazdu dla wyjazdu {vehicle}.",
         "inTransitDateLabel": "Data i godzina faktycznego wyjazdu",
         "inTransitRequired": "Podaj datę i godzinę wyjazdu",
         "inTransitFuture": "Data i godzina wyjazdu nie mogą być w przyszłości",
         "inTransitBeforeDeparture": "Data nie może być wcześniejsza niż zgłoszona data wyjazdu",
         "returnedTitle": "Oznacz jako zjechał",
-        "returnedDescription": "Podaj faktyczną datę i godzinę zjazdu dla wyjazdu {plate}.",
+        "returnedDescription": "Podaj faktyczną datę i godzinę zjazdu dla wyjazdu {vehicle}.",
         "returnedDateLabel": "Data i godzina zjazdu",
         "returnedRequired": "Podaj datę i godzinę zjazdu",
         "returnedFuture": "Data i godzina zjazdu nie mogą być w przyszłości",
@@ -2182,7 +3515,10 @@
         "cancel": "Anuluj",
         "inTransitToast": "Oznaczono jako w trasie",
         "returnedToast": "Oznaczono jako zjechał",
-        "errorToast": "Nie udało się zmienić statusu wyjazdu"
+        "errorToast": "Nie udało się zmienić statusu wyjazdu",
+        "inTransitNoGps": "Ciągnik bez GPS — wyjazd nie będzie objęty gwarancją.",
+        "inTransitNoGpsHint": "Jeśli urządzenie jest w ciągniku, ale nie ma go w rejestrze „Urządzenia GPS”, poproś opiekuna o wpis przed potwierdzeniem.",
+        "inTransitGps": "Urządzenie GPS: {number}"
       }
     },
     "km": {
@@ -2197,12 +3533,16 @@
         "inMotion": "W ruchu",
         "idle": "Nie jeżdżą",
         "sumKm": "Σ km",
-        "notes": "Notatek"
+        "notes": "Notatek",
+        "belowThreshold": "Poniżej progu",
+        "belowThresholdSub": "bez wyjaśnienia: {n}",
+        "belowThresholdAria": "Dni poniżej progu {km} km: {count} — sortuj według dni poniżej progu",
+        "sumKmExact": "Σ km w tygodniu: {km} km"
       },
       "col": {
         "vehicle": "Ciągnik",
-        "sideShort": "bok {side}",
         "carrier": "Przewoźnik",
+        "planista": "Planista",
         "opiekun": "Opiekun",
         "dispatcher": "Dyspozytor",
         "sumKm": "Σ km",
@@ -2224,30 +3564,63 @@
         "empty": "Nie sprawdzono",
         "kmPlaceholder": "km",
         "locked": "zablokowane",
-        "lockedHint": "Można uzupełnić dopiero następnego dnia."
+        "lockedHint": "Można uzupełnić dopiero następnego dnia.",
+        "explained": "wyjaśnione",
+        "unexplained": "bez wyjaśnienia",
+        "lowTitle": "Poniżej progu {km} km · {state}",
+        "explanationTitle": "Wyjaśnienie ({by}, {at}): {text}",
+        "idleDefault": "Nie jeździ",
+        "idleDefaultState": "nie jeździ (domyślnie)",
+        "idleDefaultTitle": "Niedziela bez wpisu — domyślnie „nie jeździ” (0 km).",
+        "idleDefaultEditHint": "Kliknij, aby wpisać przebieg, jeśli ciągnik jechał."
       },
       "modal": {
-        "title": "{plate} · bok {side}",
         "desc": "{carrier} · {weekday}, {date}",
         "stateLabel": "Status dnia",
         "stateDrove": "Jechał",
         "stateIdle": "Nie jeździ",
         "kmLabel": "Przebieg (km)",
         "kmRequired": "Podaj km",
-        "kmZeroHint": "0 km? oznacz „nie jeździ”",
+        "kmZeroHintActive": "Ciągnik w trasie — 0 km to wina myfloat (gwarancja płatna).",
+        "kmZeroHintNoTrip": "Ciągnik bez wyjazdu — rozważ „nie jeździ”.",
+        "explanationLabel": "Wyjaśnienie planisty",
+        "explanationKept": "Wyjaśnienie zostanie zachowane po zmianie przebiegu.",
         "notesLabel": "Notatka",
         "notesPlaceholder": "Notatka do dnia…",
         "save": "Zapisz",
         "cancel": "Anuluj",
-        "saveError": "Nie udało się zapisać km"
+        "saveError": "Nie udało się zapisać km",
+        "kmPlaceholder": "np. 632,7",
+        "sundayDefaultNote": "Niedziela bez wpisu — liczona jako „nie jeździ” (0 km). Zapisz przebieg, jeśli ciągnik jechał.",
+        "gpsImportEditNote": "Po zapisaniu wpis będzie ręczny — ponowny import tego dnia nadpisze go tylko po zaznaczeniu „Nadpisz”."
       },
       "clear": {
         "action": "Wyczyść ten dzień",
         "confirmTitle": "Wyczyść ten dzień?",
-        "confirmBody": "Czy na pewno chcesz wyczyścić zapis km dla {plate}, {weekday} {date}? Dzień wróci do stanu „Nie sprawdzono”.",
+        "confirmBody": "Czy na pewno chcesz wyczyścić zapis km dla {vehicle}, {weekday} {date}? Dzień wróci do stanu „Nie sprawdzono”.",
+        "confirmBodyExplanation": "Wyjaśnienie planisty też zostanie usunięte.",
         "confirm": "Wyczyść",
         "cancel": "Anuluj",
         "error": "Nie udało się wyczyścić dnia"
+      },
+      "explain": {
+        "action": "Wyjaśnij",
+        "desc": "{carrier} · {weekday}, {date} · {km} km (próg {threshold} km)",
+        "label": "Wyjaśnienie",
+        "placeholder": "Dlaczego ciągnik przejechał mniej? Np. czekał na załadunek…",
+        "by": "Wyjaśnił(a): {name}, {at}",
+        "visibility": "Wyjaśnienie widzą opiekun, weryfikator i administrator.",
+        "none": "Brak wyjaśnienia",
+        "counter": "{n} / {max}",
+        "save": "Zapisz",
+        "remove": "Usuń wyjaśnienie",
+        "cancel": "Anuluj",
+        "close": "Zamknij",
+        "saved": "Zapisano wyjaśnienie",
+        "removed": "Usunięto wyjaśnienie",
+        "error": "Nie udało się zapisać wyjaśnienia",
+        "errorForbidden": "Wyjaśnienie może dodać planista ciągnika lub administrator.",
+        "errorNotRecorded": "Ten dzień nie ma już wpisu przebiegu — nie ma czego wyjaśniać."
       },
       "nav": {
         "prev": "Poprzedni tydzień",
@@ -2259,6 +3632,19 @@
       "progress": "{checked} z {total} ciągników uzupełnionych w tym tygodniu",
       "filter": {
         "inMotionOnly": "Tylko jeżdżące"
+      },
+      "group": {
+        "label": "Grupuj",
+        "none": "Bez grupowania",
+        "carrier": "Przewoźnik",
+        "planista": "Planista",
+        "noPlanista": "Bez planisty",
+        "lowSummary": "{count} poniżej progu"
+      },
+      "sort": {
+        "label": "Sortuj",
+        "default": "Domyślnie",
+        "low": "Najwięcej dni poniżej progu"
       },
       "search": {
         "placeholder": "Szukaj ciągnika (nr rej. / nr boczny / przewoźnik)",
@@ -2274,23 +3660,161 @@
         "noMotion": "Żaden ciągnik nie jeździł w tym tygodniu"
       },
       "month": {
-        "title": "Przebieg km — {plate} · bok {side}",
+        "title": "Przebieg km — {vehicle}",
         "desc": "{carrier}",
         "prev": "Poprzedni miesiąc",
         "next": "Następny miesiąc",
         "gridLabel": "Kalendarz przebiegu km — {month}",
         "sumLabel": "Σ km w miesiącu",
         "range": "Zakres: {from}–{to}",
-        "emptyMonth": "Brak zapisów km w tym miesiącu"
+        "emptyMonth": "Brak zapisów km w tym miesiącu",
+        "lowDays": {
+          "title": "Dni poniżej progu w tym miesiącu",
+          "row": "{date} · {km} km"
+        }
       },
       "notesPopover": {
         "title": "Notatki w tym tygodniu",
         "empty": "Brak notatek"
       },
       "aria": {
-        "cell": "{plate}, {weekday} {date}: {state}",
-        "cellLocked": "{plate}, {weekday} {date}: {state} — zablokowane (dzień bieżący lub przyszły)",
+        "cell": "{vehicle}, {weekday} {date}: {state}",
+        "cellLocked": "{vehicle}, {weekday} {date}: {state} — zablokowane (dzień bieżący lub przyszły)",
+        "cellLow": "{vehicle}, {weekday} {date}: {km} km — poniżej progu {threshold} km, {state}",
         "grid": "Tygodniowa tablica km"
+      },
+      "source": {
+        "line": "Źródło: {label} · {who} · {when}",
+        "lineNoAuthor": "Źródło: {label} · {when}",
+        "gpsImport": "GPS (import)",
+        "gps": "GPS",
+        "manual": "wpisane ręcznie"
+      },
+      "input": {
+        "format": "Wpisz liczbę, np. 632 lub 632,7",
+        "decimals": "Maksymalnie jedna cyfra po przecinku",
+        "max": "Maksymalnie {max} km"
+      },
+      "import": {
+        "action": "Importuj z Frame",
+        "title": "Import km z Frame",
+        "desc": "Raport eksploatacji pojazdów z Frame (.xlsx) za jeden dzień.",
+        "pick": {
+          "prompt": "Przeciągnij raport tutaj lub kliknij, aby wybrać",
+          "constraints": "Tylko .xlsx · raport za jeden dzień · maks. 2 MB",
+          "help": "Wygeneruj w Frame „Raport eksploatacji pojazdów” za jeden dzień i zapisz jako Excel.",
+          "aria": "Wybierz raport z Frame (.xlsx)"
+        },
+        "loading": "Czytam raport…",
+        "changeFile": "Zmień plik",
+        "reportDay": "Raport za: {weekday}, {date}",
+        "reportMeta": "tydzień {week} · {rows, plural, one {# ciągnik} few {# ciągniki} many {# ciągników} other {# ciągnika}} w pliku",
+        "reimport": "Ten dzień był już importowany ({who}, {when}). Wartości z tamtego importu zostaną zastąpione; wpisy ręczne zmienią się tylko tam, gdzie zaznaczysz „Nadpisz”.",
+        "reimportNoAuthor": "Ten dzień był już importowany ({when}). Wartości z tamtego importu zostaną zastąpione; wpisy ręczne zmienią się tylko tam, gdzie zaznaczysz „Nadpisz”.",
+        "summary": {
+          "label": "Podsumowanie raportu",
+          "km": "Km",
+          "zeroKm": "0 km (w trasie)",
+          "idle": "Nie jeździ",
+          "noData": "Brak danych",
+          "notFound": "Nie znaleziono",
+          "skipped": "Pominięto",
+          "conflicts": "Konflikty",
+          "filterHint": "Pokaż tylko te wiersze",
+          "clearHint": "Pokaż wszystkie wiersze",
+          "listHint": "Przejdź do listy pod tabelą"
+        },
+        "filter": {
+          "label": "Pokaż wiersze",
+          "all": "Wszystkie ({n})",
+          "conflicts": "Konflikty ({n})",
+          "outsideTrip": "Poza wyjazdem ({n})"
+        },
+        "col": {
+          "vehicle": "Ciągnik",
+          "gps": "GPS (plik)",
+          "fileKm": "Km w pliku",
+          "write": "Zapis",
+          "current": "Teraz",
+          "overwrite": "Nadpisz"
+        },
+        "tableLabel": "Wiersze raportu dopasowane do floty",
+        "matchedByPlate": "wg nr rej.",
+        "kmValue": "{km} km",
+        "write": {
+          "onTrip": "w trasie",
+          "idle": "Nie jeździ",
+          "noData": "brak danych",
+          "unchanged": "bez zmian",
+          "conflictKept": "nie zostanie zapisane",
+          "conflictOverwrite": "nadpisze wpis ręczny"
+        },
+        "outsideTrip": "jeździ poza wyjazdem",
+        "outsideTripTitle": "Km > 0, a ciągnik nie był tego dnia w trasie (brak faktycznego wyjazdu). Km zostaną zapisane.",
+        "current": {
+          "manual": "ręcznie",
+          "gpsImport": "GPS (import)",
+          "gps": "GPS"
+        },
+        "overwriteAria": "Nadpisz wpis ręczny: {vehicle}",
+        "overwriteAllAria": "Nadpisz wszystkie konflikty",
+        "noMatched": "Żaden ciągnik z raportu nie pasuje do floty",
+        "notFoundTitle": "Nie znaleziono ({n})",
+        "skippedTitle": "Pominięto ({n})",
+        "reason": {
+          "notFound": "brak w „Urządzeniach GPS” i wśród nr rej.",
+          "ambiguous": "pasuje do kilku ciągników",
+          "deleted": "ciągnik usunięty",
+          "inactive": "ciągnik wyłączony",
+          "duplicate": "kilka wierszy raportu dla tego ciągnika — żaden nie zostanie zapisany"
+        },
+        "notFoundHint": "Dodaj urządzenie w „Urządzeniach GPS” (lub popraw numer) i zaimportuj raport ponownie — zapisane dni się nie zdublują.",
+        "mobile": {
+          "fileLine": "{gps} · plik {km} → {write}",
+          "now": "teraz: {value}"
+        },
+        "willWrite": "{n, plural, one {Zostanie zapisany # dzień} few {Zostaną zapisane # dni} many {Zostanie zapisanych # dni} other {Zostanie zapisanych # dnia}}",
+        "nothingToWrite": "Nic do zapisania — tablica ma już te wartości.",
+        "save": "Zapisz",
+        "saving": "Zapisywanie…",
+        "cancel": "Anuluj",
+        "toast": "{n, plural, one {Zapisano # dzień} few {Zapisano # dni} many {Zapisano # dni} other {Zapisano # dnia}}",
+        "toastConflictsKept": "· pominięte konflikty: {n}",
+        "error": {
+          "notXlsx": {
+            "title": "To nie jest plik .xlsx",
+            "body": "Wybierz raport z Frame zapisany jako Excel (.xlsx)."
+          },
+          "tooLarge": {
+            "title": "Plik jest za duży",
+            "body": "Maksymalny rozmiar to 2 MB. Raport za jeden dzień jest znacznie mniejszy — sprawdź, czy to właściwy plik."
+          },
+          "notFrame": {
+            "title": "To nie jest raport Frame",
+            "body": "Nie znaleziono kolumn „Nr rejestracyjny” i „wg GPS [km]”. Wybierz „Raport eksploatacji pojazdów”."
+          },
+          "multiDay": {
+            "title": "Raport obejmuje więcej niż jeden dzień",
+            "body": "Okres w raporcie: {from} – {to}. Wygeneruj w Frame raport za jeden dzień."
+          },
+          "multiDayNoDates": "Wygeneruj w Frame raport za jeden dzień.",
+          "notPast": {
+            "title": "Ten dzień jeszcze się nie skończył",
+            "body": "Raport za {date} jest niepełny. Importuj raport za dzień, który już minął."
+          },
+          "noData": {
+            "title": "Raport nie zawiera danych",
+            "body": "W pliku nie ma żadnego ciągnika z przebiegiem."
+          },
+          "readFailed": {
+            "title": "Nie udało się odczytać raportu",
+            "body": "Spróbuj ponownie."
+          },
+          "saveFailed": {
+            "title": "Nie udało się zapisać importu",
+            "body": "Nic nie zostało zapisane. Spróbuj ponownie."
+          }
+        }
       }
     }
   },
@@ -2301,7 +3825,7 @@
       "carrier": "Tygodniowy przebieg Twoich ciągników — tydzień {week}",
       "opiekun": "Przebieg ciągników Twoich przewoźników — tydzień {week}",
       "planista": "Przebieg planowanych ciągników — tydzień {week}",
-      "dyspozytor": "Przebieg ciągników Twojego zespołu — tydzień {week}"
+      "dyspozytor": "Przebieg ciągników {count, plural, one {Twojego zespołu} other {Twoich zespołów}} — tydzień {week}"
     },
     "readOnlyBanner": "Dane są tylko do podglądu — przebieg uzupełnia weryfikator.",
     "group": {
@@ -2320,20 +3844,30 @@
       }
     },
     "aria": {
-      "carrierGroup": "Przewoźnik {carrier}: {count} ciągników"
+      "carrierGroup": "Przewoźnik {carrier}: {count} ciągników",
+      "planistaGroup": "Planista {name}: {count} ciągników"
+    },
+    "carrier": {
+      "searchPlaceholder": "Szukaj ciągnika (nr rej. / nr boczny)",
+      "withKm": "Z przebiegiem",
+      "withKmTitle": "Ciągniki z co najmniej jednym dniem z przebiegiem w tym tygodniu",
+      "noKm": "Bez przebiegu",
+      "noKmTitle": "Ciągniki bez żadnego dnia z przebiegiem w tym tygodniu",
+      "filterWithKm": "Tylko z przebiegiem"
     }
   },
   "delegation": {
     "kmCalendar": {
       "title": "Przebieg w trakcie wyjazdu",
-      "summary": "NR REJ. {plate} · {from}–{to} · {days}",
+      "summary": "Ciągnik {vehicle} · {from}–{to} · {days}",
       "days": "{n, plural, one {# dzień} few {# dni} many {# dni} other {# dni}}",
       "sumKm": "Σ {sum} km",
       "drove": "{km} km",
       "idle": "nie jeździ",
       "empty": "—",
       "noData": "Brak danych km dla tego okresu",
-      "aria": "Przebieg ciągnika {plate} w okresie {from}–{to}"
+      "aria": "Przebieg ciągnika {vehicle} w okresie {from}–{to}",
+      "idleDefault": "nie jeździ"
     }
   },
   "claim": {
@@ -2363,13 +3897,22 @@
     "category": {
       "carrier": "Przewoźnicy",
       "vehicle": "Pojazdy",
-      "driver": "Kierowcy"
+      "driver": "Kierowcy",
+      "trailer": "Naczepy"
     },
     "docType": {
-      "carrier_insurance": "Ubezpieczenie OCP",
-      "carrier_license": "Licencja transportowa",
       "vehicle_fuel_card": "Karta paliwowa",
-      "driver_license": "Prawo jazdy"
+      "driver_license": "Prawo jazdy",
+      "carrier": {
+        "insurance": "Ubezpieczenie OCP",
+        "license": "Licencja transportowa",
+        "kreptd": "KREPTD",
+        "cabotage_de_insurance": "Ubezpieczenie kabotażowe DE",
+        "other": "Inny dokument firmowy"
+      },
+      "driver": {
+        "adr": "Świadectwo ADR kierowcy"
+      }
     },
     "countdown": {
       "expired": "{days, plural, one {przeterminowany o # dzień} few {przeterminowany o # dni} many {przeterminowany o # dni} other {przeterminowany o # dni}}",
@@ -2384,6 +3927,661 @@
     "error": {
       "title": "Nie udało się wczytać alertów",
       "message": "Spróbuj odświeżyć stronę."
+    }
+  },
+  "sso": {
+    "title": "Logowanie Google",
+    "subtitle": "Stanowisko z MAGSpace decyduje o roli w MAGGuarantee. Stanowiska bez przypisanej roli nie dają dostępu — pracownikom na takich stanowiskach rolę nadaje się ręcznie, z listy odrzuconych logowań poniżej.",
+    "noAccess": "Brak dostępu",
+    "mapped": "Przypisane",
+    "unmapped": "Bez roli",
+    "unknownToMagspace": "Brak w MAGSpace",
+    "magspaceOk": "MAGSpace dostępny",
+    "magspaceDown": "MAGSpace niedostępny",
+    "magspaceDownHint": "Nie udało się pobrać listy stanowisk z MAGSpace — poniżej widać wyłącznie zapisane mapowania, lista może być niepełna.",
+    "lastSync": "Ostatnia synchronizacja: {at}",
+    "neverSynced": "Brak synchronizacji",
+    "emptyTitle": "Brak stanowisk",
+    "emptyMessage": "MAGSpace nie zwrócił żadnych stanowisk.",
+    "lider": "Lider",
+    "liderAria": "Lider — {stanowisko}",
+    "roleAria": "Rola — {stanowisko}",
+    "liderHint": "Panel i zakres danych pozostają te same co dla roli — flaga dodaje tylko uprawnienia lidera.",
+    "liderUnavailableHint": "Flaga lidera jest dostępna tylko dla ról: {roles}.",
+    "fields": {
+      "stanowisko": "Stanowisko",
+      "role": "Rola",
+      "state": "Status",
+      "updatedAt": "Zmieniono"
+    },
+    "denials": {
+      "title": "Odrzucone logowania",
+      "subtitle": "Pracownicy, którzy próbowali się zalogować, a ich stanowisko nie ma przypisanej roli. „Nadaj dostęp” od razu zakłada konto zarządzane przez MAGSpace — zwolnienie tam odbierze dostęp tutaj.",
+      "emptyTitle": "Brak odrzuconych logowań",
+      "emptyMessage": "Nikt nie czeka na przyznanie roli.",
+      "noStanowisko": "brak stanowiska",
+      "grant": "Nadaj dostęp",
+      "granted": "Dostęp nadany",
+      "grantTitle": "Nadaj dostęp",
+      "grantDescription": "{email} · {stanowisko}",
+      "grantRole": "Rola w MAGGuarantee",
+      "grantRolePlaceholder": "Wybierz rolę…",
+      "grantNote": "Konto będzie zarządzane przez MAGSpace: imię i nazwisko pobierzemy stamtąd, a zwolnienie w MAGSpace odbierze dostęp. Pracownik loguje się przez Google — hasło nie jest potrzebne.",
+      "grantAction": "Nadaj dostęp",
+      "createdToast": "Dostęp nadany: {login} ({role})",
+      "reactivatedToast": "Konto {login} przywrócone z rolą {role}",
+      "updatedToast": "Rola konta {login} zmieniona na {role}",
+      "errorToast": "Nie udało się nadać dostępu."
+    },
+    "errors": {
+      "liderRequiresLiderRole": "Flagę lidera można nadać tylko rolom: {roles}."
+    }
+  },
+  "errors": {
+    "boundary": {
+      "title": "Nie udało się wyświetlić tej strony",
+      "message": "Wystąpił nieoczekiwany błąd albo serwis jest chwilowo niedostępny. Spróbuj ponownie za chwilę.",
+      "retry": "Spróbuj ponownie",
+      "home": "Przejdź do strony głównej",
+      "reference": "Identyfikator błędu: {digest}"
+    },
+    "load": {
+      "network": {
+        "title": "Brak połączenia z serwerem",
+        "message": "Nie udało się pobrać danych. Sprawdź połączenie z internetem i spróbuj ponownie."
+      },
+      "server": {
+        "title": "Serwis chwilowo niedostępny",
+        "message": "Nie udało się pobrać danych. Spróbuj ponownie za chwilę."
+      },
+      "forbidden": {
+        "title": "Brak dostępu",
+        "message": "Nie masz uprawnień do wyświetlenia tych danych."
+      },
+      "generic": {
+        "title": "Nie udało się załadować danych",
+        "message": "Wystąpił błąd podczas pobierania danych. Spróbuj ponownie."
+      },
+      "stale": "Nie udało się odświeżyć danych — widoczne informacje mogą być nieaktualne.",
+      "retry": "Spróbuj ponownie",
+      "retrying": "Ponawianie…"
+    },
+    "toast": {
+      "query": {
+        "network": "Brak połączenia z serwerem — nie udało się pobrać danych.",
+        "server": "Serwis chwilowo niedostępny — nie udało się pobrać danych.",
+        "forbidden": "Brak uprawnień do części danych.",
+        "rateLimited": "Zbyt wiele zapytań. Odczekaj chwilę i spróbuj ponownie.",
+        "generic": "Nie udało się pobrać danych."
+      },
+      "mutation": {
+        "network": "Brak połączenia z serwerem — zmiany nie zostały zapisane.",
+        "server": "Serwis chwilowo niedostępny — zmiany nie zostały zapisane.",
+        "forbidden": "Brak uprawnień do wykonania tej operacji.",
+        "rateLimited": "Zbyt wiele zapytań. Odczekaj chwilę i spróbuj ponownie.",
+        "generic": "Nie udało się wykonać operacji."
+      }
+    },
+    "session": {
+      "title": "Nie udało się zweryfikować sesji",
+      "message": "Serwis logowania jest chwilowo niedostępny — Twoja sesja nie została zakończona. Spróbuj ponownie za chwilę."
+    }
+  },
+  "transfers": {
+    "title": "Przekazania ciągników",
+    "subtitle": {
+      "admin": "Wnioski o zmianę planisty ciągnika i rezygnacje planistów. Planista zmienia się dopiero po zatwierdzeniu.",
+      "lider": "Wnioski o przekazanie ciągników Twoich planistów i ich rezygnacje.",
+      "author": "Twoje wnioski o zmianę planisty i decyzje w ich sprawie."
+    },
+    "tabs": {
+      "ariaLabel": "Wnioski o przekazanie",
+      "pendingDecider": "Do decyzji",
+      "pendingAuthor": "Oczekujące",
+      "decided": "Rozpatrzone",
+      "mine": "Moje wnioski"
+    },
+    "status": {
+      "pending": "Oczekuje",
+      "approved": "Zatwierdzony",
+      "rejected": "Odrzucony",
+      "cancelled": "Anulowany"
+    },
+    "filter": {
+      "status": "Status",
+      "all": "Wszystkie",
+      "pending": "Oczekujące",
+      "allDecided": "Wszystkie rozpatrzone",
+      "approved": "Zatwierdzone",
+      "rejected": "Odrzucone",
+      "cancelled": "Anulowane"
+    },
+    "card": {
+      "fromToSr": "przekazanie do",
+      "requestedBy": "Wnioskuje: {name} · {role}",
+      "reasonLabel": "Powód",
+      "approvedBy": "Zatwierdził: {name} · {role} · {date}",
+      "rejectedBy": "Odrzucił: {name} · {role} · {date}",
+      "cancelledAt": "Anulowany przez wnioskującego · {date}",
+      "cancelledBy": "Anulował: {name} · {role} · {date}",
+      "commentLabel": "Komentarz",
+      "rejectionLabel": "Powód odrzucenia",
+      "liderOf": "Lider planisty: {name}",
+      "noLider": "Planista bez lidera — decyduje administrator",
+      "history": "Historia planistów",
+      "approve": "Zatwierdź",
+      "reject": "Odrzuć",
+      "cancel": "Anuluj wniosek",
+      "blockedTarget": "Jesteś planistą docelowym tego wniosku — decyzję podejmuje administrator.",
+      "blockedRequester": "To Twój wniosek — decyzję podejmuje administrator.",
+      "blockedRequesterAdmin": "To Twój wniosek — decyzję podejmuje inny administrator lub lider obecnego planisty.",
+      "approveBlockedActiveTrip": "Ciągnik ma niezakończony wyjazd — rezygnację zatwierdzisz, gdy wyjazd zostanie zakończony albo anulowany. Odrzucić możesz od razu.",
+      "cancelledByUnassign": "Anulowany — planistę zdjął bezpośrednio: {name} · {role} · {date}"
+    },
+    "form": {
+      "createHint": "Późniejsza zmiana planisty wymaga wniosku i zatwierdzenia.",
+      "locked": "Zablokowane — planistę zmienia się tylko wnioskiem o przekazanie.",
+      "lockedTitle": "Planisty nie można zmienić bezpośrednio. Złóż wniosek o przekazanie — zmiana nastąpi po zatwierdzeniu.",
+      "lockedAdmin": "Zablokowane — planistę zmienia się tylko wnioskiem. Twój wniosek rozpatrzy inny administrator lub lider obecnego planisty.",
+      "lockedInactive": "Zablokowane — ciągnik jest wyłączony, nie można go przekazać.",
+      "pendingTitle": "Wniosek o przekazanie do: {to}",
+      "pendingMeta": "Wnioskuje: {name} · {role} · {date}",
+      "reviewLink": "Rozpatrz w „Przekazania”",
+      "pendingTitleResignation": "Wniosek planisty o rezygnację z ciągnika"
+    },
+    "request": {
+      "button": "Poproś o zmianę planisty",
+      "buttonPlanista": "Przekaż ciągnik",
+      "title": "Wniosek o zmianę planisty",
+      "vehicle": "Ciągnik",
+      "vehiclePlaceholder": "Wybierz ciągnik",
+      "noVehicles": "Nie masz ciągników, które można przekazać.",
+      "currentPlanner": "Obecny planista",
+      "target": "Nowy planista",
+      "targetPlaceholder": "Wybierz planistę",
+      "noTargets": "Brak innych aktywnych planistów.",
+      "reason": "Powód",
+      "reasonPlaceholder": "Dlaczego ciągnik ma przejść do innego planisty?",
+      "reasonCounter": "{count}/{max}",
+      "vehicleRequired": "Wybierz ciągnik.",
+      "targetRequired": "Wybierz nowego planistę.",
+      "reasonRequired": "Podaj powód (min. 3 znaki).",
+      "reasonTooLong": "Powód może mieć maks. {max} znaków.",
+      "info": "Planista zmieni się dopiero po zatwierdzeniu przez lidera obecnego planisty lub administratora. Nie wysyłamy powiadomień — wniosek czeka na ich liście „Do decyzji”.",
+      "infoAdmin": "Planista zmieni się dopiero po zatwierdzeniu przez innego administratora lub lidera obecnego planisty — swojego wniosku nie zatwierdzisz. Nie wysyłamy powiadomień. Jeśli nie ma nikogo takiego, wniosek można tylko anulować.",
+      "independentOfForm": "Wniosek wysyłasz od razu — niezależnie od zapisu formularza ciągnika.",
+      "submit": "Wyślij wniosek",
+      "submitting": "Wysyłanie…",
+      "success": "Wniosek wysłany do zatwierdzenia",
+      "errors": {
+        "alreadyPending": "Dla tego ciągnika jest już oczekujący wniosek — widok został odświeżony.",
+        "sameOrInvalidTarget": "Wybrany planista jest nieaktywny albo już prowadzi ten ciągnik. Wybierz innego.",
+        "vehicleInactive": "Ciągnik jest wyłączony — nie można go przekazać.",
+        "notAllowed": "Nie możesz złożyć wniosku dla tego ciągnika.",
+        "generic": "Nie udało się wysłać wniosku. Spróbuj ponownie."
+      }
+    },
+    "cancel": {
+      "title": "Anulować wniosek?",
+      "body": "Wniosek o przekazanie {vehicle} do planisty {to} zostanie anulowany. Możesz później złożyć nowy.",
+      "confirm": "Anuluj wniosek",
+      "back": "Wróć",
+      "success": "Wniosek anulowany",
+      "errors": {
+        "notPending": "Wniosek został już rozpatrzony — widok został odświeżony.",
+        "generic": "Nie udało się anulować wniosku."
+      },
+      "bodyResignation": "Wniosek o rezygnację z ciągnika {plate} zostanie anulowany — nadal prowadzisz ten ciągnik."
+    },
+    "approve": {
+      "title": "Zatwierdzić przekazanie?",
+      "description": "{vehicle}: {from} → {to}",
+      "effectVehicle": "Ciągnik od razu przejdzie do planisty {to}.",
+      "effectTrips": "Wyjazdy „Zgłoszony” i „Gotowy” przejdą do {to}. Wyjazd „W trasie” poprowadzi {from} do zjazdu.",
+      "effectHistory": "{from} zachowa wgląd w wyjazdy, które prowadził.",
+      "effectTeam": "Ciągnik przejdzie do zespołu {team}.",
+      "comment": "Komentarz (opcjonalnie)",
+      "confirm": "Zatwierdź przekazanie",
+      "success": "Ciągnik {vehicle} przekazany do {to}",
+      "titleResignation": "Zatwierdzić rezygnację?",
+      "effectAccessResignation": "{from} straci dostęp do ciągnika i jego historii planistów.",
+      "confirmResignation": "Zatwierdź rezygnację",
+      "successResignation": "Rezygnacja zatwierdzona — ciągnik {plate} jest bez planisty."
+    },
+    "reject": {
+      "title": "Odrzucić wniosek?",
+      "description": "{vehicle}: {from} → {to}",
+      "reason": "Powód odrzucenia",
+      "reasonHint": "Wnioskujący zobaczy powód na swojej liście wniosków.",
+      "confirm": "Odrzuć wniosek",
+      "success": "Wniosek odrzucony",
+      "effectResignation": "{from} nadal prowadzi ten ciągnik."
+    },
+    "decisionErrors": {
+      "stale": "Wniosek jest nieaktualny — planista ciągnika się zmienił albo wniosek został już rozpatrzony. Lista została odświeżona.",
+      "targetInactive": "Planista docelowy jest nieaktywny — wniosku nie można zatwierdzić.",
+      "vehicleInactive": "Ciągnik jest wyłączony — wniosku nie można zatwierdzić.",
+      "forbidden": "Nie możesz rozpatrzyć tego wniosku.",
+      "generic": "Nie udało się zapisać decyzji. Spróbuj ponownie."
+    },
+    "unassign": {
+      "button": "Zdejmij planistę",
+      "buttonAria": "Zdejmij planistę {planner} z ciągnika {vehicle}",
+      "title": "Zdjąć planistę z ciągnika?",
+      "description": "{vehicle}: {planner}",
+      "effectTrips": "Przewoźnik nie zgłosi wyjazdu tym ciągnikiem, dopóki nie zostanie przypisany nowy planista.",
+      "effectTeam": "Ciągnik zostaje w zespole {team}.",
+      "effectAssign": "Nowego planistę przypisuje opiekun lub administrator w edycji ciągnika.",
+      "effectHistory": "Dotychczasowe wyjazdy zachowują swojego planistę.",
+      "effectPending": "Oczekujący wniosek o przekazanie do {to} zostanie anulowany.",
+      "reason": "Powód zdjęcia",
+      "reasonPlaceholder": "Dlaczego planista przestaje prowadzić ten ciągnik?",
+      "reasonHint": "Powód zostanie zapisany w historii planistów ciągnika.",
+      "independentOfForm": "Planistę zdejmujesz od razu — niezależnie od zapisu formularza ciągnika.",
+      "confirm": "Zdejmij planistę",
+      "submitting": "Zdejmowanie…",
+      "success": "Zdjęto planistę z ciągnika {vehicle}. Wyjazdy są zablokowane do czasu przypisania nowego planisty.",
+      "blockedActiveTrip": "Ciągnik ma niezakończony wyjazd. Planistę można zdjąć dopiero, gdy wyjazd zostanie zakończony albo anulowany.",
+      "errors": {
+        "stale": "Planista ciągnika zmienił się w międzyczasie. Dane zostały odświeżone.",
+        "forbidden": "Nie możesz zdjąć planisty z tego ciągnika.",
+        "generic": "Nie udało się zdjąć planisty. Spróbuj ponownie."
+      },
+      "effectPendingResignation": "Oczekujący wniosek planisty o rezygnację zostanie anulowany. Aby w historii została jego prośba i powód, zatwierdź ten wniosek zamiast zdejmować."
+    },
+    "history": {
+      "title": "Historia planistów",
+      "dialogTitle": "Historia planistów — {vehicle}",
+      "listAria": "Historia planistów ciągnika {vehicle}",
+      "current": "Obecnie",
+      "since": "od {from}",
+      "range": "{from} – {to}",
+      "source": {
+        "create": "Utworzenie",
+        "assign": "Przypisanie planisty",
+        "transfer": "Przekazanie",
+        "backfill": "Dane historyczne",
+        "unassign": "Zdjęcie planisty",
+        "resignation": "Rezygnacja planisty"
+      },
+      "createdBy": "Dodał: {name}",
+      "assignedBy": "Przypisał: {name}",
+      "unassignedNode": "Bez planisty",
+      "unassignedBy": "Zdjął: {name} · {role}",
+      "requestedBy": "Wnioskował: {name} · {role}",
+      "approvedBy": "Zatwierdził: {name} · {role}",
+      "backfillNote": "Przypisanie sprzed wprowadzenia historii — początek to data dodania ciągnika.",
+      "pendingNode": "Oczekuje na decyzję: przekazanie do {to}",
+      "pendingMeta": "Wniosek z {date} · wnioskuje {name} ({role})",
+      "closedRequests": "{count, plural, one {Odrzucony lub anulowany wniosek (#)} few {Odrzucone lub anulowane wnioski (#)} many {Odrzucone lub anulowane wnioski (#)} other {Odrzucone lub anulowane wnioski (#)}}",
+      "error": "Nie udało się wczytać historii planistów.",
+      "retry": "Spróbuj ponownie",
+      "forbidden": "Nie masz już wglądu w historię planistów tego ciągnika.",
+      "resignedBy": "Zrezygnował: {name}",
+      "pendingNodeResignation": "Oczekuje na decyzję: rezygnacja planisty"
+    },
+    "empty": {
+      "pendingDecider": {
+        "title": "Brak wniosków do decyzji",
+        "message": "Nowe wnioski o przekazanie ciągników i rezygnacje planistów pojawią się tutaj."
+      },
+      "pendingAuthor": {
+        "title": "Brak oczekujących wniosków",
+        "messagePlanista": "Aby przekazać ciągnik innemu planiście, złóż wniosek.",
+        "messageOpiekun": "Wniosek o zmianę planisty złożysz w formularzu edycji ciągnika.",
+        "action": "Przekaż ciągnik",
+        "resignHint": "Rezygnację z ciągnika zgłosisz w jego karcie na zakładce „Flota”."
+      },
+      "decided": {
+        "title": "Brak rozpatrzonych wniosków",
+        "message": "Tu pojawią się zatwierdzone, odrzucone i anulowane wnioski."
+      },
+      "decidedFiltered": {
+        "title": "Brak wyników",
+        "message": "Brak wniosków o wybranym statusie.",
+        "action": "Wyczyść filtry"
+      },
+      "notLider": {
+        "title": "Sekcja dla liderów planistów",
+        "message": "Wnioski o przekazanie ciągników rozpatruje lider planisty lub administrator."
+      }
+    },
+    "resign": {
+      "button": "Zrezygnuj z ciągnika",
+      "title": "Wniosek o rezygnację z ciągnika",
+      "effectTrips": "Po zatwierdzeniu ciągnik zostanie bez planisty — wyjazdów nie będzie można zgłaszać do czasu przypisania nowego.",
+      "effectFleet": "Po zatwierdzeniu ciągnik zniknie z Twojej floty. Dotychczasowe wyjazdy zachowują swojego planistę.",
+      "effectUntil": "Do czasu decyzji nadal prowadzisz ten ciągnik.",
+      "activeTripNote": "Ciągnik ma teraz niezakończony wyjazd. Wniosek możesz złożyć, ale rezygnację będzie można zatwierdzić dopiero po zakończeniu albo anulowaniu wyjazdu.",
+      "reason": "Powód rezygnacji",
+      "reasonPlaceholder": "Dlaczego rezygnujesz z prowadzenia tego ciągnika?",
+      "reasonHint": "Powód zobaczy Twój lider lub administrator; zostanie zapisany w historii planistów.",
+      "info": "Rezygnacja zacznie obowiązywać dopiero po zatwierdzeniu przez Twojego lidera lub administratora. Nie wysyłamy powiadomień — wniosek czeka na ich liście wniosków do decyzji.",
+      "submit": "Zgłoś rezygnację",
+      "success": "Wniosek o rezygnację wysłany do zatwierdzenia",
+      "errors": {
+        "notCurrent": "Nie prowadzisz już tego ciągnika — widok został odświeżony.",
+        "vehicleInactive": "Ciągnik jest wyłączony — nie można zgłosić rezygnacji.",
+        "generic": "Nie udało się wysłać wniosku o rezygnację. Spróbuj ponownie."
+      },
+      "pendingOtherHint": "Dla tego ciągnika czeka już wniosek — rezygnację zgłosisz po jego rozpatrzeniu.",
+      "pendingOwnHint": "Twoja rezygnacja czeka na decyzję.",
+      "pendingOwnLink": "Anuluj w „Moje wnioski”",
+      "approvedWhileOpen": "Rezygnacja zatwierdzona — ciągnik {vehicle} nie jest już w Twojej flocie.",
+      "decisionDescription": "{plate}: rezygnacja planisty {from}"
+    },
+    "kind": {
+      "resignation": "Rezygnacja"
+    }
+  },
+  "missingDocuments": {
+    "title": "Brakujące dokumenty",
+    "insurance": "Ubezpieczenie/OCP",
+    "registryUnset": "Rejestr firmy — nie wybrano rodzaju rejestru",
+    "registryCeidg": "CEIDG",
+    "registryKrs": "KRS",
+    "registryForeign": "Rejestr zagraniczny",
+    "cabotage": "Ubezpieczenie kabotażowe DE",
+    "addAction": "Dodaj",
+    "addActionAria": "Dodaj: {document}",
+    "chooseRegistryAction": "Wybierz rejestr",
+    "chip": "Brak dokumentów",
+    "chipTitle": "Brakujące dokumenty: {list}"
+  },
+  "pendingData": {
+    "badge": "Do uzupełnienia",
+    "badgeTitle": "Do uzupełnienia: {list}",
+    "fleetTitle": "Flota: {vehicles} ciągn., {trailers} nacz., {drivers} kier.",
+    "tabCount": "{count} do uzupełnienia",
+    "fillFieldAria": "Do uzupełnienia — uzupełnij: {field}",
+    "fillRowAria": "Do uzupełnienia: {list} — uzupełnij dane",
+    "openFleetAria": "Do uzupełnienia: {fleet} — pokaż flotę",
+    "rowHint": ", do uzupełnienia",
+    "previewSr": "(po zapisie)",
+    "previewTitle": "Puste — po zapisie zostanie oznaczone „Do uzupełnienia”",
+    "markLabels": {
+      "gpsAgreementScan": "Umowa GPS",
+      "countries": "GB / IT / FR",
+      "certXlFile": "Certyfikat XL",
+      "adrCertificateFile": "Świadectwo ADR"
+    }
+  },
+  "dataFillMode": {
+    "banner": {
+      "title": "Tryb uzupełniania danych jest włączony",
+      "titleUntil": "Tryb uzupełniania danych — do {date} włącznie",
+      "body": "Nowego przewoźnika, ciągnik, naczepę i kierowcę można zapisać bez kompletu danych. Puste pola dostaną oznaczenie „Do uzupełnienia”. Do czasu uzupełnienia oznaczonego ciągnika, naczepy ani kierowcy nie da się wybrać do nowego wyjazdu — pozostałe jeżdżą normalnie; oznaczony przewoźnik nie zgłosi żadnego wyjazdu ani wniosku.",
+      "settingsLink": "Ustawienia",
+      "dismiss": "Ukryj do końca sesji"
+    },
+    "form": {
+      "notice": "Tryb uzupełniania danych: wymagane są tylko pola oznaczone *. Puste pola i brakujące pliki dostaną oznaczenie „Do uzupełnienia”. {entity, select, carrier {Do czasu uzupełnienia przewoźnik nie zgłosi żadnego wyjazdu ani wniosku.} vehicle {Do czasu uzupełnienia tego ciągnika nie da się wybrać do nowego wyjazdu, a wnioski za wyjazdy z nim czekają — pozostałe ciągniki przewoźnika jeżdżą normalnie.} trailer {Do czasu uzupełnienia tej naczepy nie da się wybrać do nowego wyjazdu, a wnioski za wyjazdy z nią czekają — pozostałe naczepy przewoźnika jeżdżą normalnie.} driver {Do czasu uzupełnienia tego kierowcy nie da się wybrać do nowego wyjazdu, a wnioski za wyjazdy z nim czekają — pozostali kierowcy przewoźnika jeżdżą normalnie.} other {Do czasu uzupełnienia rekordu nie da się wybrać do nowego wyjazdu.}}",
+      "turnedOff": "Tryb uzupełniania danych został wyłączony. Uzupełnij wymagane pola i zapisz ponownie.",
+      "summary": "Po zapisie do uzupełnienia: {count}",
+      "summaryTitle": "Do uzupełnienia po zapisie: {list}",
+      "carrierDocsHint": "W trybie uzupełniania pliki można dodać później. Brakujące będą widoczne jako „Brak dokumentów” i do czasu dodania blokują wszystkie wyjazdy oraz wnioski przewoźnika.",
+      "emailHint": "Bez e-maila przewoźnik nie dostanie hasła. Po wpisaniu adresu użyj „Resetuj hasło”."
+    }
+  },
+  "carrierFleet": {
+    "strip": "Flota",
+    "title": "Flota — {carrier}",
+    "description": "Ciągniki, naczepy i kierowcy przewoźnika",
+    "tabs": {
+      "vehicles": "Ciągniki",
+      "trailers": "Naczepy",
+      "drivers": "Kierowcy"
+    },
+    "entryAria": "{type}: {count}",
+    "entryAriaPending": "{type}: {count}, {pending} do uzupełnienia",
+    "entryAriaPendingOnly": "{type}, {pending} do uzupełnienia",
+    "countOverflow": "100+",
+    "search": {
+      "vehicles": "Szukaj po numerze rejestracyjnym lub bocznym…",
+      "trailers": "Szukaj po numerze rejestracyjnym…",
+      "drivers": "Szukaj po nazwisku lub telefonie…"
+    },
+    "empty": {
+      "vehicles": {
+        "title": "Brak ciągników",
+        "message": "Ten przewoźnik nie ma jeszcze ciągników."
+      },
+      "trailers": {
+        "title": "Brak naczep",
+        "message": "Ten przewoźnik nie ma jeszcze naczep."
+      },
+      "drivers": {
+        "title": "Brak kierowców",
+        "message": "Ten przewoźnik nie ma jeszcze kierowców."
+      }
+    },
+    "noResults": "Nic nie znaleziono",
+    "limitNotice": "Pokazano pierwsze 100 pozycji."
+  },
+  "documentVerification": {
+    "title": "Weryfikacja dokumentów",
+    "subtitle": "Pliki przesłane przez przewoźników. Zatwierdzony plik zaczyna obowiązywać, odrzucony wraca do przewoźnika z powodem.",
+    "filters": {
+      "carrier": "Przewoźnik",
+      "allCarriers": "Wszyscy przewoźnicy",
+      "carrierOption": "{name} ({count})",
+      "kind": "Rodzaj dokumentu",
+      "allKinds": "Wszystkie dokumenty",
+      "groupFleetVehicles": "Ciągniki",
+      "groupFleetTrailers": "Naczepy",
+      "groupFleetDrivers": "Kierowcy",
+      "clear": "Wyczyść filtry"
+    },
+    "columns": {
+      "uploadedAt": "Przesłano",
+      "carrier": "Przewoźnik",
+      "document": "Dokument",
+      "fileName": "Plik",
+      "expiresAt": "Ważny do",
+      "actions": "Akcje"
+    },
+    "uploadedBy": "przez {name}",
+    "entity": {
+      "company": "Dokument firmowy",
+      "vehicle": "Ciągnik {vehicle}",
+      "trailer": "Naczepa {plate}",
+      "driver": "Kierowca {name}"
+    },
+    "actions": {
+      "open": "Otwórz",
+      "approve": "Zatwierdź",
+      "reject": "Odrzuć",
+      "openAria": "Otwórz plik {fileName} w nowej karcie",
+      "approveAria": "Zatwierdź: {document}, {carrier}",
+      "rejectAria": "Odrzuć: {document}, {carrier}"
+    },
+    "approvedToast": "Zatwierdzono: {document}",
+    "rejectedToast": "Odrzucono: {document}",
+    "reject": {
+      "title": "Odrzucić dokument?",
+      "description": "{carrier} · {document} · {fileName}",
+      "reasonLabel": "Powód odrzucenia",
+      "reasonHint": "Przewoźnik zobaczy powód w zakładce Dokumenty i otrzyma go e-mailem.",
+      "reasonTooShort": "Podaj powód (min. 3 znaki).",
+      "confirm": "Odrzuć dokument"
+    },
+    "errors": {
+      "stale": "Ten plik został już rozpatrzony lub usunięty. Lista została odświeżona.",
+      "openFailed": "Nie udało się otworzyć pliku. Spróbuj ponownie.",
+      "popupBlocked": "Nie można otworzyć nowej karty. Zezwól na wyskakujące okienka dla tej strony i spróbuj ponownie."
+    },
+    "empty": {
+      "title": "Brak dokumentów do weryfikacji",
+      "message": "Wszystkie przesłane pliki zostały rozpatrzone."
+    },
+    "emptyFiltered": {
+      "title": "Brak wyników",
+      "message": "Brak plików spełniających wybrane filtry."
+    }
+  },
+  "settings": {
+    "title": "Ustawienia",
+    "subtitle": "Parametry systemu",
+    "kontrola": {
+      "title": "Kontrola floty i przebiegu",
+      "obsadzenieMinPct": "Próg obsadzenia",
+      "obsadzenieMinPctHint": "Poniżej tej wartości wskaźnik „Obsadzenie” na Kontroli sygnalizuje alarm.",
+      "gpsMinPct": "Próg ciągników z GPS",
+      "gpsMinPctHint": "Poniżej tej wartości wskaźnik „Ciągniki z GPS” sygnalizuje alarm.",
+      "postojDays": "Postój — liczba dni",
+      "postojDaysHint": "Ciągniki stojące dłużej trafiają do list „Postój” na Kontroli.",
+      "kmLowThreshold": "Próg km na dzień",
+      "kmLowThresholdHint": "Dzień gwarancyjny z przebiegiem poniżej tej wartości jest oznaczany na tablicy km i trafia do e-maila planisty.",
+      "unit": {
+        "pct": "%",
+        "days": "dni",
+        "km": "km"
+      },
+      "default": "Domyślnie: {value}",
+      "range": "Wartość od {min} do {max}",
+      "integer": "Podaj liczbę całkowitą",
+      "auditNote": "Zmiany obowiązują od razu i są zapisywane w dzienniku audytu.",
+      "lastChange": "Ostatnia zmiana: {date} · {name}"
+    },
+    "save": "Zapisz",
+    "cancel": "Anuluj",
+    "saved": "Zapisano ustawienia",
+    "error": "Nie udało się zapisać ustawień",
+    "dataFillMode": {
+      "title": "Tryb uzupełniania danych",
+      "description": "Gdy tryb jest aktywny, formularze dodawania przewoźnika, ciągnika, naczepy i kierowcy pozwalają zapisać rekord bez kompletu danych. Puste pola dostają oznaczenie „Do uzupełnienia”. Do czasu uzupełnienia oznaczonego ciągnika, naczepy ani kierowcy nie da się wybrać do nowego wyjazdu (pozostałe jeżdżą normalnie), a oznaczony przewoźnik nie zgłosi żadnego wyjazdu ani wniosku. Edycja istniejących rekordów działa jak zwykle.",
+      "enable": "Włącz tryb uzupełniania danych",
+      "until": "Do dnia (włącznie)",
+      "untilHint": "Od 00:00 następnego dnia (czas polski) tryb wyłączy się sam. Puste — tryb działa do ręcznego wyłączenia.",
+      "untilPast": "Data nie może być wcześniejsza niż dzisiaj.",
+      "offNote": "Wyłączenie nie usuwa oznaczeń: rekordy zapisane w tym trybie zostają „Do uzupełnienia” — z tymi samymi skutkami — dopóki ktoś ich nie uzupełni.",
+      "status": {
+        "active": "Aktywny — bez daty końcowej",
+        "activeUntil": "Aktywny do {date}",
+        "off": "Wyłączony",
+        "expired": "Wygasł {date}"
+      },
+      "expiredNote": "Tryb wyłączył się sam po {date}. Aby go przywrócić, zaznacz go ponownie i zapisz."
+    }
+  },
+  "gpsDevices": {
+    "title": "Urządzenia GPS",
+    "subtitle": "Rejestr lokalizatorów myfloat — wspólny dla wszystkich opiekunów",
+    "add": "Dodaj urządzenie",
+    "status": {
+      "uzywany": "Używane",
+      "wolny": "Wolne",
+      "serwis": "Serwis"
+    },
+    "statusTooltip": {
+      "uzywany": "Zamontowane w pojeździe",
+      "wolny": "Sprawne, gotowe do montażu",
+      "serwis": "W naprawie — nie do montażu"
+    },
+    "tiles": {
+      "all": "Wszystkie",
+      "filterAria": "{label}: {count} — pokaż tylko te urządzenia",
+      "allAria": "{label}: {count} — pokaż wszystkie urządzenia"
+    },
+    "filters": {
+      "search": "Szukaj: numer, ID, nr rej., nr boczny, przewoźnik",
+      "status": "Status",
+      "statusAll": "Wszystkie statusy",
+      "clear": "Wyczyść filtry"
+    },
+    "col": {
+      "number": "Numer",
+      "gpsId": "ID urządzenia",
+      "status": "Status",
+      "vehicle": "Pojazd / przewoźnik",
+      "notes": "Notatka",
+      "changed": "Zmieniono",
+      "actions": "Akcje"
+    },
+    "changedBySystem": "system",
+    "noGpsId": "brak ID",
+    "rowActions": "Akcje — urządzenie {number}",
+    "actions": {
+      "mount": "Zamontuj w pojeździe…",
+      "unmount": "Zdejmij z pojazdu…",
+      "toService": "Oddaj do serwisu",
+      "toFree": "Przywróć jako wolne",
+      "edit": "Edytuj",
+      "delete": "Usuń"
+    },
+    "form": {
+      "titleCreate": "Nowe urządzenie GPS",
+      "titleEdit": "Urządzenie {number}",
+      "number": "Numer urządzenia",
+      "numberHint": "Nowe urządzenie trafia do rejestru jako „Wolne”.",
+      "numberReadOnly": "Numeru nie można zmienić po dodaniu urządzenia.",
+      "numberRenameHint": "Rozpoczęte wyjazdy zachowają w historii dotychczasowy numer.",
+      "numberIsGpsId": "Ten tekst jest ID urządzenia w rejestrze. Numer nie może być taki sam jak żadne ID.",
+      "gpsId": "ID urządzenia",
+      "gpsIdRequired": "Podaj ID urządzenia.",
+      "gpsIdTooLong": "ID urządzenia — maks. {max} znaków.",
+      "gpsIdMissingHint": "Urządzenie nie ma jeszcze ID. Uzupełnij, gdy je poznasz.",
+      "notes": "Notatka",
+      "duplicate": "Urządzenie o tym numerze już istnieje.",
+      "numberRequired": "Podaj numer urządzenia.",
+      "numberTooLong": "Numer urządzenia — maks. {max} znaków.",
+      "numberPlaceholder": "„{value}” nie jest numerem urządzenia.",
+      "notesTooLong": "Notatka — maks. {max} znaków."
+    },
+    "mount": {
+      "title": "Zamontuj urządzenie {number}",
+      "vehicle": "Pojazd",
+      "vehiclePlaceholder": "Wybierz pojazd bez urządzenia…",
+      "vehicleSearch": "Szukaj: nr rej., nr boczny, przewoźnik",
+      "vehicleOption": "{vehicle} · {carrier}",
+      "noVehicles": "Brak pojazdów bez urządzenia",
+      "vehicleRequired": "Wybierz pojazd.",
+      "noAgreement": "Ciągnik nie ma zatwierdzonej umowy GPS. Po montażu dostanie oznaczenie „Do uzupełnienia” i przewoźnik nie wybierze go do wyjazdu, dopóki umowa nie zostanie dodana i zatwierdzona. Umowę dodasz w formularzu ciągnika.",
+      "noAgreementShort": "bez zatwierdzonej umowy GPS — po montażu „Do uzupełnienia”",
+      "submit": "Zamontuj"
+    },
+    "unmount": {
+      "title": "Zdejmij urządzenie {number}",
+      "body": "Pojazd {vehicle} zostanie bez urządzenia GPS.",
+      "target": "Status urządzenia po zdjęciu",
+      "toFree": "Wolne — sprawne, gotowe do montażu",
+      "toService": "Serwis — do naprawy",
+      "targetRequired": "Wybierz status urządzenia po zdjęciu.",
+      "submit": "Zdejmij"
+    },
+    "delete": {
+      "title": "Usunąć urządzenie {number}?",
+      "body": "Urządzenie zniknie z rejestru. Historia zmian zostaje w dzienniku audytu."
+    },
+    "toast": {
+      "created": "Dodano urządzenie {number}",
+      "mounted": "Zamontowano urządzenie {number}",
+      "unmounted": "Zdjęto urządzenie {number}",
+      "statusChanged": "Urządzenie {number}: {status}",
+      "deleted": "Usunięto urządzenie {number}",
+      "refreshed": "Lista urządzeń została odświeżona."
+    },
+    "empty": {
+      "title": "Brak urządzeń w rejestrze",
+      "message": "Dodaj pierwszy lokalizator albo przypisz numer w formularzu pojazdu.",
+      "filtered": "Brak urządzeń dla wybranych filtrów",
+      "filteredMessage": "Zmień wyszukiwanie lub status albo wyczyść filtry."
+    },
+    "errors": {
+      "GPS_DEVICE_NUMBER_TAKEN": "Urządzenie o tym numerze już istnieje.",
+      "GPS_DEVICE_GPS_ID_TAKEN": "Urządzenie o tym ID już istnieje.",
+      "GPS_DEVICE_NUMBER_IS_GPS_ID": "Wpisany tekst to ID innego urządzenia, a nie jego numer. Wybierz urządzenie z listy — w tym polu zapisuje się numer.",
+      "GPS_DEVICE_RENAME_FORBIDDEN": "Numer urządzenia może zmienić tylko administrator.",
+      "GPS_DEVICE_MOUNTED_ELSEWHERE": "Urządzenie jest już zamontowane w pojeździe {vehicle}.",
+      "GPS_DEVICE_MOUNTED_ELSEWHERE_UNKNOWN": "Urządzenie jest już zamontowane w innym pojeździe.",
+      "GPS_DEVICE_IN_SERVICE": "Urządzenie jest w serwisie — nie można go zamontować.",
+      "GPS_DEVICE_NOT_FREE": "Urządzenie jest zamontowane w pojeździe — najpierw je zdejmij.",
+      "GPS_DEVICE_VEHICLE_HAS_DEVICE": "Ten pojazd ma już zamontowane urządzenie GPS. Wybierz inny pojazd.",
+      "GPS_DEVICE_DELETE_FORBIDDEN_STATE": "Nie można usunąć zamontowanego urządzenia — najpierw je zdejmij.",
+      "GPS_DEVICE_NOT_MOUNTED": "Urządzenie nie jest już zamontowane w żadnym pojeździe.",
+      "GPS_DEVICE_VEHICLE_NOT_MOUNTABLE": "W tym pojeździe nie można zamontować urządzenia — pojazd usunięty, wyłączony albo przewoźnik nieaktywny.",
+      "notFound": "Urządzenie nie istnieje już w rejestrze.",
+      "generic": "Nie udało się zapisać zmian urządzenia."
     }
   }
 }

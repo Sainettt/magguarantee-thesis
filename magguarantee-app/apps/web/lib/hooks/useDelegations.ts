@@ -3,6 +3,7 @@
 // TanStack Query hooks for /delegations (carrier panel — Phase 3).
 
 import {
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -26,9 +27,12 @@ import {
   markDelegationInTransit,
   markDelegationReady,
   markDelegationReturned,
+  restoreDelegation,
   submitDelegation,
 } from '@/lib/api/delegations';
+import { START_IN_TRANSIT_FILTERS } from '@/lib/carrier/startInTransit';
 import { GUARANTEE_KEY } from '@/lib/hooks/useGuarantee';
+import { KONTROLA_KEY } from '@/lib/hooks/useKontrola';
 
 export const DELEGATIONS_KEY = ['delegations'] as const;
 
@@ -55,6 +59,25 @@ export function useDelegations(
 }
 
 /**
+ * `GET /delegations` as an infinite list — the carrier's «Wyjazdy» (docs/14
+ * §27.15.1, docs/42 stage 3): pages of `limit` appended by «Pokaż więcej»
+ * instead of a 50-row ceiling. `cursor` is owned by the query (the page
+ * param); a filter change is a new key, so the pages start over. The key sits
+ * under `DELEGATIONS_KEY` (['delegations', 'infinite', filters]), so every
+ * delegation mutation and the live `delegation` / `user` / `planner_transfer`
+ * topics refresh it. `useDelegations` above stays as it is for the internal
+ * screens.
+ */
+export function useInfiniteDelegations(filters: Omit<DelegationFilters, 'cursor'>) {
+  return useInfiniteQuery({
+    queryKey: [...DELEGATIONS_KEY, 'infinite', filters],
+    queryFn: ({ pageParam }) => listDelegations({ ...filters, cursor: pageParam }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+  });
+}
+
+/**
  * `GET /delegations?claimable=true` (carrier) — Phase 7 REWORK 2026-06-20 #4.
  * The carrier's own outings in {`w_trasie`, `zjechal`} that have no linked
  * wniosek yet — the source for the wyjazd selector in the new-claim form. The
@@ -68,6 +91,16 @@ export function useClaimableDelegations() {
     // hard reload; short stale window covers double-entry into the form.
     staleTime: 10_000,
   });
+}
+
+/**
+ * The carrier's trips in `w_trasie` — the ONE read behind two blocks of
+ * «Start» (docs/14 §27.5.1 item 3 «Powrót opóźniony», §27.5.2 «Teraz w
+ * trasie»; docs/42 stage 5): one cache entry under `DELEGATIONS_KEY`, so every
+ * delegation mutation refreshes both.
+ */
+export function useCarrierInTransitDelegations() {
+  return useDelegations(START_IN_TRANSIT_FILTERS);
 }
 
 /**
@@ -128,6 +161,10 @@ export function useCancelDelegation(
     ...opts,
     onSuccess: (...args) => {
       qc.invalidateQueries({ queryKey: DELEGATIONS_KEY });
+      // A cancelled wyjazd no longer silences the watchdog, and a late one
+      // drops off the Porozumienie row (`lateDelegation`, docs/33 §4.3) —
+      // refresh the compliance surfaces too.
+      qc.invalidateQueries({ queryKey: GUARANTEE_KEY });
       opts?.onSuccess?.(...args);
     },
   });
@@ -204,6 +241,34 @@ export function useMarkDelegationReturned(
       // `zjechal` sets a fresh watchdog anchor (last return) and starts the
       // 10-working-day counter — refresh the compliance surfaces (§12.0).
       qc.invalidateQueries({ queryKey: GUARANTEE_KEY });
+      opts?.onSuccess?.(...args);
+    },
+  });
+}
+
+// ─── «Przywróć» (docs/33 §4.2, docs/14 §22.3) ─────────────────────────
+
+/**
+ * `POST /delegations/:id/restore` — admin («delegations.restore»). On success
+ * the detail cache takes the answer, and the lists + the watchdog surfaces
+ * (compliance board, carrier badges, Kontrola A5) refetch: a restored
+ * `zgloszony` may silence the counter again (docs/33 §4.2 hook). The caller
+ * maps refusals with `restoreDelegationErrorKind` — pass a hook-level
+ * `onError` so the global safety-net toast stays out of it.
+ */
+export function useRestoreDelegation(
+  opts?: UseMutationOptions<DelegationDto, Error, { id: string }>,
+) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id }) => restoreDelegation(id),
+    ...opts,
+    onSuccess: (...args) => {
+      const [dto] = args;
+      qc.setQueryData([...DELEGATIONS_KEY, 'detail', dto.id], dto);
+      qc.invalidateQueries({ queryKey: DELEGATIONS_KEY });
+      qc.invalidateQueries({ queryKey: GUARANTEE_KEY });
+      qc.invalidateQueries({ queryKey: KONTROLA_KEY });
       opts?.onSuccess?.(...args);
     },
   });

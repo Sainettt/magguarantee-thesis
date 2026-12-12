@@ -36,7 +36,8 @@ import {
 import type { Env } from '../../config/env.schema';
 import type { AuditWriter } from '../audit/audit.service';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
-import type { CarriersRepository } from '../carriers/carriers.repository';
+import { CarrierReadinessService } from '../carriers/carrier-readiness.service';
+import { CarriersRepository } from '../carriers/carriers.repository';
 import type { DriversRepository } from '../drivers/drivers.repository';
 import type { KmCalcService } from '../km-calc/km-calc.service';
 import type { MailService } from '../mail/mail.service';
@@ -50,6 +51,7 @@ import type {
   UpdateClaimData,
 } from './claims.repository';
 import type { NrZglService } from './nr-zgl.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
 
 /** Fixed clock. Every window case expresses `statusChangedAt` relative to it. */
 const NOW = new Date('2026-07-22T10:00:00.000Z');
@@ -60,14 +62,13 @@ function makeAuth(
   role: AuthUser['role'] = 'przewoznik',
   sub = 'u-carrier-1',
 ): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'carrier1',
     email: 'carrier@example.com',
     name: 'Carrier One',
-    role,
     mustChangePassword: false,
-  };
+  });
 }
 
 function makeBreakdown(): KmCalcBreakdown {
@@ -79,6 +80,10 @@ function makeBreakdown(): KmCalcBreakdown {
     breakdown: [],
     firstDay: null,
     lastDay: null,
+    // Settlement fields (2026-09-20): every week of this fixture has its
+    // guarantee ON, so the active day count equals the total.
+    daysActive: 20,
+    daysTotal: 20,
   };
 }
 
@@ -94,7 +99,8 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     carrierId: 'c-1',
     carrier: { id: 'c-1', login: 'carrier1', name: 'Carrier One' },
     vehicleId: 'v-1',
-    vehicle: { id: 'v-1', plateNumber: 'WX12345' },
+    // docs/32 — the live side number rides into the mails next to the snapshot.
+    vehicle: { id: 'v-1', plateNumber: 'WX12345', sideNumber: '117' },
     vehiclePlateSnapshot: 'WX12345',
     dateStart: new Date('2026-06-01T00:00:00.000Z'),
     dateEnd: new Date('2026-06-20T00:00:00.000Z'),
@@ -112,10 +118,14 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     statusChangedAt: new Date(NOW.getTime() - HOUR),
     decidedById: 'u-decider',
     decidedBy: null,
+    // docs/42 stage 2 — the first decision stamp (null until decided).
+    decidedAt: null,
+    decidedFromAuthorization: false,
     verifiedAt: new Date('2026-06-21T09:00:00.000Z'),
     verifiedById: 'u-verifier',
     verifiedBy: null,
     comment: null,
+    decisionComment: null,
     orderNumber: null,
     orderDate: null,
     amountApproved: null,
@@ -150,6 +160,8 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     delegationPlannedReturnAt: null,
     delegationActualReturnAt: null,
     delegationStatus: null,
+    delegationBreakAnchorAt: null,
+    delegationBreakDeadlineAt: null,
     periodAdjustedByVerifier: false,
     autoRecalcState: 'none',
     createdAt: new Date('2026-06-21T08:00:00.000Z'),
@@ -211,7 +223,7 @@ function makeRepo(seed: ClaimRow): RepoFake {
 
 function makeCarriersRepo(): CarriersRepository {
   return {
-    list: jest.fn(async () => [{ id: 'c-1', userId: 'u-carrier-1' }]),
+    findIdByUserId: jest.fn(async (userId: string) => (userId === 'u-carrier-1' ? 'c-1' : null)),
   } as unknown as CarriersRepository;
 }
 
@@ -236,6 +248,8 @@ function makePrismaService(): { prisma: PrismaService; client: unknown } {
       })),
     },
     vehicle: { findFirst: jest.fn(async () => null) },
+    delegation: { findFirst: jest.fn(async () => null) },
+    vehiclePlannerAssignment: { findMany: jest.fn(async () => []) },
     appConfig: { findMany: jest.fn(async () => []) },
     claim: { update: jest.fn(), findFirst: jest.fn() },
     claimSequence: { upsert: jest.fn() },
@@ -282,6 +296,7 @@ function makeService(
   repoFake: RepoFake,
   prisma: PrismaService,
   mail?: MailService,
+  readiness?: CarrierReadinessService,
 ): ClaimsService {
   const noop = {} as unknown;
   return new ClaimsService(
@@ -296,6 +311,9 @@ function makeService(
     { log: jest.fn(async () => undefined) } as unknown as AuditWriter,
     mail,
     mail ? makeConfig() : undefined,
+    undefined,
+    undefined,
+    readiness,
   );
 }
 
@@ -715,6 +733,9 @@ describe('ClaimsService.submitReklamacja — REWORK 2026-07-31', () => {
     expect(patch.reklamacjaResolution).toBeUndefined();
     expect(patch.reklamacjaOrderNumber).toBeUndefined();
     expect(patch.reklamacjaDecidedAt).toBeUndefined();
+    // docs/42 stage 2 — filing never moves the first decision stamp.
+    expect(patch).not.toHaveProperty('decidedAt');
+    expect(patch).not.toHaveProperty('decidedFromAuthorization');
 
     // Audit `before` = the pre-mutation projection (interceptor picks it up).
     const before = store.before as Record<string, unknown>;
@@ -754,6 +775,7 @@ describe('ClaimsService.submitReklamacja — REWORK 2026-07-31', () => {
       nrZgl: string;
       carrierName: string;
       vehiclePlate: string;
+      vehicleSideNumber: string | null;
       kwota: string;
       wnioskowana: string;
       wyplacona: string;
@@ -764,6 +786,7 @@ describe('ClaimsService.submitReklamacja — REWORK 2026-07-31', () => {
     expect(props.nrZgl).toBe(seeded.nrZgl);
     expect(props.carrierName).toBe('Carrier One');
     expect(props.vehiclePlate).toBe('WX12345');
+    expect(props.vehicleSideNumber).toBe('117');
     expect(props.kwota).toBe('50.00');
     expect(props.wnioskowana).toBe('200.00');
     expect(props.wyplacona).toBe('150.00');
@@ -781,5 +804,281 @@ describe('ClaimsService.submitReklamacja — REWORK 2026-07-31', () => {
     expect(carrierTo).toBe('carrier@example.com');
     expect(carrierProps.kwota).toBe('50.00');
     expect(carrierProps.deeplink).toContain('/carrier/claims/');
+  });
+});
+
+// docs/36 decision 10 — a reklamacja is blocked by «braki danych» like the
+// wniosek: the carrier's own (marks, missing mandatory documents) or those of
+// the wniosek's trip; carrier only for a legacy wniosek without an outing.
+describe('ClaimsService.submitReklamacja — CARRIER_DATA_INCOMPLETE (docs/36)', () => {
+  beforeAll(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  function readinessAnswering(incomplete: boolean) {
+    const claimDataIncomplete = jest.fn(async () => incomplete);
+    return {
+      readiness: { claimDataIncomplete } as unknown as CarrierReadinessService,
+      claimDataIncomplete,
+    };
+  }
+
+  async function caughtFrom(p: Promise<unknown>): Promise<unknown> {
+    try {
+      await p;
+      return null;
+    } catch (e) {
+      return e;
+    }
+  }
+
+  it("braki danych → 422 CARRIER_DATA_INCOMPLETE scoped to the wniosek's trip; nothing written", async () => {
+    const seeded = makeClaim({ delegationId: 'deleg-7' });
+    const repoFake = makeRepo(seeded);
+    const { prisma } = makePrismaService();
+    const { readiness, claimDataIncomplete } = readinessAnswering(true);
+    const svc = makeService(repoFake, prisma, undefined, readiness);
+
+    const caught = await caughtFrom(svc.submitReklamacja(makeAuth(), seeded.nrZgl, dto()));
+
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    expect(codesOf(caught)).toEqual({
+      code: 'CARRIER_DATA_INCOMPLETE',
+      extCode: 'CARRIER_DATA_INCOMPLETE',
+    });
+    expect((caught as UnprocessableEntityException).message).toBe(
+      'Nie można złożyć reklamacji — dane przewoźnika są niekompletne. Skontaktuj się ze swoim opiekunem.',
+    );
+    expect(claimDataIncomplete).toHaveBeenCalledWith('c-1', 'deleg-7');
+    expect(repoFake.updateWithinCalls).toHaveLength(0);
+  });
+
+  it('a legacy wniosek without an outing → the carrier only (no trip)', async () => {
+    const seeded = makeClaim({ delegationId: null });
+    const { readiness, claimDataIncomplete } = readinessAnswering(true);
+    const svc = makeService(makeRepo(seeded), makePrismaService().prisma, undefined, readiness);
+
+    const caught = await caughtFrom(svc.submitReklamacja(makeAuth(), seeded.nrZgl, dto()));
+
+    expect(codesOf(caught).extCode).toBe('CARRIER_DATA_INCOMPLETE');
+    expect(claimDataIncomplete).toHaveBeenCalledWith('c-1', null);
+  });
+
+  it('complete data → the reklamacja is written as before', async () => {
+    const seeded = makeClaim({ delegationId: 'deleg-7' });
+    const repoFake = makeRepo(seeded);
+    const { readiness } = readinessAnswering(false);
+    const svc = makeService(repoFake, makePrismaService().prisma, undefined, readiness);
+
+    await withAuditContext(() => svc.submitReklamacja(makeAuth(), seeded.nrZgl, dto()));
+
+    expect(repoFake.updateWithinCalls).toHaveLength(1);
+  });
+
+  it.each<[string, Partial<ClaimRow>, string]>([
+    [
+      'already submitted (409)',
+      { reklamacjaSubmitted: true, reklamacjaAmount: 100, reklamacjaResolution: 'ODRZUCONA' },
+      'REKLAMACJA_ALREADY_SUBMITTED',
+    ],
+    ['not decided', { status: 'NA_WERYFIKACJI' }, 'REKLAMACJA_CLAIM_NOT_DECIDED'],
+    [
+      'the 48 h window is over',
+      { statusChangedAt: new Date(NOW.getTime() - 48 * HOUR - MINUTE) },
+      'REKLAMACJA_WINDOW_EXPIRED',
+    ],
+    [
+      'nothing left to claim',
+      { status: 'ZAAKCEPTOWANO', origPaymentEur: 200, paymentEur: 200, amountApproved: 200 },
+      'REKLAMACJA_NO_DELTA',
+    ],
+  ])('%s wins over braki danych — the data is not even read', async (_label, overrides, code) => {
+    const seeded = makeClaim({ delegationId: 'deleg-7', ...overrides });
+    const { readiness, claimDataIncomplete } = readinessAnswering(true);
+    const svc = makeService(makeRepo(seeded), makePrismaService().prisma, undefined, readiness);
+
+    const caught = await caughtFrom(svc.submitReklamacja(makeAuth(), seeded.nrZgl, dto()));
+
+    expect(codesOf(caught).extCode).toBe(code);
+    expect(claimDataIncomplete).not.toHaveBeenCalled();
+  });
+
+  it('braki danych win over an amount above the cap', async () => {
+    const seeded = makeAcceptedClaim(200, 150);
+    const { readiness } = readinessAnswering(true);
+    const svc = makeService(makeRepo(seeded), makePrismaService().prisma, undefined, readiness);
+
+    const caught = await caughtFrom(
+      svc.submitReklamacja(makeAuth(), seeded.nrZgl, dto({ kwotaReklamacji: 999 })),
+    );
+
+    expect(codesOf(caught).extCode).toBe('CARRIER_DATA_INCOMPLETE');
+  });
+
+  it("another carrier's wniosek → 403 before the data is read", async () => {
+    const seeded = makeClaim({ carrierId: 'c-OTHER' });
+    const { readiness, claimDataIncomplete } = readinessAnswering(true);
+    const svc = makeService(makeRepo(seeded), makePrismaService().prisma, undefined, readiness);
+
+    await expect(svc.submitReklamacja(makeAuth(), seeded.nrZgl, dto())).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(claimDataIncomplete).not.toHaveBeenCalled();
+  });
+});
+
+// User decision 2026-11-18 (docs/36 decision 16) — the reklamacja reads the
+// same «braki danych» rule with the REAL readiness service and carriers
+// repository: company documents «departure OR now» via the trip's
+// `carrierDocsCompleteAtDeparture`, marks «now». The porozumienie gate is not
+// part of the reklamacja at all.
+describe('ClaimsService.submitReklamacja — company documents «departure OR now» (docs/36 decision 16)', () => {
+  beforeAll(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  const approved = (category: string) => ({ category, status: 'approved', expiresAt: null, createdAt: NOW });
+  const clean = { pendingFields: [] as string[], deletedAt: null as Date | null };
+
+  /** The carrier as `CarriersRepository.findById` reads it: OCP + CEIDG approved. */
+  function carrierPrismaRow(extra: Record<string, unknown>): Record<string, unknown> {
+    return {
+      id: 'c-1',
+      userId: 'u-carrier-1',
+      company: null,
+      nip: '1234567890',
+      vatId: null,
+      contactPerson: 'Jan',
+      phone: '+48 600 000 000',
+      ordersEmail: 'zlecenia@pwz.pl',
+      accountEur: 'PL00',
+      accountPln: null,
+      paymentTerms: 30,
+      insuranceValue: 100_000,
+      numberOfVehicle: null,
+      companyAddress: 'Ul. 1',
+      cabotageDe: false,
+      registryKind: 'ceidg',
+      pendingFields: [],
+      attachments: [approved('insurance'), approved('ceidg')],
+      opiekunId: 'op-1',
+      createdAt: NOW,
+      updatedAt: NOW,
+      deletedAt: null,
+      user: { id: 'u-carrier-1', login: 'carrier1', email: 'carrier@example.com', name: null, active: true },
+      opiekun: { id: 'op-1', login: 'op', name: null },
+      _count: { vehicles: 1, trailers: 1, drivers: 1 },
+      vehicles: [],
+      trailers: [],
+      drivers: [],
+      ...extra,
+    };
+  }
+
+  function realReadiness(opts: {
+    carrier?: Record<string, unknown>;
+    docsAtDeparture: boolean | null;
+    driverMarks?: string[];
+  }): CarrierReadinessService {
+    const prisma = {
+      tx: {
+        carrier: { findFirst: jest.fn(async () => carrierPrismaRow(opts.carrier ?? {})) },
+        delegation: {
+          findFirst: jest.fn(async () => ({
+            carrierDocsCompleteAtDeparture: opts.docsAtDeparture,
+            vehicle: clean,
+            trailer: clean,
+            driver: { ...clean, pendingFields: opts.driverMarks ?? [] },
+          })),
+        },
+      },
+    } as unknown as PrismaService;
+    return new CarrierReadinessService(new CarriersRepository(prisma));
+  }
+
+  async function outcome(
+    claim: ClaimRow,
+    readiness: CarrierReadinessService,
+  ): Promise<{ written: number; code: string | undefined }> {
+    const repoFake = makeRepo(claim);
+    const svc = makeService(repoFake, makePrismaService().prisma, undefined, readiness);
+    try {
+      await withAuditContext(() => svc.submitReklamacja(makeAuth(), claim.nrZgl, dto()));
+      return { written: repoFake.updateWithinCalls.length, code: undefined };
+    } catch (e) {
+      return { written: repoFake.updateWithinCalls.length, code: codesOf(e).extCode };
+    }
+  }
+
+  const withTrip = () => makeClaim({ delegationId: 'deleg-7' });
+  const noOcpNow = { attachments: [approved('ceidg')] };
+
+  it('OCP deleted since, complete at departure → the reklamacja is written', async () => {
+    await expect(
+      outcome(withTrip(), realReadiness({ carrier: noOcpNow, docsAtDeparture: true })),
+    ).resolves.toEqual({ written: 1, code: undefined });
+  });
+
+  it('missing at departure, complete now → written («now» counts too)', async () => {
+    await expect(outcome(withTrip(), realReadiness({ docsAtDeparture: false }))).resolves.toEqual({
+      written: 1,
+      code: undefined,
+    });
+  });
+
+  it.each<[string, Parameters<typeof realReadiness>[0]]>([
+    ['missing now AND at departure', { carrier: noOcpNow, docsAtDeparture: false }],
+    ['missing now, no snapshot (pre-release trip)', { carrier: noOcpNow, docsAtDeparture: null }],
+    ['complete at departure, a mark on the carrier now', {
+      carrier: { pendingFields: ['phone'] },
+      docsAtDeparture: true,
+    }],
+    ["complete at departure, the trip's driver marked now", {
+      docsAtDeparture: true,
+      driverMarks: ['idDocumentNumber'],
+    }],
+  ])('%s → 422 CARRIER_DATA_INCOMPLETE, nothing written', async (_label, opts) => {
+    await expect(outcome(withTrip(), realReadiness(opts))).resolves.toEqual({
+      written: 0,
+      code: 'CARRIER_DATA_INCOMPLETE',
+    });
+  });
+
+  it('a legacy wniosek without an outing → the documents «now» (no snapshot to read)', async () => {
+    const readiness = realReadiness({ carrier: noOcpNow, docsAtDeparture: true });
+    await expect(outcome(makeClaim({ delegationId: null }), readiness)).resolves.toEqual({
+      written: 0,
+      code: 'CARRIER_DATA_INCOMPLETE',
+    });
+  });
+});
+
+// docs/32 (2026-11-05) — the list row carries the vehicle's LIVE side number
+// next to the plate SNAPSHOT (the legal value); null when unset or the vehicle
+// is gone.
+describe('ClaimsService.toListItem — vehicleSideNumber', () => {
+  it('carries the live side number beside the plate snapshot', () => {
+    const svc = makeService(makeRepo(makeClaim()), makePrismaService().prisma);
+    const item = svc.toListItem(makeClaim());
+    expect(item.vehiclePlate).toBe('WX12345');
+    expect(item.vehicleSideNumber).toBe('117');
+  });
+
+  it('null when the vehicle has none, null when the vehicle is gone', () => {
+    const svc = makeService(makeRepo(makeClaim()), makePrismaService().prisma);
+    expect(
+      svc.toListItem(
+        makeClaim({ vehicle: { id: 'v-1', plateNumber: 'WX12345', sideNumber: null } }),
+      ).vehicleSideNumber,
+    ).toBeNull();
+    const gone = svc.toListItem(makeClaim({ vehicleId: null, vehicle: null }));
+    expect(gone.vehicleSideNumber).toBeNull();
+    expect(gone.vehiclePlate).toBe('WX12345');
   });
 });

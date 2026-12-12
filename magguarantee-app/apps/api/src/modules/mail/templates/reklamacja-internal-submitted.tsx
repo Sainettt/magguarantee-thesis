@@ -12,6 +12,7 @@
 import * as React from 'react';
 
 import { colors, eyebrowStyle, paragraphStyle } from './_theme';
+import { claimVehicleLabel } from './_vehicle-label';
 import {
   AmountPanel,
   Block,
@@ -25,6 +26,12 @@ export interface ReklamacjaInternalSubmittedProps {
   nrZgl: string;
   carrierName: string;
   vehiclePlate: string;
+  /**
+   * Live `Vehicle.sideNumber` (docs/32) — the «Ciągnik» value is
+   * `formatVehicleLabel` («WGM1234 · 117»). Optional: a job queued before the
+   * field existed renders the plate alone.
+   */
+  vehicleSideNumber?: string | null;
   /** Kwota reklamacji in EUR, pre-formatted (2 dp). */
   kwota: string;
   /** Originally requested dopłata (`origPaymentEur`), pre-formatted. */
@@ -43,6 +50,7 @@ export function ReklamacjaInternalSubmittedEmail({
   nrZgl,
   carrierName,
   vehiclePlate,
+  vehicleSideNumber,
   kwota,
   wnioskowana,
   wyplacona,
@@ -61,7 +69,7 @@ export function ReklamacjaInternalSubmittedEmail({
     >
       <DataSection heading="Wniosek">
         <FieldRow label="Przewoźnik" value={carrierName} />
-        <FieldRow label="Ciągnik" value={vehiclePlate} />
+        <FieldRow label="Ciągnik" value={claimVehicleLabel({ vehiclePlate, vehicleSideNumber })} />
         <FieldRow label="Kwota wnioskowana" value={`${wnioskowana} EUR`} />
         <FieldRow label="Kwota wypłacona" value={`${wyplacona} EUR`} />
         <FieldRow label="Maksimum reklamacji" value={`${maksimum} EUR`} />

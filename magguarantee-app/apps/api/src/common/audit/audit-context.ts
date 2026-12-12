@@ -67,6 +67,35 @@ export interface AuditContextStore {
    * (path params, result id) — `metadata` is for business data.
    */
   metadata?: Record<string, unknown>;
+  /**
+   * Optional runtime override of the decorator's static `@Audit({ action })`,
+   * set via `AuditContext.setAction(...)`. For one route that carries two
+   * distinct business intents selected by the request body — e.g.
+   * `POST /delegations/:id/ready` is the `zgloszony → gotowy` flip by default
+   * and the `gotowy → zgloszony` rollback with `rollback: true`. Only the
+   * service knows which branch ran, so it names the row. `undefined` → the
+   * interceptor keeps `config.action` (every other route, unchanged).
+   */
+  action?: string;
+  /**
+   * Optional runtime override of the decorator's static `@Audit({ targetType })`,
+   * set via `AuditContext.setTargetType(...)`. For one route that acts on one of
+   * several models picked by a path parameter — `POST
+   * /document-verification/:kind/:attachmentId/approve` targets a
+   * `CarrierAttachment`, `VehicleAttachment`, `TrailerAttachment` or
+   * `DriverAttachment` row by `:kind`. `undefined` → the interceptor keeps
+   * `config.targetType` (every other route, unchanged).
+   */
+  targetType?: string;
+  /**
+   * Callbacks registered with `AuditContext.afterCommit(...)`. The
+   * interceptor runs them once the mutation is durable — after the commit of
+   * its transaction (or, with `manualTransaction`, after the handler and the
+   * standalone audit write) — and never when anything rolled back. For side
+   * effects that must not leave the process before the data is committed: a
+   * mail on the queue (docs/39 §4.6 — «konto przywrócone» on restore).
+   */
+  afterCommit?: Array<() => void>;
 }
 
 const storage = new AsyncLocalStorage<AuditContextStore>();
@@ -88,6 +117,9 @@ const storage = new AsyncLocalStorage<AuditContextStore>();
  *    collision). No-op outside any `run(...)` — same defensive contract as
  *    `setBefore`. The interceptor merges this onto its own routing metadata
  *    on commit.
+ *  - `setAction(name)` — override the decorator's static action for this
+ *    request (two body-selected intents behind one route). No-op outside any
+ *    `run(...)`.
  */
 export const AuditContext = {
   current: (): AuditContextStore | undefined => storage.getStore(),
@@ -101,5 +133,41 @@ export const AuditContext = {
     const s = storage.getStore();
     if (!s) return;
     s.metadata = { ...(s.metadata ?? {}), ...meta };
+  },
+  /**
+   * Rename the audit row the interceptor is about to write (see
+   * `AuditContextStore.action`). Last call wins. No-op outside any `run(...)`
+   * — same defensive contract as `setBefore`. Keep the same naming convention
+   * as the decorator's action (a `system.` prefix is still required when the
+   * actor is `system`; `AuditWriter` enforces that on the final name).
+   */
+  setAction: (action: string): void => {
+    const s = storage.getStore();
+    if (s) s.action = action;
+  },
+  /**
+   * Name the model the audit row is about when the route cannot know it
+   * statically (see `AuditContextStore.targetType`). Last call wins. No-op
+   * outside any `run(...)` — same defensive contract as `setAction`. Use a
+   * value of `AUDIT_TARGET_TYPES` (shared), like the decorator.
+   */
+  setTargetType: (targetType: string): void => {
+    const s = storage.getStore();
+    if (s) s.targetType = targetType;
+  },
+  /**
+   * Defer `fn` until the audited request's data is committed (see
+   * `AuditContextStore.afterCommit`); dropped if the request rolls back.
+   * Outside any `run(...)` (a cron, a unit test without the interceptor)
+   * there is no transaction to wait for — `fn` runs at once. `fn` is
+   * fire-and-forget: start async work and catch / log its errors inside.
+   */
+  afterCommit: (fn: () => void): void => {
+    const s = storage.getStore();
+    if (!s) {
+      fn();
+      return;
+    }
+    (s.afterCommit ??= []).push(fn);
   },
 };

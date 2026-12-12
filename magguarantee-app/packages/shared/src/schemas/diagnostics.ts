@@ -7,7 +7,7 @@
 
 import { z } from 'zod';
 
-import { UuidSchema } from './common';
+import { IsoDateTimeSchema, UuidSchema } from './common';
 
 // ─── Dashboard ───────────────────────────────────────────────
 
@@ -17,6 +17,8 @@ export const DashboardClaimSummarySchema = z.object({
   status: z.string(),
   carrierName: z.string().nullable(),
   vehiclePlate: z.string().nullable(),
+  /** 2026-11-05 (docs/32) — live `Vehicle.sideNumber`; `null` when unset / no vehicle. */
+  vehicleSideNumber: z.string().nullable(),
   paymentEur: z.number().nullable(),
   updatedAt: z.string().datetime(),
 });
@@ -33,14 +35,22 @@ export type DashboardClaimSummary = z.infer<
  * carry the signed `workingDaysLeft` (Polish working days) so the web widget
  * can render the «po terminie» / «{n} dni robocze» label without recomputing
  * the calendar. `paymentEur` / `updatedAt` are intentionally dropped — the
- * SLA widget surfaces nrZgl + carrier + plate + the deadline label only.
+ * SLA widget surfaces nrZgl + carrier + vehicle (side number + plate) + the
+ * deadline label only.
  */
 export const DashboardSlaClaimSchema = z.object({
   id: UuidSchema,
   nrZgl: z.string(),
   status: z.string(),
   carrierName: z.string().nullable(),
+  /** The claim's plate snapshot (`vehiclePlateSnapshot`). */
   vehiclePlate: z.string().nullable(),
+  /**
+   * 2026-11-05 (docs/32) — `Vehicle.sideNumber` read LIVE from the claim's
+   * vehicle; `null` when unset or the vehicle is gone. The widget renders
+   * `formatVehicleLabel` (side number first, plate second).
+   */
+  vehicleSideNumber: z.string().nullable(),
   /**
    * Signed Polish-working-day distance from "now" to the SLA deadline.
    * `< 0` → overdue, `0..3` → dueSoon. `overdue` rows always carry a
@@ -181,6 +191,21 @@ export const DiagnosticsDbHealthSchema = z.object({
   redis: z.object({
     ok: z.boolean(),
     latencyMs: z.number().nonnegative(),
+  }),
+  /**
+   * MAGSpace — the employee directory behind the Google SSO (docs/24).
+   *
+   * `configured: false` means this deployment has no directory token, so the
+   * Google path is off and `ok` is meaningless; the UI should say "not
+   * configured" rather than "down". `lastReconcileAt` answers the question an
+   * admin actually has during an incident: how stale can the roles be right
+   * now?
+   */
+  magspace: z.object({
+    configured: z.boolean(),
+    ok: z.boolean(),
+    latencyMs: z.number().nonnegative(),
+    lastReconcileAt: IsoDateTimeSchema.nullable(),
   }),
 });
 export type DiagnosticsDbHealthDto = z.infer<

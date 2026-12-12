@@ -14,6 +14,7 @@ import {
   type DelegationRow,
 } from './delegations.repository';
 import { DelegationsService } from './delegations.service';
+import { makeAuthUser, withoutPermission } from '../../common/testing/make-auth-user';
 
 const DISPATCHER_SUB = 'dys-1';
 const TEAM_ID = 'team-1';
@@ -33,17 +34,16 @@ const RATE_IMPORT = 1.35;
 function auth(
   role: AuthUser['role'],
   sub: string,
-  teamId: string | null = TEAM_ID,
+  teamIds: readonly string[] = [TEAM_ID],
 ): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'actor',
     email: 'actor@example.com',
     name: 'Actor',
-    role,
     mustChangePassword: false,
-    teamId,
-  };
+    teamIds,
+  });
 }
 
 function baseFilters(overrides: Partial<DelegationFilters> = {}): DelegationFilters {
@@ -57,6 +57,7 @@ function makeRow(overrides: Partial<DelegationRow> = {}): DelegationRow {
     vehicle: {
       id: 'veh-1',
       plateNumber: 'PL123',
+      sideNumber: null,
       // Guarantee flag (Porozumienie) carried on the vehicle mini since the
       // claims guarantee gate. `null` baseline — scope tests don't depend on it.
       agreement: null,
@@ -67,6 +68,9 @@ function makeRow(overrides: Partial<DelegationRow> = {}): DelegationRow {
       rateUe: RATE_UE,
       rateExport: RATE_EXPORT,
       rateImport: RATE_IMPORT,
+      ratesPlusTolls: true,
+      agreementScans: [],
+      gpsDeviceNumber: null,
       plannerId: PLANNER_SUB,
       dispatchTeamId: TEAM_ID,
       // Phase 11 Шаг D — live dispatch team on the vehicle mini. `null` is the
@@ -75,6 +79,9 @@ function makeRow(overrides: Partial<DelegationRow> = {}): DelegationRow {
       dispatchTeam: null,
       planner: null,
     },
+    // docs/29 — the trip's own planista snapshot drives the planista scope.
+    plannerId: PLANNER_SUB,
+    planner: null,
     trailerId: 'trl-1',
     trailer: { id: 'trl-1', plateNumber: 'TR1' },
     driverId: 'drv-1',
@@ -104,6 +111,19 @@ function makeRow(overrides: Partial<DelegationRow> = {}): DelegationRow {
     spedOrderNumber: null,
     notes: null,
     claimId: null,
+    cancelledAt: null,
+    cancelledById: null,
+    cancelledBy: null,
+    cancelReason: null,
+    restoredAt: null,
+    restoredById: null,
+    restoredBy: null,
+    gpsDeviceNumberAtDeparture: null,
+    agreementEffectiveAtDeparture: null,
+    carrierDocsCompleteAtDeparture: null,
+    breakAnchorAt: null,
+    breakDeadlineAt: null,
+    lateNotice: false,
     createdAt: new Date('2026-05-19T08:00:00.000Z'),
     updatedAt: new Date('2026-05-19T08:00:00.000Z'),
     deletedAt: null,
@@ -133,10 +153,10 @@ function makeService(
   } as unknown as DelegationsRepository;
 
   const listIdsForOpiekunSpy = jest.fn(
-    async (_opiekunId: string) => ownedCarrierIds,
+    async (_opiekunId: string, _opts?: { includeArchived?: boolean }) => ownedCarrierIds,
   );
   const carriers = {
-    list: jest.fn(async () => [{ id: CARRIER_ID, userId: CARRIER_USER }]),
+    findIdByUserId: jest.fn(async (userId: string) => (userId === CARRIER_USER ? CARRIER_ID : null)),
     listIdsForOpiekun: listIdsForOpiekunSpy,
   } as unknown as CarriersRepository;
 
@@ -152,20 +172,28 @@ function makeService(
 }
 
 describe('DelegationsService.list — dyspozytor auto-scope (Phase 11 — team)', () => {
-  it('scopes to dispatchTeamId=user.teamId (relation filter), not the all-access branch', async () => {
+  it('scopes to dispatchTeamIds=user.teamIds (relation filter), not the all-access branch', async () => {
     const { service, listSpy } = makeService();
     await service.list(auth('dyspozytor', DISPATCHER_SUB), baseFilters());
     expect(listSpy).toHaveBeenCalledTimes(1);
     const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
-    expect(passed.dispatchTeamId).toBe(TEAM_ID);
+    expect(passed.dispatchTeamIds).toEqual([TEAM_ID]);
   });
 
-  it('a dyspozytor with NO team passes the sentinel (0 rows, never "all")', async () => {
+  it('a dyspozytor in TWO teams passes both (T3)', async () => {
     const { service, listSpy } = makeService();
-    await service.list(auth('dyspozytor', DISPATCHER_SUB, null), baseFilters());
+    await service.list(auth('dyspozytor', DISPATCHER_SUB, [TEAM_ID, 'team-2']), baseFilters());
     const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
-    // Sentinel id → no real team matches → empty result; never the all branch.
-    expect(passed.dispatchTeamId).toBe('__no_dispatch_team__');
+    expect(passed.dispatchTeamIds).toEqual([TEAM_ID, 'team-2']);
+  });
+
+  it('a dyspozytor with NO team passes [] (0 rows, never "all")', async () => {
+    const { service, listSpy } = makeService();
+    await service.list(auth('dyspozytor', DISPATCHER_SUB, []), baseFilters());
+    const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
+    // `[]` — the repository turns it into an impossible (valid-uuid) id → empty
+    // result; never the all branch (delegations.repository.spec pins that).
+    expect(passed.dispatchTeamIds).toEqual([]);
   });
 
   it('IGNORES a client-supplied carrierId (server identity wins)', async () => {
@@ -175,7 +203,7 @@ describe('DelegationsService.list — dyspozytor auto-scope (Phase 11 — team)'
       baseFilters({ carrierId: 'someone-elses-carrier' }),
     );
     const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
-    expect(passed.dispatchTeamId).toBe(TEAM_ID);
+    expect(passed.dispatchTeamIds).toEqual([TEAM_ID]);
     expect(passed.carrierId).toBeUndefined();
   });
 
@@ -186,7 +214,7 @@ describe('DelegationsService.list — dyspozytor auto-scope (Phase 11 — team)'
       baseFilters({ vehicleId: 'someone-elses-vehicle' }),
     );
     const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
-    expect(passed.dispatchTeamId).toBe(TEAM_ID);
+    expect(passed.dispatchTeamIds).toEqual([TEAM_ID]);
     expect(passed.vehicleId).toBeUndefined();
   });
 
@@ -198,7 +226,7 @@ describe('DelegationsService.list — dyspozytor auto-scope (Phase 11 — team)'
     );
     const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
     expect(passed).toMatchObject({
-      dispatchTeamId: TEAM_ID,
+      dispatchTeamIds: [TEAM_ID],
       status: 'w_trasie',
       from: '2026-05-01T00:00:00.000Z',
       limit: 25,
@@ -221,7 +249,7 @@ describe('DelegationsService.list — planista auto-scope (Phase 6.4)', () => {
     const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
     expect(passed.plannerId).toBe(PLANNER_SUB);
     // Planista must NOT receive a team scope (different axis).
-    expect(passed.dispatchTeamId).toBeUndefined();
+    expect(passed.dispatchTeamIds).toBeUndefined();
   });
 
   it('IGNORES a client-supplied carrierId (server identity wins)', async () => {
@@ -275,7 +303,7 @@ describe('DelegationsService.list — opiekun carrier scope', () => {
     expect(passed.carrierOpiekunId).toBe(OPIEKUN_SUB);
     // Different axis — opiekun must not pick up the vehicle-side scopes.
     expect(passed.plannerId).toBeUndefined();
-    expect(passed.dispatchTeamId).toBeUndefined();
+    expect(passed.dispatchTeamIds).toBeUndefined();
   });
 
   it('no carrierId pinned → no ownership lookup needed (relation filter carries the scope)', async () => {
@@ -341,7 +369,7 @@ describe('DelegationsService.list — other roles unchanged', () => {
       baseFilters({ carrierId: 'any-carrier' }),
     );
     const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
-    expect(passed.dispatchTeamId).toBeUndefined();
+    expect(passed.dispatchTeamIds).toBeUndefined();
     expect(passed.plannerId).toBeUndefined();
     expect(passed.carrierId).toBe('any-carrier');
   });
@@ -354,7 +382,7 @@ describe('DelegationsService.list — other roles unchanged', () => {
     );
     const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
     expect(passed.plannerId).toBeUndefined();
-    expect(passed.dispatchTeamId).toBeUndefined();
+    expect(passed.dispatchTeamIds).toBeUndefined();
     expect(passed.carrierOpiekunId).toBeUndefined();
     expect(passed.carrierId).toBe('any-carrier');
   });
@@ -366,7 +394,7 @@ describe('DelegationsService.list — other roles unchanged', () => {
     // Active-status floor injected (default, history OFF): {zgloszony, gotowy,
     // w_trasie}. No ownership scope (all-access like eksport).
     expect(passed.statusIn).toEqual(['zgloszony', 'gotowy', 'w_trasie']);
-    expect(passed.dispatchTeamId).toBeUndefined();
+    expect(passed.dispatchTeamIds).toBeUndefined();
     expect(passed.plannerId).toBeUndefined();
   });
 
@@ -385,7 +413,7 @@ describe('DelegationsService.list — other roles unchanged', () => {
     await service.list(auth('przewoznik', CARRIER_USER), baseFilters());
     const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
     expect(passed.carrierId).toBe(CARRIER_ID);
-    expect(passed.dispatchTeamId).toBeUndefined();
+    expect(passed.dispatchTeamIds).toBeUndefined();
     expect(passed.plannerId).toBeUndefined();
   });
 
@@ -397,17 +425,98 @@ describe('DelegationsService.list — other roles unchanged', () => {
   });
 });
 
+// docs/42 stage 2 (docs/14 §27.6) — the carrier list mode (departure order +
+// word search over plate / side number / driver) is set ONLY in the przewoznik
+// branch. Every staff list keeps `createdAt desc` and its wide `q`.
+describe('DelegationsService.list — carrier list mode (docs/42 stage 2)', () => {
+  it('przewoznik: carrierPortal set, q passed through unchanged', async () => {
+    const { service, listSpy } = makeService();
+    await service.list(auth('przewoznik', CARRIER_USER), baseFilters({ q: 'WX 117' }));
+    const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
+    expect(passed.carrierPortal).toBe(true);
+    expect(passed.q).toBe('WX 117');
+    expect(passed.carrierId).toBe(CARRIER_ID);
+  });
+
+  it('przewoznik ?claimable=true: the picker gets the same departure order', async () => {
+    const { service, listSpy } = makeService();
+    await service.list(auth('przewoznik', CARRIER_USER), baseFilters({ claimable: true }));
+    const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
+    expect(passed.carrierPortal).toBe(true);
+    expect(passed.claimableOnly).toBe(true);
+  });
+
+  it.each([
+    ['admin', 'admin-1'],
+    ['opiekun', OPIEKUN_SUB],
+    ['planista', PLANNER_SUB],
+    ['dyspozytor', DISPATCHER_SUB],
+    ['eksport', 'eksport-1'],
+    ['weryfikator', 'wer-1'],
+  ] as const)('%s: no carrier list mode — createdAt order and the wide q stay', async (role, sub) => {
+    const { service, listSpy } = makeService();
+    await service.list(auth(role, sub), baseFilters({ q: 'WX 117' }));
+    const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
+    expect(passed).not.toHaveProperty('carrierPortal');
+    expect(passed.q).toBe('WX 117');
+  });
+});
+
+describe('DelegationsService.list — ?cancelReason (docs/33 decision 26)', () => {
+  it('admin: the filter reaches the repository with the status (the «to restore» list)', async () => {
+    const { service, listSpy } = makeService();
+    await service.list(
+      auth('admin', 'admin-1'),
+      baseFilters({ status: 'anulowany', cancelReason: 'auto_stale' }),
+    );
+    const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
+    expect(passed.cancelReason).toBe('auto_stale');
+    expect(passed.status).toBe('anulowany');
+  });
+
+  it('absent → no cancelReason predicate', async () => {
+    const { service, listSpy } = makeService();
+    await service.list(auth('admin', 'admin-1'), baseFilters());
+    const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
+    expect(passed.cancelReason).toBeUndefined();
+  });
+
+  it.each([
+    ['planista', PLANNER_SUB, { plannerId: PLANNER_SUB }],
+    ['dyspozytor', DISPATCHER_SUB, { dispatchTeamIds: [TEAM_ID] }],
+    ['opiekun', OPIEKUN_SUB, { carrierOpiekunId: OPIEKUN_SUB }],
+    ['przewoznik', CARRIER_USER, { carrierId: CARRIER_ID }],
+  ] as const)('%s: combines with the role scope (scope kept, filter kept)', async (role, sub, scope) => {
+    const { service, listSpy } = makeService();
+    await service.list(auth(role, sub), baseFilters({ cancelReason: 'manual' }));
+    const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
+    expect(passed).toMatchObject({ ...scope, cancelReason: 'manual' });
+  });
+
+  it('eksport with history off: the active floor stays and the filter ANDs with it', async () => {
+    const { service, listSpy } = makeService();
+    await service.list(auth('eksport', 'eksport-1'), baseFilters({ cancelReason: 'auto_stale' }));
+    const passed = listSpy.mock.calls[0]![0] as DelegationListFilters;
+    expect(passed.statusIn).toEqual(['zgloszony', 'gotowy', 'w_trasie']);
+    expect(passed.cancelReason).toBe('auto_stale');
+  });
+});
+
 describe('DelegationsService.getOne — by-id read scope (Phase 6.4)', () => {
   it('planista may read a delegation of a vehicle they plan', async () => {
     const row = makeRow({
       vehicle: {
         id: 'veh-1',
         plateNumber: 'PL123',
+        sideNumber: null,
         agreement: null,
         rateDe: RATE_DE,
         rateUe: RATE_UE,
         rateExport: RATE_EXPORT,
         rateImport: RATE_IMPORT,
+        ratesPlusTolls: true,
+        agreementScans: [],
+        gpsDeviceNumber: null,
         plannerId: PLANNER_SUB,
         dispatchTeamId: 'other-team',
         dispatchTeam: null,
@@ -420,16 +529,85 @@ describe('DelegationsService.getOne — by-id read scope (Phase 6.4)', () => {
   });
 
   it("planista is 403 on another planner's delegation", async () => {
+    // docs/29 — the trip's own snapshot is what counts: led by someone else.
     const row = makeRow({
+      plannerId: 'someone-else',
       vehicle: {
         id: 'veh-1',
         plateNumber: 'PL123',
+        sideNumber: null,
         agreement: null,
         rateDe: RATE_DE,
         rateUe: RATE_UE,
         rateExport: RATE_EXPORT,
         rateImport: RATE_IMPORT,
+        ratesPlusTolls: true,
+        agreementScans: [],
+        gpsDeviceNumber: null,
         plannerId: 'someone-else',
+        dispatchTeamId: TEAM_ID,
+        dispatchTeam: null,
+        planner: null,
+      },
+    });
+    const { service } = makeService([row]);
+    await expect(
+      service.getOne(auth('planista', PLANNER_SUB), 'deleg-1'),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  // ── docs/29 — the planista scope reads the trip's SNAPSHOT, not the vehicle ──
+
+  it('planista who LED the trip may still read it after the vehicle moved to another planista', async () => {
+    // Transfer approved after the trip left (`w_trasie` stays with the old
+    // planista — R6): the vehicle now belongs to 'new-plan', the snapshot
+    // still names PLANNER_SUB.
+    const row = makeRow({
+      status: 'w_trasie',
+      plannerId: PLANNER_SUB,
+      vehicle: {
+        id: 'veh-1',
+        plateNumber: 'PL123',
+        sideNumber: null,
+        agreement: null,
+        rateDe: RATE_DE,
+        rateUe: RATE_UE,
+        rateExport: RATE_EXPORT,
+        rateImport: RATE_IMPORT,
+        ratesPlusTolls: true,
+        agreementScans: [],
+        gpsDeviceNumber: null,
+        plannerId: 'new-plan',
+        dispatchTeamId: TEAM_ID,
+        dispatchTeam: null,
+        planner: { id: 'new-plan', login: 'new.plan', name: 'New Plan' },
+      },
+    });
+    const { service } = makeService([row]);
+    const out = await service.getOne(auth('planista', PLANNER_SUB), 'deleg-1');
+    expect(out.id).toBe('deleg-1');
+    // The DTO carries both: the trip's planista and the vehicle's current one.
+    expect(out.plannerId).toBe(PLANNER_SUB);
+    expect(out.vehicle?.planner?.id).toBe('new-plan');
+  });
+
+  it('the NEW planista may not read a trip that stayed with the previous planista', async () => {
+    const row = makeRow({
+      status: 'zjechal',
+      plannerId: 'old-plan',
+      vehicle: {
+        id: 'veh-1',
+        plateNumber: 'PL123',
+        sideNumber: null,
+        agreement: null,
+        rateDe: RATE_DE,
+        rateUe: RATE_UE,
+        rateExport: RATE_EXPORT,
+        rateImport: RATE_IMPORT,
+        ratesPlusTolls: true,
+        agreementScans: [],
+        gpsDeviceNumber: null,
+        plannerId: PLANNER_SUB,
         dispatchTeamId: TEAM_ID,
         dispatchTeam: null,
         planner: null,
@@ -446,11 +624,15 @@ describe('DelegationsService.getOne — by-id read scope (Phase 6.4)', () => {
       vehicle: {
         id: 'veh-1',
         plateNumber: 'PL123',
+        sideNumber: null,
         agreement: null,
         rateDe: RATE_DE,
         rateUe: RATE_UE,
         rateExport: RATE_EXPORT,
         rateImport: RATE_IMPORT,
+        ratesPlusTolls: true,
+        agreementScans: [],
+        gpsDeviceNumber: null,
         plannerId: 'other-plan',
         dispatchTeamId: TEAM_ID,
         dispatchTeam: null,
@@ -459,7 +641,7 @@ describe('DelegationsService.getOne — by-id read scope (Phase 6.4)', () => {
     });
     const { service } = makeService([row]);
     const out = await service.getOne(
-      auth('dyspozytor', DISPATCHER_SUB, TEAM_ID),
+      auth('dyspozytor', DISPATCHER_SUB, [TEAM_ID]),
       'deleg-1',
     );
     expect(out.id).toBe('deleg-1');
@@ -470,11 +652,15 @@ describe('DelegationsService.getOne — by-id read scope (Phase 6.4)', () => {
       vehicle: {
         id: 'veh-1',
         plateNumber: 'PL123',
+        sideNumber: null,
         agreement: null,
         rateDe: RATE_DE,
         rateUe: RATE_UE,
         rateExport: RATE_EXPORT,
         rateImport: RATE_IMPORT,
+        ratesPlusTolls: true,
+        agreementScans: [],
+        gpsDeviceNumber: null,
         plannerId: PLANNER_SUB,
         dispatchTeamId: 'some-other-team',
         dispatchTeam: null,
@@ -483,7 +669,7 @@ describe('DelegationsService.getOne — by-id read scope (Phase 6.4)', () => {
     });
     const { service } = makeService([row]);
     await expect(
-      service.getOne(auth('dyspozytor', DISPATCHER_SUB, TEAM_ID), 'deleg-1'),
+      service.getOne(auth('dyspozytor', DISPATCHER_SUB, [TEAM_ID]), 'deleg-1'),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -492,11 +678,15 @@ describe('DelegationsService.getOne — by-id read scope (Phase 6.4)', () => {
       vehicle: {
         id: 'veh-1',
         plateNumber: 'PL123',
+        sideNumber: null,
         agreement: null,
         rateDe: RATE_DE,
         rateUe: RATE_UE,
         rateExport: RATE_EXPORT,
         rateImport: RATE_IMPORT,
+        ratesPlusTolls: true,
+        agreementScans: [],
+        gpsDeviceNumber: null,
         plannerId: PLANNER_SUB,
         dispatchTeamId: TEAM_ID,
         dispatchTeam: null,
@@ -505,7 +695,30 @@ describe('DelegationsService.getOne — by-id read scope (Phase 6.4)', () => {
     });
     const { service } = makeService([row]);
     await expect(
-      service.getOne(auth('dyspozytor', DISPATCHER_SUB, null), 'deleg-1'),
+      service.getOne(auth('dyspozytor', DISPATCHER_SUB, []), 'deleg-1'),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('dyspozytor in two teams reads a delegation of EITHER team; a third team is 403 (T3)', async () => {
+    const onTeam = (dispatchTeamId: string | null) =>
+      makeRow({ vehicle: { ...makeRow().vehicle!, dispatchTeamId } });
+    const user = auth('dyspozytor', DISPATCHER_SUB, ['team-a', 'team-b']);
+
+    for (const team of ['team-a', 'team-b']) {
+      const { service } = makeService([onTeam(team)]);
+      await expect(service.getOne(user, 'deleg-1')).resolves.toMatchObject({ id: 'deleg-1' });
+    }
+    for (const team of ['team-c', null]) {
+      const { service } = makeService([onTeam(team)]);
+      await expect(service.getOne(user, 'deleg-1')).rejects.toBeInstanceOf(ForbiddenException);
+    }
+  });
+
+  it("a planista's team membership does not open the team's delegations (T3)", async () => {
+    const row = makeRow({ plannerId: 'someone-else' });
+    const { service } = makeService([row]);
+    await expect(
+      service.getOne(auth('planista', PLANNER_SUB, [TEAM_ID]), 'deleg-1'),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -555,11 +768,15 @@ describe('DelegationsService.getOne — by-id read scope (Phase 6.4)', () => {
         vehicle: {
           id: 'veh-1',
           plateNumber: 'PL123',
+          sideNumber: null,
           agreement: null,
           rateDe: RATE_DE,
           rateUe: RATE_UE,
           rateExport: RATE_EXPORT,
           rateImport: RATE_IMPORT,
+          ratesPlusTolls: true,
+          agreementScans: [],
+          gpsDeviceNumber: null,
           plannerId: 'p-x',
           dispatchTeamId: 'team-x',
           dispatchTeam: null,
@@ -582,16 +799,19 @@ describe('DelegationsService.getOne — vehicle.dispatchTeam (live, additive)', 
       vehicle: {
         id: 'veh-1',
         plateNumber: 'PL123',
+        sideNumber: null,
         agreement: null,
         rateDe: RATE_DE,
         rateUe: RATE_UE,
         rateExport: RATE_EXPORT,
         rateImport: RATE_IMPORT,
+        ratesPlusTolls: true,
+        agreementScans: [],
+        gpsDeviceNumber: null,
         plannerId: 'p-x',
         dispatchTeamId: 'team-99',
         dispatchTeam: {
           id: 'team-99',
-          code: '1.1.13',
           name: 'Zespół Nocny',
           active: true,
           dispatchers: [
@@ -607,7 +827,6 @@ describe('DelegationsService.getOne — vehicle.dispatchTeam (live, additive)', 
     const out = await service.getOne(auth('admin', 'admin-1'), 'deleg-1');
     expect(out.vehicle?.dispatchTeam).toEqual({
       id: 'team-99',
-      code: '1.1.13',
       name: 'Zespół Nocny',
       active: true,
       dispatchers: [
@@ -642,6 +861,7 @@ describe('DelegationsService — vehicle mini rate scrub (§6.4.2 / §6.15)', ()
     expect(out.vehicle?.rateUe).toBe(RATE_UE);
     expect(out.vehicle?.rateExport).toBe(RATE_EXPORT);
     expect(out.vehicle?.rateImport).toBe(RATE_IMPORT);
+    expect(out.vehicle?.ratesPlusTolls).toBe(true);
   });
 
   it('getOne: a planista (rates-visible since 2026-06-26) receives the numeric rates', async () => {
@@ -657,13 +877,15 @@ describe('DelegationsService — vehicle mini rate scrub (§6.4.2 / §6.15)', ()
     // so we reach `toDto` and can observe the scrub (not a 403).
     const { service } = makeService([makeRow()]);
     const out = await service.getOne(
-      auth('dyspozytor', DISPATCHER_SUB, TEAM_ID),
+      auth('dyspozytor', DISPATCHER_SUB, [TEAM_ID]),
       'deleg-1',
     );
     expect(out.vehicle?.rateDe).toBeNull();
     expect(out.vehicle?.rateUe).toBeNull();
     expect(out.vehicle?.rateExport).toBeNull();
     expect(out.vehicle?.rateImport).toBeNull();
+    // «+ opłaty drogowe» is pricing too — scrubbed with the rates.
+    expect(out.vehicle?.ratesPlusTolls).toBeNull();
     // Non-rate identity fields are NOT touched by the scrub.
     expect(out.vehicle?.plateNumber).toBe('PL123');
     expect(out.vehicle?.agreement).toBeNull();
@@ -679,12 +901,101 @@ describe('DelegationsService — vehicle mini rate scrub (§6.4.2 / §6.15)', ()
   it('list: a dyspozytor gets the rates scrubbed to null on each item', async () => {
     const { service } = makeService([makeRow()]);
     const { items } = await service.list(
-      auth('dyspozytor', DISPATCHER_SUB, TEAM_ID),
+      auth('dyspozytor', DISPATCHER_SUB, [TEAM_ID]),
       baseFilters(),
     );
     expect(items[0]!.vehicle?.rateDe).toBeNull();
     expect(items[0]!.vehicle?.rateUe).toBeNull();
     expect(items[0]!.vehicle?.rateExport).toBeNull();
     expect(items[0]!.vehicle?.rateImport).toBeNull();
+    expect(items[0]!.vehicle?.ratesPlusTolls).toBeNull();
+  });
+
+  it('toDto without a viewer (internal mapping) passes the rates through — explicit, not fail-closed', () => {
+    // `can()` fails closed on a missing user, so the absent-viewer branch must
+    // stay an explicit pass-through (docs/25 §3 B3).
+    const { service } = makeService([makeRow()]);
+    const out = service.toDto(makeRow());
+    expect(out.vehicle?.rateDe).toBe(RATE_DE);
+    expect(out.vehicle?.rateUe).toBe(RATE_UE);
+    expect(out.vehicle?.rateExport).toBe(RATE_EXPORT);
+    expect(out.vehicle?.rateImport).toBe(RATE_IMPORT);
+    expect(out.vehicle?.ratesPlusTolls).toBe(true);
+  });
+
+  it('vehicles.rates.read decides, not the role: an eksport without it gets the rates scrubbed', async () => {
+    const { service } = makeService([makeRow()]);
+    const viewer = withoutPermission(auth('eksport', 'eksport-1'), 'vehicles.rates.read');
+    const out = await service.getOne(viewer, 'deleg-1');
+    expect(out.vehicle?.rateDe).toBeNull();
+    expect(out.vehicle?.rateUe).toBeNull();
+    expect(out.vehicle?.rateExport).toBeNull();
+    expect(out.vehicle?.rateImport).toBeNull();
+    expect(out.vehicle?.ratesPlusTolls).toBeNull();
+  });
+});
+
+// docs/32 (2026-11-05) — `vehicle.sideNumber` is part of the tractor's label
+// (after the plate since 2026-11-19): identity, NOT pricing, so the rates
+// scrub never touches it and the carrier gets it too (D5).
+describe('DelegationsService — vehicle mini side number (docs/32)', () => {
+  const withSide = (): DelegationRow => {
+    const row = makeRow();
+    return { ...row, vehicle: row.vehicle ? { ...row.vehicle, sideNumber: '117' } : null };
+  };
+
+  it('getOne: a dyspozytor (rates scrubbed) still receives the side number', async () => {
+    const { service } = makeService([withSide()]);
+    const out = await service.getOne(
+      auth('dyspozytor', DISPATCHER_SUB, [TEAM_ID]),
+      'deleg-1',
+    );
+    expect(out.vehicle?.rateDe).toBeNull();
+    expect(out.vehicle?.sideNumber).toBe('117');
+    expect(out.vehicle?.plateNumber).toBe('PL123');
+  });
+
+  it.each(['przewoznik', 'eksport', 'planista'] as const)(
+    'toDto for a %s viewer carries the side number',
+    (role) => {
+      const { service } = makeService([withSide()]);
+      const out = service.toDto(withSide(), auth(role, `${role}-1`));
+      expect(out.vehicle?.sideNumber).toBe('117');
+    },
+  );
+
+  it('an unset side number stays null', () => {
+    const { service } = makeService([makeRow()]);
+    expect(service.toDto(makeRow()).vehicle?.sideNumber).toBeNull();
+  });
+});
+
+// docs/39 decision 7 — the wyjazdy of an ARCHIVED carrier stay in every list
+// and card: the opiekun's ownership lookup includes his archived carriers,
+// and the DTO carries `carrierArchived` (the «Archiwum» badge).
+describe('DelegationsService — archived carriers (docs/39 §3 decision 7, §4.10)', () => {
+  const ARCHIVED_CARRIER_ID = 'carrier-archived';
+
+  it("the opiekun's carrierId pin and card resolve his carriers INCLUDING the archived ones", async () => {
+    const row = makeRow({ carrierId: ARCHIVED_CARRIER_ID, carrierArchived: true });
+    const { service, listSpy, listIdsForOpiekunSpy } = makeService([row], [CARRIER_ID, ARCHIVED_CARRIER_ID]);
+
+    await service.list(auth('opiekun', OPIEKUN_SUB), baseFilters({ carrierId: ARCHIVED_CARRIER_ID }));
+    const card = await service.getOne(auth('opiekun', OPIEKUN_SUB), 'deleg-1');
+
+    expect(listIdsForOpiekunSpy).toHaveBeenCalledTimes(2);
+    for (const call of listIdsForOpiekunSpy.mock.calls) {
+      expect(call).toEqual([OPIEKUN_SUB, { includeArchived: true }]);
+    }
+    expect((listSpy.mock.calls[0]![0] as DelegationListFilters).carrierId).toBe(ARCHIVED_CARRIER_ID);
+    expect(card.carrierArchived).toBe(true);
+  });
+
+  it('`carrierArchived` maps the row flag; an absent flag is `false`', () => {
+    const { service } = makeService([makeRow()]);
+
+    expect(service.toDto(makeRow({ carrierArchived: true })).carrierArchived).toBe(true);
+    expect(service.toDto(makeRow({ carrierArchived: false })).carrierArchived).toBe(false);
+    expect(service.toDto(makeRow()).carrierArchived).toBe(false);
   });
 });

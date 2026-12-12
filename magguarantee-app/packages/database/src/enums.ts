@@ -6,12 +6,18 @@
 
 export {
   CarrierAttachmentCategory,
+  CarrierRegistryKind, // docs/30, docs/40 — CEIDG / KRS / foreign company-registry document kind
   ClaimStatus,
+  DelegationCancelReason, // docs/33 — manual / auto_stale (Delegation.cancelReason)
   DelegationStatus,
+  DocumentExpiryStage, // docs/30 — expiry-cron dedup stage on attachment files
+  DocumentStatus, // docs/30 — verification state of an attachment file
   DriverAttachmentCategory,
   DriverLanguage,
   DriverNationality,
   EuroNorm,
+  PlannerAssignmentSource, // docs/29 — planista history row origin
+  PlannerTransferStatus, // docs/29 — vehicle planner transfer request lifecycle
   Role,
   TrailerAttachmentCategory,
   VehicleAttachmentCategory,

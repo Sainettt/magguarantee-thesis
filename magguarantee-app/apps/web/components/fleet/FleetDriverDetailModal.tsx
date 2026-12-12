@@ -18,6 +18,7 @@ import type { ReactNode } from 'react';
 import type { DriverListItem } from '@magguarantee/shared';
 
 import { Badge } from '@/components/ui/Badge';
+import { PendingDataBadge } from '@/components/fleet/PendingDataBadge';
 import {
   EntityDetailModal,
   type EntityDetailSection,
@@ -44,6 +45,24 @@ export function FleetDriverDetailModal({ open, onOpenChange, driver }: Props) {
 
   if (!driver) return null;
 
+  // §19.10.1 — a marked field shows «Do uzupełnienia», never its import
+  // placeholder (blank / `OTHER` / no languages) nor a «—» for a licence
+  // expiry left `NULL` (decision 15). The carrier always gets `[]`.
+  const marked = (key: string, value: ReactNode): ReactNode =>
+    driver.pendingFields.includes(key) ? <PendingDataBadge /> : value;
+
+  // docs/14 §19.12.4 (D9) — a NON-field mark («Do uzupełnienia» without a
+  // field of its own) sits AFTER the row's real value; static here (§19.11.5).
+  const markedAfter = (key: string, value: ReactNode): ReactNode =>
+    driver.pendingFields.includes(key) ? (
+      <span className="flex flex-wrap items-center gap-2">
+        {value}
+        <PendingDataBadge />
+      </span>
+    ) : (
+      value
+    );
+
   const yes = tCommon('yes');
   const no = tCommon('no');
 
@@ -60,17 +79,21 @@ export function FleetDriverDetailModal({ open, onOpenChange, driver }: Props) {
       rows: [
         { label: tFields('firstName'), value: textValue(driver.firstName) },
         { label: tFields('lastName'), value: textValue(driver.lastName) },
-        { label: tFields('phone'), value: textValue(driver.phone) },
+        { label: tFields('phone'), value: marked('phone', textValue(driver.phone)) },
         { label: tFields('phone2'), value: textValue(driver.phone2) },
         { label: tFields('email'), value: textValue(driver.email) },
         {
           label: tFields('nationality'),
-          value: textValue(tDrivers(`nationalityOptions.${driver.nationality}`)),
+          value: marked(
+            'nationality',
+            textValue(tDrivers(`nationalityOptions.${driver.nationality}`)),
+          ),
         },
         {
           label: tFields('languages'),
-          value: listValue(
-            driver.languages.map((l) => tDrivers(`languageOptions.${l}`)),
+          value: marked(
+            'languages',
+            listValue(driver.languages.map((l) => tDrivers(`languageOptions.${l}`))),
           ),
         },
       ],
@@ -81,13 +104,16 @@ export function FleetDriverDetailModal({ open, onOpenChange, driver }: Props) {
       rows: [
         {
           label: tFields('idDocumentNumber'),
-          value: monoValue(driver.idDocumentNumber),
+          value: marked('idDocumentNumber', monoValue(driver.idDocumentNumber)),
         },
         {
           label: tFields('licenseExpiry'),
-          value: dateValue(driver.licenseExpiry),
+          value: marked('licenseExpiry', dateValue(driver.licenseExpiry)),
         },
-        { label: tFields('adr'), value: boolValue(driver.adr, yes, no) },
+        {
+          label: tFields('adr'),
+          value: markedAfter('adrCertificateFile', boolValue(driver.adr, yes, no)),
+        },
         ...(driver.adr
           ? [
               {

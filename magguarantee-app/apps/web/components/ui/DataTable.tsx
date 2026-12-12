@@ -13,11 +13,31 @@
 // § Phase 3.4.B). These map to concrete Tailwind utilities on `<th>` / `<td>`
 // so admin tables can keep dense columns (NIP, login, badges) at content-fit
 // while flex columns (Name, Company) absorb the remainder and truncate.
+//
+// docs/31 (2026-11-04, docs/14 §DataTable «Сортируемые заголовки») — optional
+// CLIENT-side sorting, OFF by default: until a column declares `sortable` +
+// `sortValue`, the markup and the row order are exactly as before. A sortable
+// `<th>` gets `aria-sort` and a `<button>` (label + Chevron icon); the order
+// logic lives in `./dataTableSort.ts` (pure, unit-tested). Uncontrolled with
+// `defaultSort`, controlled with `sort` + `onSortChange` (e.g. a URL param).
 
-import type { CSSProperties, ReactNode } from 'react';
+import { ChevronDown, ChevronUp, ChevronsUpDown } from 'lucide-react';
+import { useTranslations } from 'next-intl';
+import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { cn } from '@/lib/utils';
+import { ErrorState } from '@/components/ui/ErrorState';
 import { Skeleton } from '@/components/ui/Skeleton';
+import {
+  ariaSortOf,
+  isSortableColumn,
+  nextSort,
+  sortRows,
+  type DataTableSort,
+  type SortValue,
+} from '@/components/ui/dataTableSort';
+
+export type { DataTableSort } from '@/components/ui/dataTableSort';
 
 export interface DataTableColumn<T> {
   /** Stable id used for React keys. */
@@ -58,6 +78,20 @@ export interface DataTableColumn<T> {
    * the classes inside `cell`.
    */
   truncate?: 'ellipsis' | 'clamp-2';
+  /**
+   * docs/14 §DataTable (docs/31) — the header becomes a sort `<button>`. Needs
+   * `sortValue`; a column with only one of the two is not sortable.
+   */
+  sortable?: boolean;
+  /** The value the column sorts by; `null` always sorts last. */
+  sortValue?: (row: T) => SortValue;
+  /** First activation sorts descending («dni ↓», «postój ↓»). */
+  sortDescFirst?: boolean;
+  /**
+   * Plain-text column name for the sort button's accessible name
+   * («Sortuj według: {column}») when `header` is not a string.
+   */
+  sortLabel?: string;
 }
 
 export interface DataTableProps<T> {
@@ -77,6 +111,11 @@ export interface DataTableProps<T> {
    * clickable but is announced only by its cell content.
    */
   rowAriaLabel?: (row: T) => string;
+  /**
+   * Optional extra classes of one body `<tr>` (e.g. the pressed planista row
+   * of the Kontrola «Planiści», docs/14 §20.3.4). Omitted → rows as before.
+   */
+  rowClassName?: (row: T) => string | undefined;
   /**
    * Rendered inside the table body when `rows.length === 0` and no filters are
    * active (the §8.2 "no data yet" empty — pass an `<EmptyState>` with an
@@ -98,7 +137,33 @@ export interface DataTableProps<T> {
    * a full table; pass a smaller count for compact embedded tables). Default 8.
    */
   skeletonRows?: number;
+  /**
+   * Load-failure state (TanStack `query.isError`). Distinct from `empty`: with
+   * no rows the body renders `<ErrorState>` (never the "no data yet" empty);
+   * with rows still on screen (a failed background refetch) a compact banner
+   * row flags them as possibly stale above the data.
+   */
+  isError?: boolean;
+  /** The failure itself (`query.error`) — picks network / 5xx / 403 copy. */
+  error?: unknown;
+  /** «Spróbuj ponownie» handler, e.g. `() => void query.refetch()`. */
+  onRetry?: () => void;
+  /** Spinner on the retry button while the refetch runs (`query.isFetching`). */
+  isRetrying?: boolean;
+  /** Custom node replacing the default `<ErrorState>` block (no-rows case). */
+  errorState?: ReactNode;
+  /**
+   * Screen-reader-only `<caption>` naming the table (e.g. the page title,
+   * docs/14 §19.4 C.9). Omitted → no caption, as before.
+   */
+  caption?: ReactNode;
   className?: string;
+  /** Uncontrolled initial sort (only with sortable columns). */
+  defaultSort?: DataTableSort | null;
+  /** Controlled sort — pass with `onSortChange` (e.g. state kept in the URL). */
+  sort?: DataTableSort | null;
+  /** Called with the next sort state when a sortable header is activated. */
+  onSortChange?: (next: DataTableSort) => void;
 }
 
 /** §8.1 — one skeleton `<tr>` whose cells mirror the real column count + widths
@@ -165,13 +230,39 @@ export function DataTable<T>({
   rowKey,
   onRowClick,
   rowAriaLabel,
+  rowClassName,
   empty,
   emptyFiltered,
   hasActiveFilters,
   isLoading,
   skeletonRows = 8,
+  isError = false,
+  error,
+  onRetry,
+  isRetrying,
+  errorState,
+  caption,
   className,
+  defaultSort = null,
+  sort,
+  onSortChange,
 }: DataTableProps<T>) {
+  const tTable = useTranslations('common.table');
+  const sortingEnabled = columns.some(isSortableColumn);
+  const [internalSort, setInternalSort] = useState<DataTableSort | null>(defaultSort);
+  const activeSort = sort !== undefined ? sort : internalSort;
+  const visibleRows = useMemo(
+    () => (sortingEnabled ? sortRows(rows, columns, activeSort) : rows),
+    [sortingEnabled, rows, columns, activeSort],
+  );
+  const activate = (col: DataTableColumn<T>) => {
+    const next = nextSort(activeSort, col);
+    if (sort === undefined) setInternalSort(next);
+    onSortChange?.(next);
+  };
+
+  const showErrorBlock = !isLoading && isError && rows.length === 0;
+  const showStaleBanner = !isLoading && isError && rows.length > 0;
   return (
     <div
       className={cn(
@@ -181,23 +272,75 @@ export function DataTable<T>({
     >
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
+          {caption && <caption className="sr-only">{caption}</caption>}
           <thead className="bg-bg sticky top-0 z-10">
             <tr>
-              {columns.map((col) => (
-                <th
-                  key={col.id}
-                  scope="col"
-                  style={widthStyle(col)}
-                  className={cn(
-                    'px-3 py-2 text-xs font-bold uppercase tracking-wider text-text-sub border-b border-border',
-                    ALIGN_CLASSES[col.align ?? 'left'],
-                    widthClasses(col),
-                    col.className,
-                  )}
-                >
-                  {col.header}
-                </th>
-              ))}
+              {columns.map((col) => {
+                const thClass = cn(
+                  'px-3 py-2 text-xs font-bold uppercase tracking-wider text-text-sub border-b border-border',
+                  ALIGN_CLASSES[col.align ?? 'left'],
+                  widthClasses(col),
+                  col.className,
+                );
+                if (!isSortableColumn(col)) {
+                  return (
+                    <th
+                      key={col.id}
+                      scope="col"
+                      style={widthStyle(col)}
+                      className={thClass}
+                    >
+                      {col.header}
+                    </th>
+                  );
+                }
+                const ariaSort = ariaSortOf(activeSort, col.id);
+                const name =
+                  col.sortLabel ??
+                  (typeof col.header === 'string' ? col.header : col.id);
+                const SortIcon =
+                  ariaSort === 'ascending'
+                    ? ChevronUp
+                    : ariaSort === 'descending'
+                      ? ChevronDown
+                      : ChevronsUpDown;
+                return (
+                  <th
+                    key={col.id}
+                    scope="col"
+                    style={widthStyle(col)}
+                    aria-sort={ariaSort}
+                    className={thClass}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => activate(col)}
+                      aria-label={
+                        ariaSort === 'none'
+                          ? tTable('sortBy', { column: name })
+                          : `${tTable('sortBy', { column: name })}, ${tTable(
+                              ariaSort === 'ascending' ? 'sortedAsc' : 'sortedDesc',
+                            )}`
+                      }
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-sm uppercase tracking-wider',
+                        'hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand',
+                        ariaSort !== 'none' && 'text-text',
+                      )}
+                    >
+                      {col.header}
+                      <SortIcon
+                        size={14}
+                        aria-hidden
+                        className={cn(
+                          'shrink-0',
+                          ariaSort === 'none' ? 'text-text-sub/60' : 'text-text',
+                        )}
+                      />
+                    </button>
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
@@ -209,7 +352,32 @@ export function DataTable<T>({
                   rowIndex={i}
                 />
               ))}
-            {!isLoading && rows.length === 0 && (
+            {showErrorBlock && (
+              <tr>
+                <td colSpan={columns.length} className="px-3 py-0">
+                  {errorState ?? (
+                    <ErrorState
+                      error={error}
+                      onRetry={onRetry}
+                      isRetrying={isRetrying}
+                    />
+                  )}
+                </td>
+              </tr>
+            )}
+            {showStaleBanner && (
+              <tr>
+                <td colSpan={columns.length} className="px-3 py-2">
+                  <ErrorState
+                    variant="banner"
+                    error={error}
+                    onRetry={onRetry}
+                    isRetrying={isRetrying}
+                  />
+                </td>
+              </tr>
+            )}
+            {!isLoading && !isError && rows.length === 0 && (
               <tr>
                 <td colSpan={columns.length} className="px-3 py-0">
                   {(hasActiveFilters && emptyFiltered ? emptyFiltered : empty) ?? (
@@ -221,7 +389,7 @@ export function DataTable<T>({
               </tr>
             )}
             {!isLoading &&
-              rows.map((row) => (
+              visibleRows.map((row) => (
                 <tr
                   key={rowKey(row)}
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
@@ -246,6 +414,7 @@ export function DataTable<T>({
                     'hover:bg-brand-50 dark:hover:bg-brand/10 transition-colors',
                     onRowClick &&
                       'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-inset',
+                    rowClassName?.(row),
                   )}
                 >
                   {columns.map((col) => {

@@ -1,51 +1,65 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 
 import {
-  WhiteListQuerySchema,
-  WhiteListSearchQuerySchema,
-  type WhiteListQuery,
+  WhiteListCheckBodySchema,
+  WhiteListSearchBodySchema,
+  type WhiteListCheckBody,
   type WhiteListResponse,
-  type WhiteListSearchQuery,
+  type WhiteListSearchBody,
   type WhiteListSearchResponse,
 } from '@magguarantee/shared';
 
 import { ZodValidationPipe } from '../../../common/pipes/zod-validation.pipe';
-import { Roles } from '../../auth/decorators/roles.decorator';
+import { RequirePermission } from '../../auth/decorators/require-permission.decorator';
 import { WhiteListService } from './white-list.service';
+import { NoLiveTopic } from '../../live/live-topic.decorator';
 
-// Per docs/13-api-design.md#rate-limiting: 10 / min / IP for `/integrations/whitelist`.
+// Per docs/13-api-design.md#rate-limiting: 10 / min / user for `/integrations/whitelist`
+// (the global throttler keys an authenticated request on the user, docs/35 §3.3).
 const RL = { limit: process.env.NODE_ENV === 'test' ? 1_000 : 10, ttl: 60_000 };
 
 /**
  * Biała Lista MF endpoints — see docs/13-api-design.md#external-integrations:
- *   - `GET /api/v1/integrations/whitelist?nip=...&account=...`
+ *   - `POST /api/v1/integrations/whitelist/check`   body `{ nip, account }`
  *       Confirm a bank account is bound to a NIP in the MF white-list.
- *   - `GET /api/v1/integrations/whitelist/search?nip=...`
+ *   - `POST /api/v1/integrations/whitelist/search`  body `{ nip }`
  *       Auto-fill carrier company data (name, address, accounts) by NIP.
  *
+ * Both are read-only lookups. They are POST only so the NIP and the bank
+ * account travel in the body instead of the query string, which is written to
+ * access/proxy logs and browser history (2026-09-14 logging audit, item 2).
+ * Hence `200`, not the POST-default `201`, and deliberately no `@Audit` —
+ * nothing is mutated.
+ *
  * Same auth policy as VIES — admin/opiekun only (carrier-onboarding tools),
- * enforced by the global RolesGuard via this class-level `@Roles`.
+ * enforced by the global PermissionsGuard via this class-level
+ * `@RequirePermission('integrations.external')` (docs/25 §3 B2).
  */
 @Controller('integrations/whitelist')
-@Roles('admin', 'opiekun')
+@RequirePermission('integrations.external')
 export class WhiteListController {
   constructor(private readonly whiteList: WhiteListService) {}
 
-  @Get()
+  @Post('check')
+  @NoLiveTopic('read-only Biała Lista lookup')
+  @HttpCode(HttpStatus.OK)
   @Throttle({ default: RL })
   async check(
-    @Query(new ZodValidationPipe(WhiteListQuerySchema)) query: WhiteListQuery,
+    @Body(new ZodValidationPipe(WhiteListCheckBodySchema))
+    body: WhiteListCheckBody,
   ): Promise<WhiteListResponse> {
-    return this.whiteList.checkAccount(query.nip, query.account);
+    return this.whiteList.checkAccount(body.nip, body.account);
   }
 
-  @Get('search')
+  @Post('search')
+  @NoLiveTopic('read-only Biała Lista lookup')
+  @HttpCode(HttpStatus.OK)
   @Throttle({ default: RL })
   async search(
-    @Query(new ZodValidationPipe(WhiteListSearchQuerySchema))
-    query: WhiteListSearchQuery,
+    @Body(new ZodValidationPipe(WhiteListSearchBodySchema))
+    body: WhiteListSearchBody,
   ): Promise<WhiteListSearchResponse> {
-    return this.whiteList.searchByNip(query.nip);
+    return this.whiteList.searchByNip(body.nip);
   }
 }

@@ -86,6 +86,35 @@ const _EU_PHONE_RULES_COMPLETE: Record<
 > = EU_PHONE_RULES;
 void _EU_PHONE_RULES_COMPLETE;
 
+// ─── Non-EU phone prefixes (driver form only) ─────────────────────────────
+//
+// 2026-11-23 (docs/14 §6.1.1): the driver form's phone-prefix selector also
+// offers Ukraine and Belarus — many drivers carry a UA / BY number. Only that
+// selector lists them (`<CountrySelect extraCountries>`); every other
+// country picker stays EU-27. Both use 9 national significant digits.
+
+/** The non-EU countries of the driver's phone-prefix selector, as `EU_VAT_COUNTRIES` rows. */
+export const EXTRA_PHONE_COUNTRIES = [
+  { code: 'BY', name: 'Białoruś' },
+  { code: 'UA', name: 'Ukraina' },
+] as const;
+
+export type ExtraPhoneCountryCode = (typeof EXTRA_PHONE_COUNTRIES)[number]['code'];
+
+/** A country the phone hint knows: EU-27 (VIES dialect) + UA + BY. */
+export type PhoneCountryCode = EuVatCountryCode | ExtraPhoneCountryCode;
+
+export const EXTRA_PHONE_RULES: Record<ExtraPhoneCountryCode, EuPhoneRule> = {
+  BY: { callingCode: '375', minNationalLen: 9, maxNationalLen: 9, example: '+375 29 123 4567' },
+  UA: { callingCode: '380', minNationalLen: 9, maxNationalLen: 9, example: '+380 50 123 4567' },
+};
+
+/** Every phone rule — `EU_PHONE_RULES` plus `EXTRA_PHONE_RULES`. */
+export const PHONE_RULES: Record<PhoneCountryCode, EuPhoneRule> = {
+  ...EU_PHONE_RULES,
+  ...EXTRA_PHONE_RULES,
+};
+
 /**
  * SOFT plausibility check — true unless the digit count is clearly outside the
  * national range. Strips '+', spaces, '(', ')', '-' and an optional leading
@@ -99,7 +128,7 @@ void _EU_PHONE_RULES_COMPLETE;
 export function isPlausiblePhone(country: string, raw: string): boolean {
   if (!raw) return true;
 
-  const rule = EU_PHONE_RULES[country as EuVatCountryCode];
+  const rule = PHONE_RULES[country as PhoneCountryCode];
   if (!rule) return true;
 
   // Normalise to digits only: strip '+', spaces, '(', ')', '-' (and anything

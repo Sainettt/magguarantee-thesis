@@ -6,16 +6,16 @@ import {
   type OpiekunAggregateCarrierRow,
 } from '../carriers/carriers.repository';
 import { OpiekunService } from './opiekun.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
 
 function makeAuth(role: AuthUser['role'], sub = 'op-self'): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'actor',
     email: 'actor@example.com',
     name: 'Actor',
-    role,
     mustChangePassword: false,
-  };
+  });
 }
 
 function ownedBy(
@@ -33,6 +33,12 @@ function ownedBy(
       numberOfVehicle: null,
       vehicles: [],
       counts: { vehicles: 0, drivers: 0, trailers: 0 },
+      // docs/36 readiness inputs — not part of this surface's response.
+      pendingFields: [],
+      pendingFleet: { vehicles: 0, trailers: 0, drivers: 0 },
+      cabotageDe: false,
+      registryKind: null,
+      approvedDocuments: [],
       ...overrides,
     },
     { opiekunId },

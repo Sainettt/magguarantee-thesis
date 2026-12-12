@@ -18,9 +18,11 @@
 // the submit/preview paths use, so the project invariant
 // "preview == submit == recalc" holds.
 
-import type { KmCalcResult } from '@magguarantee/shared';
+import type { BoardDay, KmCalcResult } from '@magguarantee/shared';
 
-import type { AuditWriter } from '../audit/audit.service';
+import { AuditContext } from '../../common/audit/audit-context';
+import { AuditWriter } from '../audit/audit.service';
+import type { AuditActor } from '../audit/audit.types';
 import type { CarriersRepository } from '../carriers/carriers.repository';
 import type { DriversRepository } from '../drivers/drivers.repository';
 import type { KmCalcService } from '../km-calc/km-calc.service';
@@ -35,6 +37,7 @@ import type {
   UpdateClaimData,
 } from './claims.repository';
 import type { NrZglService } from './nr-zgl.service';
+import { makeWeekRow } from '../../common/testing/week-breakdown';
 
 function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
   return {
@@ -43,7 +46,7 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     carrierId: 'c-1',
     carrier: { id: 'c-1', login: 'pwz', name: 'Pwz' },
     vehicleId: 'v-1',
-    vehicle: { id: 'v-1', plateNumber: 'WX1' },
+    vehicle: { id: 'v-1', plateNumber: 'WX1', sideNumber: null },
     vehiclePlateSnapshot: 'WX1',
     dateStart: new Date('2026-05-01T00:00:00.000Z'),
     dateEnd: new Date('2026-05-09T00:00:00.000Z'),
@@ -64,17 +67,25 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
       breakdown: [],
       firstDay: null,
       lastDay: null,
+      // Settlement fields (2026-09-20): every week of this fixture has its
+      // guarantee ON, so the active day count equals the total.
+      daysActive: 10,
+      daysTotal: 10,
     },
     status: 'NA_WERYFIKACJI',
     statusChangedAt: null,
     decidedById: null,
     decidedBy: null,
+    // docs/42 stage 2 — the first decision stamp (null until decided).
+    decidedAt: null,
+    decidedFromAuthorization: false,
     // Verified by default so the auto-recalc reset test can assert the stamp
     // gets cleared back to null when the underlying data changes.
     verifiedAt: new Date('2026-05-10T09:00:00.000Z'),
     verifiedById: 'u-verifier',
     verifiedBy: { id: 'u-verifier', login: 'ver', name: 'Verifier' },
     comment: null,
+    decisionComment: null,
     orderNumber: null,
     orderDate: null,
     amountApproved: null,
@@ -110,6 +121,8 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     delegationPlannedReturnAt: null,
     delegationActualReturnAt: null,
     delegationStatus: 'zjechal',
+    delegationBreakAnchorAt: null,
+    delegationBreakDeadlineAt: null,
     periodAdjustedByVerifier: false,
     autoRecalcState: 'none',
     createdAt: new Date('2026-05-10T08:00:00.000Z'),
@@ -122,15 +135,31 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
 interface Built {
   service: ClaimsService;
   updateSpy: jest.Mock;
-  auditLogs: { action: string }[];
+  auditLogs: { action: string; userId: string | null }[];
   kmCalcSpy: jest.Mock;
   sumSpy: jest.Mock;
+  boardSpy: jest.Mock;
 }
+
+/** The weryfikator whose `markReturned` / `markInTransit` triggered the recalc. */
+const OPERATOR: AuditActor = {
+  userId: 'u-weryfikator',
+  userRole: 'weryfikator',
+  ipAddress: '10.0.0.9',
+};
 
 function build(opts: {
   claim: ClaimRow | null;
   kmResult?: Partial<KmCalcResult>;
   droveSum?: number;
+  /** Board rows a MIXED period is settled on (docs/20 §0⁵). */
+  board?: BoardDay[];
+  /**
+   * `operator` (default): the recalc runs inside the audited HTTP request of
+   * the outing transition — its production caller. `none`: no ambient
+   * `AuditContext` at all (a non-HTTP caller).
+   */
+  caller?: 'operator' | 'none';
 }): Built {
   const updateSpy = jest.fn(async (id: string, data: UpdateClaimData) => ({
     ...(opts.claim as ClaimRow),
@@ -155,18 +184,33 @@ function build(opts: {
   const kmCalc = { calc: kmCalcSpy } as unknown as KmCalcService;
 
   const sumSpy = jest.fn(async () => opts.droveSum ?? 9_000);
+  const boardSpy = jest.fn(async () => opts.board ?? []);
   const dailyKm = {
     sumDroveKm: sumSpy,
+    listBoardDays: boardSpy,
   } as unknown as VehicleDailyKmRepository;
 
-  const auditLogs: { action: string }[] = [];
-  const auditWriter = {
-    log: jest.fn(async (e: { action: string }) => {
-      auditLogs.push({ action: e.action });
-    }),
-  } as unknown as AuditWriter;
+  // The REAL AuditWriter over a fake Prisma client, so its `system.`-prefix
+  // rule for a system actor is enforced here too (2026-08-14 audit, item 17).
+  const auditLogs: { action: string; userId: string | null }[] = [];
+  const auditPrisma = {
+    client: {
+      auditLog: {
+        create: jest.fn(
+          async (args: { data: { action: string; userId: string | null } }) => {
+            auditLogs.push({
+              action: args.data.action,
+              userId: args.data.userId,
+            });
+            return {};
+          },
+        ),
+      },
+    },
+  } as unknown as PrismaService;
+  const auditWriter = new AuditWriter(auditPrisma);
 
-  const service = new ClaimsService(
+  const raw = new ClaimsService(
     claims,
     {} as CarriersRepository,
     {} as VehiclesRepository,
@@ -180,7 +224,25 @@ function build(opts: {
     undefined,
     dailyKm,
   );
-  return { service, updateSpy, auditLogs, kmCalcSpy, sumSpy };
+  const service =
+    opts.caller === 'none' ? raw : asOperatorRequest(raw, OPERATOR);
+  return { service, updateSpy, auditLogs, kmCalcSpy, sumSpy, boardSpy };
+}
+
+/**
+ * Runs the two recalc entry points inside an `AuditContext` carrying `actor`,
+ * the way the `@Audit`-decorated outing transitions call them. The store has
+ * no `tx`, so the writer falls back to the (fake) root client.
+ */
+function asOperatorRequest(raw: ClaimsService, actor: AuditActor): ClaimsService {
+  const inRequest = <T>(fn: () => Promise<T>): Promise<T> =>
+    AuditContext.run({ actor, ipAddress: null }, fn);
+  const wrapped = Object.create(raw) as ClaimsService;
+  wrapped.recalcFromDelegation = (id: string, at: Date) =>
+    inRequest(() => raw.recalcFromDelegation(id, at));
+  wrapped.recalcDepartureFromDelegation = (id: string, at: Date) =>
+    inRequest(() => raw.recalcDepartureFromDelegation(id, at));
+  return wrapped;
 }
 
 describe('ClaimsService.recalcFromDelegation', () => {
@@ -197,6 +259,10 @@ describe('ClaimsService.recalcFromDelegation', () => {
 
     expect(updateSpy).toHaveBeenCalledTimes(1);
     const patch = updateSpy.mock.calls[0]![1] as UpdateClaimData;
+    // docs/42 stage 2 — the auto-recalc (and its verification reset) is not
+    // a decision.
+    expect(patch).not.toHaveProperty('decidedAt');
+    expect(patch).not.toHaveProperty('decidedFromAuthorization');
     // dateEnd shifted to actualReturnAt; dateStart untouched (not in patch).
     expect((patch.dateEnd as Date).toISOString()).toBe(
       '2026-05-12T00:00:00.000Z',
@@ -499,5 +565,203 @@ describe('ClaimsService.recalcDepartureFromDelegation', () => {
     await service.recalcDepartureFromDelegation('deleg-1', ACTUAL_DEP);
     expect(updateSpy).not.toHaveBeenCalled();
     expect(auditLogs).toHaveLength(0);
+  });
+});
+
+// Item 17 of the 2026-08-14 logging audit: the recalc used `actor ?? 'system'`
+// with the bare `claim.*` action — which `AuditWriter` refuses for a system
+// actor, so a recalc outside an audited request threw. Both entry points, both
+// outcomes, both caller kinds.
+describe('ClaimsService auto-recalc — audit actor attribution', () => {
+  const RETURN_AT = new Date('2026-05-12T00:00:00.000Z');
+  const DEPART_AT = new Date('2026-05-03T00:00:00.000Z');
+
+  const cases: Array<{
+    name: string;
+    claim: () => ClaimRow;
+    run: (s: ClaimsService) => Promise<void>;
+    action: string;
+  }> = [
+    {
+      name: 'return side, applied',
+      claim: () => makeClaim(),
+      run: (s) => s.recalcFromDelegation('deleg-1', RETURN_AT),
+      action: 'claim.autoRecalc',
+    },
+    {
+      name: 'return side, skipped',
+      claim: () => makeClaim({ status: 'ZAAKCEPTOWANO' }),
+      run: (s) => s.recalcFromDelegation('deleg-1', RETURN_AT),
+      action: 'claim.autoRecalcSkipped',
+    },
+    {
+      name: 'departure side, applied',
+      claim: () => makeClaim(),
+      run: (s) => s.recalcDepartureFromDelegation('deleg-1', DEPART_AT),
+      action: 'claim.autoRecalc',
+    },
+    {
+      name: 'departure side, skipped',
+      claim: () => makeClaim({ periodAdjustedByVerifier: true }),
+      run: (s) => s.recalcDepartureFromDelegation('deleg-1', DEPART_AT),
+      action: 'claim.autoRecalcSkipped',
+    },
+  ];
+
+  it.each(cases)(
+    '$name: inside the operator request → $action attributed to the operator',
+    async ({ claim, run, action }) => {
+      const { service, auditLogs } = build({ claim: claim(), caller: 'operator' });
+      await run(service);
+      expect(auditLogs).toEqual([{ action, userId: 'u-weryfikator' }]);
+    },
+  );
+
+  it.each(cases)(
+    '$name: with no actor in scope → system.$action by system (no throw)',
+    async ({ claim, run, action }) => {
+      const { service, auditLogs } = build({ claim: claim(), caller: 'none' });
+      await expect(run(service)).resolves.toBeUndefined();
+      expect(auditLogs).toEqual([{ action: `system.${action}`, userId: null }]);
+    },
+  );
+
+  it('an ambient context whose actor is already `system` also gets the prefix', async () => {
+    const { service: raw, auditLogs } = build({ claim: makeClaim(), caller: 'none' });
+    await AuditContext.run({ actor: 'system', ipAddress: null }, () =>
+      raw.recalcFromDelegation('deleg-1', RETURN_AT),
+    );
+    expect(auditLogs).toEqual([{ action: 'system.claim.autoRecalc', userId: null }]);
+  });
+});
+
+// ── Limits freeze (feature «wyłączane limity gwarancji», 2026-09-20) ──
+
+describe('delegation auto-recalc — limits snapshot', () => {
+  const RETURN = new Date('2026-05-12T00:00:00.000Z');
+
+  it('re-prices with the limits the wniosek was SUBMITTED under, not today\'s', async () => {
+    // Stored period 01.05 (Fri, W18) – 09.05 (Sat, W19); the return on 12.05
+    // stretches it into W20.
+    const { service, kmCalcSpy } = build({
+      claim: makeClaim({
+        breakdown: {
+          totalDays: 10,
+          rawTotalDays: 10,
+          kmGuaranteed: 5_400,
+          ratePerKmEffective: 0.5,
+          breakdown: [
+            makeWeekRow('2026-W18', { periodStart: '2026-05-01', workingDays: 5 }),
+            makeWeekRow('2026-W19', {
+              periodEnd: '2026-05-09',
+              workingDays: 5,
+              kmPerSaturday: 270,
+            }),
+          ],
+          firstDay: null,
+          lastDay: null,
+          daysActive: 10,
+          daysTotal: 10,
+        },
+      }),
+    });
+
+    await service.recalcFromDelegation('deleg-1', RETURN);
+
+    const input = kmCalcSpy.mock.calls[0]![0] as {
+      limitsSnapshot?: Record<string, unknown>;
+    };
+    expect(input.limitsSnapshot).toEqual({
+      '2026-W18': { kmPerDay: 540, ratePerKm: 0.5, kmPerSaturday: 0 },
+      '2026-W19': { kmPerDay: 540, ratePerKm: 0.5, kmPerSaturday: 270 },
+    });
+    // A week the period has grown INTO is absent → priced live.
+    expect(input.limitsSnapshot!['2026-W20']).toBeUndefined();
+  });
+
+  it('a legacy wniosek with no breakdown falls back to the live limits', async () => {
+    const { service, kmCalcSpy } = build({ claim: makeClaim({ breakdown: null }) });
+
+    await service.recalcFromDelegation('deleg-1', RETURN);
+
+    const input = kmCalcSpy.mock.calls[0]![0] as {
+      limitsSnapshot?: Record<string, unknown>;
+    };
+    expect(input.limitsSnapshot).toBeUndefined();
+  });
+
+  it('the departure-side recalc freezes the limits the same way', async () => {
+    const { service, kmCalcSpy } = build({ claim: makeClaim() });
+
+    await service.recalcDepartureFromDelegation(
+      'deleg-1',
+      new Date('2026-04-30T00:00:00.000Z'),
+    );
+
+    const input = kmCalcSpy.mock.calls[0]![0] as {
+      limitsSnapshot?: Record<string, unknown>;
+    };
+    // The default fixture has an EMPTY breakdown array ⇒ no snapshot to apply.
+    expect(input.limitsSnapshot).toBeUndefined();
+  });
+
+  it('a mixed NEW period is settled on the claim vehicle\'s board over that period', async () => {
+    // 25.05–05.06.2026: W22 (Mon 25.05 – Sun 31.05) guaranteed (5 × 540 =
+    // 2700 km), W23 (Mon 01.06 – Fri 05.06 inside the period) switched off.
+    const { service, updateSpy, boardSpy } = build({
+      claim: makeClaim({ dateStart: new Date('2026-05-25T00:00:00.000Z') }),
+      kmResult: {
+        totalDays: 10,
+        kmGuaranteed: 2_700,
+        breakdown: [
+          makeWeekRow('2026-W22'),
+          makeWeekRow('2026-W23', { periodEnd: '2026-06-05', kmPerDay: 0 }),
+        ],
+      },
+      droveSum: 9_000,
+      board: [
+        { date: '2026-05-25', state: 'drove', km: 500 },
+        { date: '2026-05-26', state: 'drove', km: 500 },
+        { date: '2026-05-27', state: 'idle', km: null },
+        { date: '2026-05-28', state: 'idle', km: null },
+        { date: '2026-05-29', state: 'idle', km: null },
+        { date: '2026-05-30', state: 'idle', km: null },
+        { date: '2026-05-31', state: 'idle', km: null },
+        // W23 is switched off — its kilometres are never charged.
+        { date: '2026-06-01', state: 'drove', km: 7_000 },
+      ],
+    });
+
+    await service.recalcFromDelegation(
+      'deleg-1',
+      new Date('2026-06-05T00:00:00.000Z'),
+    );
+
+    expect(boardSpy).toHaveBeenCalledWith(
+      'v-1',
+      new Date('2026-05-25T00:00:00.000Z'),
+      new Date('2026-06-06T00:00:00.000Z'),
+    );
+    const patch = updateSpy.mock.calls[0]![1] as UpdateClaimData;
+    expect(patch.breakdown?.mileageSource).toBe('board');
+    expect(patch.breakdown?.mileageEffective).toBe(1_000);
+    // 2_700 − 1_000 (W22 on the board) = 1_700 ⇒ 850 €; the re-prefilled
+    // declared 9_000 no longer decides the payout.
+    expect(patch.mileage).toBe(9_000);
+    expect(patch.kmDifference).toBe(1_700);
+    expect(patch.paymentEur).toBe(850);
+    // The day counters keep their meaning.
+    expect(patch.breakdown?.daysActive).toBe(5);
+    expect(patch.breakdown?.daysTotal).toBe(10);
+  });
+
+  it('an all-active period never reads the board', async () => {
+    const { service, boardSpy, updateSpy } = build({ claim: makeClaim() });
+
+    await service.recalcFromDelegation('deleg-1', RETURN);
+
+    expect(boardSpy).not.toHaveBeenCalled();
+    const patch = updateSpy.mock.calls[0]![1] as UpdateClaimData;
+    expect(patch.breakdown?.mileageSource).toBe('declared');
   });
 });

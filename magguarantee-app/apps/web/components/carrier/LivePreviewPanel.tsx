@@ -4,12 +4,18 @@
 // <LivePreviewPanel>: 2x2 stat grid + BreakdownTable + skeleton/error/empty
 // states. Server is the single source of truth — this component never
 // recomputes anything client-side; it simply renders what the API returned.
+//
+// docs/42 stage 7 (docs/14 §27.13): carrier-only, so the «whole period without
+// a guarantee» state of the breakdown gets <ContactOpiekunLink> under its
+// «Skontaktuj się z opiekunem, jeśli to pomyłka» (`allDisabledAction`).
 
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import type { PreviewClaimResponse } from '@magguarantee/shared';
 
 import { BreakdownTable } from '@/components/carrier/BreakdownTable';
+import { ContactOpiekunLink } from '@/components/carrier/ContactOpiekunLink';
+import { isGhostRate } from '@/lib/claims/breakdownGuarantee';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { cn } from '@/lib/utils';
@@ -179,10 +185,17 @@ export function LivePreviewPanel({
         />
         <StatCard
           label={t('ratePerKm')}
-          value={new Intl.NumberFormat('pl-PL', {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2,
-          }).format(data.ratePerKmEffective)}
+          // Ghost rate (§16.5.2, locked): with zero guaranteed km the engine
+          // still reports the global 0,50 €/km fallback. A price per kilometre
+          // is meaningless without kilometres — render «—», never the number.
+          value={
+            isGhostRate(data.kmGuaranteed)
+              ? '—'
+              : new Intl.NumberFormat('pl-PL', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                }).format(data.ratePerKmEffective)
+          }
         />
         <StatCard
           label={t('paymentEur')}
@@ -197,7 +210,10 @@ export function LivePreviewPanel({
         />
       </div>
 
-      <BreakdownTable breakdown={data.breakdown} />
+      <BreakdownTable
+        breakdown={data.breakdown}
+        allDisabledAction={<ContactOpiekunLink />}
+      />
     </div>
   );
 }

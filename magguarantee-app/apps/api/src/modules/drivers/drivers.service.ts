@@ -9,16 +9,30 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 
-import type {
-  CreateDriverDto,
-  DriverAttachmentCategory,
-  DriverAttachmentDto,
-  DriverDto,
-  DriverFilters,
-  UpdateDriverDto,
+import {
+  blocksDeparture,
+  documentStatusForUploader,
+  fillModeCreate,
+  type CreateDriverDto,
+  type CreateDriverFillModeDto,
+  type FillModeCreateValues,
+  type DocumentStatus,
+  type DriverAttachmentCategory,
+  type DriverAttachmentDto,
+  type DriverDto,
+  type DriverFilters,
+  type UpdateDriverDto,
 } from '@magguarantee/shared';
 
-import { storageKeyExtension } from '../../common/attachments';
+import {
+  assertMayRemoveAttachments,
+  assertUploadAllowed,
+  documentLifecycleToDto,
+  parseExpiresAt,
+  resolveSlotExpiry,
+  storageKeyExtension,
+  type UploadedFile,
+} from '../../common/attachments';
 import { AuditContext } from '../../common/audit';
 import {
   isPrismaForeignKeyViolation,
@@ -26,10 +40,19 @@ import {
   uniqueViolationToConflict,
 } from '../../common/errors/prisma-error';
 import { buildLoginSlug } from '../../common/utils/login-slug';
+import {
+  auditPendingMarksSynced,
+  auditStaleMarksDropped,
+  hidePendingFromCarrier,
+  pendingFieldsAfterSave,
+  pendingFieldsAfterState,
+  pendingFieldsAfterSync,
+} from '../../common/utils/pending-fields';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import { CarriersRepository } from '../carriers/carriers.repository';
 import { StorageService, type StorageObject } from '../storage/storage.service';
 import { type CategorizedUpload } from './attachment-validation';
+import { ATTACHMENT_FILE_FIELDS } from './driver-attachments.constants';
 import {
   DriverAttachmentsRepository,
   type DriverAttachmentRow,
@@ -47,6 +70,24 @@ const MAX_SLUG_SUFFIX = 50;
  * docs/13-api-design.md#drivers — do NOT rename.
  */
 const DRIVER_HAS_REFERENCES_CODE = 'DRIVER_HAS_REFERENCES';
+
+/**
+ * A driver create with every NOT NULL column filled — the strict DTO as is, or
+ * a data-fill mode DTO after its placeholders (`fillModeCreate`: `''`,
+ * `OTHER`, `[]`; `licenseExpiry` `null`). The strict `CreateDriverDto` is
+ * assignable to it.
+ */
+type DriverCreateValues = FillModeCreateValues<'driver', CreateDriverFillModeDto>;
+
+/** How a create validates — strict, or the data-fill mode (docs/37 §4.4–4.5). */
+interface DriverCreateMode {
+  /** `adr` without its file becomes the mark `adrCertificateFile` instead of a 422. */
+  fillMode: boolean;
+  /** The marks to store with the row (`[]` in strict mode). */
+  pendingFields: string[];
+}
+
+const STRICT_CREATE: DriverCreateMode = { fillMode: false, pendingFields: [] };
 
 /**
  * Drivers CRUD service per docs/13-api-design.md#drivers.
@@ -86,15 +127,17 @@ export class DriversService {
     const hasNext = rows.length > effective.limit;
     const page = hasNext ? rows.slice(0, effective.limit) : rows;
     return {
-      items: page.map((r) => this.toDto(r)),
+      // docs/36 decision 11 — a przewoźnik never sees the «Do uzupełnienia» marks.
+      items: page.map((r) => hidePendingFromCarrier(this.toDto(r), user)),
       nextCursor: hasNext ? (page[page.length - 1]?.id ?? null) : null,
     };
   }
 
-  async getById(id: string): Promise<DriverDto> {
+  /** `viewer` decides only what is shown (decision 11); the row scope is the route's guards. */
+  async getById(viewer: AuthUser, id: string): Promise<DriverDto> {
     const row = await this.drivers.findById(id);
     if (!row) throw new NotFoundException('Kierowca nie znaleziony');
-    return this.toDto(row);
+    return hidePendingFromCarrier(this.toDto(row), viewer);
   }
 
   /**
@@ -111,12 +154,44 @@ export class DriversService {
     dto: CreateDriverDto,
     uploads: CategorizedUpload[],
   ): Promise<DriverDto> {
+    return this._create(user, dto, uploads, STRICT_CREATE);
+  }
+
+  /**
+   * `POST /drivers` while «Tryb uzupełniania danych» is active (docs/37
+   * §4.3–4.5). Empty `phone` / `idDocumentNumber` / `nationality` /
+   * `languages` / `licenseExpiry` get their placeholders (`''`, `OTHER`,
+   * `[]`, `NULL`) and marks; `adr` without the świadectwo ADR file part gets
+   * the mark `adrCertificateFile` instead of a 422 (shared `fillModeCreate`).
+   * `carrierId` as in strict (required from staff), ADR classes stay required.
+   */
+  async createInFillMode(
+    user: AuthUser,
+    dto: CreateDriverFillModeDto,
+    uploads: CategorizedUpload[],
+  ): Promise<DriverDto> {
+    const { values, pendingFields } = fillModeCreate('driver', dto, {
+      fileCategories: uploads.map((u) => u.category),
+    });
+    AuditContext.setMetadata({ dataFillMode: true });
+    return this._create(user, values, uploads, { fillMode: true, pendingFields });
+  }
+
+  /** The common create of both modes (see `create` for the order of steps). */
+  private async _create(
+    user: AuthUser,
+    dto: DriverCreateValues,
+    uploads: CategorizedUpload[],
+    mode: DriverCreateMode,
+  ): Promise<DriverDto> {
     const carrierId = await this._resolveCarrierId(user, dto.carrierId);
     await this._assertCarrierAccessibleForWrite(user, carrierId);
 
     // Required-attachment rule — checked BEFORE any write so a missing ADR
-    // scan fails clean with 422 (no orphan rows / slug burned).
-    this._assertRequiredAttachmentsOnCreate(dto, uploads);
+    // scan fails clean with 422 (no orphan rows / slug burned). Not in the
+    // data-fill mode: there it is the mark `adrCertificateFile`.
+    if (!mode.fillMode) this._assertRequiredAttachmentsOnCreate(dto, uploads);
+    const planned = this._planUploads(dto, uploads);
 
     const slug = await this._allocateLoginSlug(dto.firstName, dto.lastName);
 
@@ -139,6 +214,7 @@ export class DriversService {
         nationality: dto.nationality,
         languages: dto.languages,
         adrClasses: dto.adrClasses ?? [],
+        pendingFields: mode.pendingFields,
       });
     } catch (err) {
       throw uniqueViolationToConflict(
@@ -149,8 +225,8 @@ export class DriversService {
 
     const persisted = await this._attachUploadsWithRollback(
       row,
-      uploads,
-      user.sub,
+      planned,
+      this._provenanceOf(user),
       // On create, a failed attachment step must also remove the driver row so
       // the request is all-or-nothing (no half-built driver left behind).
       { rollbackDriver: true },
@@ -159,7 +235,7 @@ export class DriversService {
     // Onboarding state is derived on read from the live child-count snapshot
     // (see `CarriersService.toDto`) — creating a driver no longer mutates
     // any carrier-level flag.
-    return this.toDto(persisted);
+    return hidePendingFromCarrier(this.toDto(persisted), user);
   }
 
   /**
@@ -167,12 +243,28 @@ export class DriversService {
    * removing existing ones (`removeAttachmentIds`). The required-attachment
    * rule must hold over the post-update set: existing live attachments minus
    * removed plus newly uploaded.
+   *
+   * Removing needs `carrier_documents.delete` on top of the route's
+   * `fleet.write` — admin and the carrier's opiekun (customer decision
+   * 2026-11-12, reverting 2026-11-04; the check itself dates from docs/30 §6
+   * «Доработка (2026-11-04)»): a non-empty `removeAttachmentIds` without it
+   * is 403 `ATTACHMENT_REMOVE_FORBIDDEN` before anything is read or written
+   * (`assertMayRemoveAttachments`, a `can()` capability check — the scope
+   * is the route's `@OpiekunOwns`; fails closed without `actor`). New file
+   * parts alone are not affected.
    */
   async update(
     id: string,
     dto: UpdateDriverDto,
     uploads: CategorizedUpload[],
+    actor?: AuthUser,
   ): Promise<DriverDto> {
+    // `removeAttachmentIds` deletes documents: `carrier_documents.delete`
+    // (admin and the carrier's opiekun — customer decision 2026-11-12,
+    // reverting 2026-11-04). Checked FIRST — before any lookup, storage
+    // put or DB write — so a refused request changes nothing (403
+    // `ATTACHMENT_REMOVE_FORBIDDEN`).
+    assertMayRemoveAttachments(dto.removeAttachmentIds, actor);
     const existing = await this.drivers.findById(id);
     if (!existing) throw new NotFoundException('Kierowca nie znaleziony');
     AuditContext.setBefore(this.toDto(existing));
@@ -189,8 +281,15 @@ export class DriversService {
     );
     // Cross-field rules over the post-update effective state.
     this._assertCrossFieldOnUpdate(existing, dto);
+    const planned = this._planUploads(dto, uploads);
 
-    const patch = this._buildUpdatePatch(dto);
+    // docs/36 §3.1 p. 11 — the marks this save clears (from the parsed DTO,
+    // multipart already coerced) ride the same UPDATE as the scalars.
+    const pendingFields = pendingFieldsAfterSave('driver', existing.pendingFields, dto);
+    const patch = {
+      ...this._buildUpdatePatch(dto),
+      ...(pendingFields !== undefined ? { pendingFields } : {}),
+    };
 
     try {
       await this.drivers.update(id, patch);
@@ -201,15 +300,23 @@ export class DriversService {
       throw err;
     }
 
-    // Apply attachment removals (soft-delete + MinIO object) and new uploads.
+    // Apply attachment removals (soft-delete only — the MinIO object stays,
+    // decision 2026-11-04) and new uploads.
     for (const a of toRemove) {
       await this.attachments.softDelete(a.id);
-      await this._deleteStorageObject(a.storageKey);
     }
-    await this._attachUploadsWithRollback(existing, uploads, /* createdById */ null);
+    // The uploader is recorded on PATCH too (it was lost before 2026-10-29).
+    await this._attachUploadsWithRollback(
+      existing,
+      planned,
+      this._provenanceOf(actor),
+    );
 
+    // docs/37 §4.6 — the non-field marks re-checked on the state AFTER the
+    // whole save (`adr`, files added / removed).
     const fresh = await this.drivers.findById(id);
-    return this.toDto(fresh ?? existing);
+    const finalRow = fresh ? await this._dropStaleMarks(fresh) : existing;
+    return hidePendingFromCarrier(this.toDto(finalRow), actor);
   }
 
   async deactivate(id: string): Promise<DriverDto> {
@@ -247,10 +354,10 @@ export class DriversService {
    * `audit_log.metadata.reason` via `AuditContext.setMetadata`.
    *
    * `driver_attachments` is `ON DELETE CASCADE`, so those rows go with the
-   * driver (the MinIO objects are intentionally left in place — same policy as
-   * the vehicle hard-delete). But `delegations.driverId` is `ON DELETE
-   * RESTRICT` (since migration 20260518113943): a physical delete of a
-   * referenced driver would fail late with P2003 → 500. We refuse
+   * driver; the MinIO objects stay (decision 2026-11-04), orphaned — findable
+   * only by the key prefix `drivers/<id>/`. But `delegations.driverId` is
+   * `ON DELETE RESTRICT` (since migration 20260518113943): a physical delete
+   * of a referenced driver would fail late with P2003 → 500. We refuse
    * deterministically with a 409 (`DRIVER_HAS_REFERENCES`) — a pre-flight
    * `countReferencingRows` guard (incl. soft-deleted delegations) plus a
    * TOCTOU P2003 catch.
@@ -312,15 +419,33 @@ export class DriversService {
   async downloadAttachment(
     driverId: string,
     attachmentId: string,
-  ): Promise<{ object: StorageObject; fileName: string; mimeType: string }> {
+  ): Promise<{
+    object: StorageObject;
+    fileName: string;
+    mimeType: string;
+    category: DriverAttachmentCategory;
+  }> {
     const att = await this._loadAttachmentOf(driverId, attachmentId);
     const object = await this.storage.getObject(att.storageKey);
-    return { object, fileName: att.fileName, mimeType: att.mimeType };
+    return {
+      object,
+      fileName: att.fileName,
+      mimeType: att.mimeType,
+      // For the controller's download log line (ids + category, no filename).
+      category: att.category,
+    };
   }
 
   /**
-   * Soft-deletes an attachment row and removes the MinIO object (mirrors the
-   * carrier/standalone-delete policy — a deliberate delete clears the bytes).
+   * Soft-deletes an attachment row. The MinIO object stays under the row's
+   * `storageKey` (decision 2026-11-04 — user deletes never remove objects), so
+   * ops can restore the file by clearing `deletedAt`.
+   *
+   * The route does NOT refuse the last approved świadectwo ADR of a driver
+   * whose `adr` stays on (only a PATCH does); instead the driver gets the
+   * «Do uzupełnienia» mark `adrCertificateFile` (docs/37 §5.2 decision 13,
+   * `metadata.pendingMarksAdded`) — his new wyjazdy are blocked until an
+   * approved świadectwo is back (decision 7).
    */
   async deleteAttachment(
     driverId: string,
@@ -328,7 +453,81 @@ export class DriversService {
   ): Promise<void> {
     const att = await this._loadAttachmentOf(driverId, attachmentId);
     await this.attachments.softDelete(att.id);
-    await this._deleteStorageObject(att.storageKey);
+    // docs/37 §5.2 decision 13 — the path that can OPEN the
+    // `adrCertificateFile` condition: sync (add + drop), not drop-only.
+    const after = await this.drivers.findById(driverId);
+    if (after) await this._syncMarks(after);
+  }
+
+  /**
+   * Staff change the expiry of an existing świadectwo ADR file (docs/30 §3
+   * rows 2, 13; docs/14 B.5a) — `PATCH /drivers/:id/attachments/:attachmentId`.
+   * The category requires a date (`null` → 422 `DOCUMENT_EXPIRY_REQUIRED`).
+   */
+  async updateAttachmentExpiry(
+    driverId: string,
+    attachmentId: string,
+    expiresAt: string | null,
+  ): Promise<DriverAttachmentDto> {
+    const att = await this._loadAttachmentOf(driverId, attachmentId);
+    const parsed = parseExpiresAt('driver', att.category, expiresAt);
+    AuditContext.setBefore(attachmentRowToDto(att));
+    const row = await this.attachments.updateExpiry(att.id, parsed);
+    return attachmentRowToDto(row);
+  }
+
+  /**
+   * Stores ONE file for an existing driver: validate it (MIME / size) → put
+   * the bytes to MinIO → insert the row; the object is removed again when the
+   * insert fails. The caller decides category, expiry (`parseExpiresAt`),
+   * status and uploader — reused by the carrier-scoped upload of the
+   * «Dokumenty» tab (docs/30 §3 row 10, stage 4).
+   */
+  async attachFile(
+    driverId: string,
+    category: DriverAttachmentCategory,
+    file: UploadedFile,
+    meta: UploadProvenance & { expiresAt: Date | null },
+  ): Promise<DriverAttachmentDto> {
+    const driver = await this.drivers.findById(driverId);
+    if (!driver) throw new NotFoundException('Kierowca nie znaleziony');
+    assertUploadAllowed(file);
+    const row = await this._putAndInsert(driverId, category, file, meta);
+    // docs/37 §4.6 — a staff upload is approved at once and can close the
+    // `adrCertificateFile` mark; a carrier's (pending) one cannot.
+    const after = await this.drivers.findById(driverId);
+    if (after) await this._dropStaleMarks(after);
+    return attachmentRowToDto(row);
+  }
+
+  /**
+   * Drops the driver's non-field marks that no longer hold on `row` — the
+   * state AFTER a change (docs/37 §4.6, shared `stalePendingKeys`): the
+   * `adrCertificateFile` mark once `adr` is off or an approved, live
+   * świadectwo ADR exists. Only removes; writes (and notes it on the audit
+   * row) only when something changed. Answers the row to answer with.
+   */
+  private async _dropStaleMarks(row: DriverRow): Promise<DriverRow> {
+    const next = pendingFieldsAfterState('driver', row.pendingFields, row);
+    if (next === undefined) return row;
+    const updated = await this.drivers.update(row.id, { pendingFields: next });
+    auditStaleMarksDropped('driver', row.id, next);
+    return updated;
+  }
+
+  /**
+   * {@link _dropStaleMarks} plus the adding half (docs/37 §5.2 decision 13,
+   * shared `syncPendingStateKeys`): `adrCertificateFile` is added when `adr`
+   * is on and no approved, live świadectwo ADR is left. Only the attachment
+   * DELETE uses it. Writes (and notes `pendingMarksAdded` / `staleMarksDropped`
+   * on the audit row) only when something changed.
+   */
+  private async _syncMarks(row: DriverRow): Promise<DriverRow> {
+    const next = pendingFieldsAfterSync('driver', row.pendingFields, row);
+    if (next === undefined) return row;
+    const updated = await this.drivers.update(row.id, { pendingFields: next });
+    auditPendingMarksSynced('driver', row.id, row.pendingFields, next);
+    return updated;
   }
 
   // ── Internals: persistence ───────────────────────────────
@@ -352,8 +551,12 @@ export class DriversService {
     for (const k of passthrough) {
       if (dto[k] !== undefined) patch[k] = dto[k];
     }
-    // PATCH cannot null `licenseExpiry` (NOT NULL post-phase3_blocks). The
-    // Zod schema already drops null/empty; this branch sets the new value.
+    // `licenseExpiry` is a nullable column (phase3_blocks_audit_revert) that
+    // PATCH cannot clear: the Zod schema refuses null and drops an empty value,
+    // so this branch only sets a new date. An imported driver may hold `NULL`
+    // here with the `licenseExpiry` mark (docs/36 decision 15) — no rule on
+    // PATCH demands the date, and a date clears the mark
+    // (`pendingFieldsAfterSave` in `update`).
     if (dto.licenseExpiry !== undefined) {
       patch.licenseExpiry = new Date(dto.licenseExpiry);
     }
@@ -364,6 +567,17 @@ export class DriversService {
    * Post-patch cross-field rules (service is authoritative — Zod can't see a
    * partial PATCH): `adr=true ⇒ adrClasses ≥1` and `languages ≥1` over the
    * effective (patched-or-existing) state. Throws a single 422 on violation.
+   *
+   * `languages ≥1` is skipped while `languages` is still «Do uzupełnienia»
+   * (the import placeholder `[]`, docs/36 §3.1 p. 10) and the PATCH does not
+   * send it: a partial save must not trip over a field nobody knows yet
+   * (decision 9). A PATCH that sends `languages` always satisfies the rule
+   * (the schema refuses an empty list) and clears the mark.
+   *
+   * `licenseExpiry` (required on create, nullable in the DB) has no post-patch
+   * rule at all, so an imported driver whose `licenseExpiry` is `NULL` and
+   * marked (docs/36 decision 15) saves partially without it — deliberately
+   * not added here.
    */
   private _assertCrossFieldOnUpdate(
     existing: DriverRow,
@@ -374,11 +588,13 @@ export class DriversService {
       dto.adrClasses !== undefined ? dto.adrClasses : existing.adrClasses;
     const nextLanguages =
       dto.languages !== undefined ? dto.languages : existing.languages;
+    const languagesPending =
+      dto.languages === undefined && existing.pendingFields.includes('languages');
     const violations: string[] = [];
     if (nextAdr && nextAdrClasses.length < 1) {
       violations.push('adrClasses wymaga min. 1 klasy gdy adr=true');
     }
-    if (nextLanguages.length < 1) {
+    if (nextLanguages.length < 1 && !languagesPending) {
       violations.push('languages wymaga min. 1 języka');
     }
     if (violations.length > 0) {
@@ -387,15 +603,52 @@ export class DriversService {
   }
 
   /**
-   * Uploads each file to MinIO then inserts its `DriverAttachment` row. If
-   * anything fails, every object/row touched in this call is removed; when
-   * `opts.rollbackDriver` is set (the CREATE path) the driver row is removed
-   * too — so a failed create never leaves a half-built driver.
+   * Who stores the files of this request and with which status (docs/30 §3
+   * row 3): staff → `approved`, a przewoznik → `pending`. `actor` is optional
+   * only for positional unit-test calls (→ approved, no uploader).
+   */
+  private _provenanceOf(actor: AuthUser | undefined): UploadProvenance {
+    return {
+      status: documentStatusForUploader(actor?.role ?? 'admin'),
+      uploadedById: actor?.sub ?? null,
+    };
+  }
+
+  /**
+   * Attaches the expiry of each new file: the `adrExpiresAt` text part is
+   * required when the `adr` field carries files and refused when it does not
+   * (`resolveSlotExpiry`, docs/30 §3 row 1). Runs before any write.
+   */
+  private _planUploads(
+    dto: { adrExpiresAt?: string },
+    uploads: CategorizedUpload[],
+  ): PlannedUpload[] {
+    const expiries = new Map<DriverAttachmentCategory, Date | null>();
+    for (const { category, expiresAtField } of ATTACHMENT_FILE_FIELDS) {
+      expiries.set(
+        category,
+        resolveSlotExpiry({
+          kind: 'driver',
+          category,
+          field: expiresAtField,
+          raw: dto[expiresAtField],
+          hasFile: uploads.some((u) => u.category === category),
+        }),
+      );
+    }
+    return uploads.map((u) => ({ ...u, expiresAt: expiries.get(u.category) ?? null }));
+  }
+
+  /**
+   * Stores each planned file (`_putAndInsert`). If anything fails, every
+   * row / object stored in this call is removed; when `opts.rollbackDriver` is
+   * set (the CREATE path) the driver row is removed too — so a failed create
+   * never leaves a half-built driver.
    */
   private async _attachUploadsWithRollback(
     driver: DriverRow,
-    uploads: CategorizedUpload[],
-    createdById: string | null,
+    uploads: PlannedUpload[],
+    meta: UploadProvenance,
     opts: { rollbackDriver?: boolean } = {},
   ): Promise<DriverRow> {
     if (uploads.length === 0) {
@@ -403,34 +656,27 @@ export class DriversService {
       return fresh ?? driver;
     }
 
-    const uploadedKeys: string[] = [];
-    const insertedAttachmentIds: string[] = [];
+    const inserted: DriverAttachmentRow[] = [];
     try {
       for (const up of uploads) {
-        const key = this._buildStorageKey(driver.id, up);
-        await this.storage.put(key, up.file.buffer, up.file.mimetype);
-        uploadedKeys.push(key);
-        const row = await this.attachments.create({
-          driverId: driver.id,
-          category: up.category,
-          storageKey: key,
-          fileName: up.file.originalname,
-          mimeType: up.file.mimetype,
-          size: up.file.size,
-          uploadedById: createdById,
-        });
-        insertedAttachmentIds.push(row.id);
+        inserted.push(
+          await this._putAndInsert(driver.id, up.category, up.file, {
+            ...meta,
+            expiresAt: up.expiresAt,
+          }),
+        );
       }
     } catch (err) {
-      await this._rollbackUploads(uploadedKeys, insertedAttachmentIds);
+      await this._rollbackUploads(inserted);
       if (opts.rollbackDriver) {
         try {
           await this.drivers.hardDelete(driver.id);
         } catch (e) {
-          this.logger.error(
-            { err: e, driverId: driver.id },
-            'Rollback: failed to remove driver row',
-          );
+          this.logger.error({
+            msg: 'rollback: failed to remove driver row',
+            driverId: driver.id,
+            err: errorForLog(e),
+          });
         }
       }
       throw err;
@@ -440,48 +686,76 @@ export class DriversService {
     return fresh ?? driver;
   }
 
-  /** Best-effort cleanup of partial uploads — never throws. */
-  private async _rollbackUploads(
-    uploadedKeys: string[],
-    insertedAttachmentIds: string[],
-  ): Promise<void> {
-    for (const id of insertedAttachmentIds) {
-      try {
-        await this.attachments.hardDelete(id);
-      } catch (e) {
-        this.logger.error(
-          { err: e, attachmentId: id },
-          'Rollback: failed to remove attachment row',
-        );
-      }
-    }
-    for (const key of uploadedKeys) {
-      try {
-        await this.storage.delete(key);
-      } catch (e) {
-        this.logger.error(
-          { err: e, key },
-          'Rollback: failed to remove storage object',
-        );
-      }
+  /**
+   * Put one file to MinIO → insert its `DriverAttachment` row. A failed insert
+   * removes the just-uploaded object (no orphan blob) and rethrows.
+   */
+  private async _putAndInsert(
+    driverId: string,
+    category: DriverAttachmentCategory,
+    file: UploadedFile,
+    meta: UploadProvenance & { expiresAt: Date | null },
+  ): Promise<DriverAttachmentRow> {
+    const key = this._buildStorageKey(driverId, category, file.mimetype);
+    await this.storage.put(key, file.buffer, file.mimetype);
+    try {
+      return await this.attachments.create({
+        driverId,
+        category,
+        storageKey: key,
+        fileName: file.originalname,
+        mimeType: file.mimetype,
+        size: file.size,
+        uploadedById: meta.uploadedById,
+        expiresAt: meta.expiresAt,
+        status: meta.status,
+      });
+    } catch (err) {
+      await this._discardOrphanObject(key);
+      throw err;
     }
   }
 
-  /** Best-effort MinIO object delete — logs but never throws (idempotent). */
-  private async _deleteStorageObject(key: string): Promise<void> {
+  /** Best-effort cleanup of the rows (and their objects) of a failed batch. */
+  private async _rollbackUploads(rows: DriverAttachmentRow[]): Promise<void> {
+    for (const row of rows) {
+      try {
+        await this.attachments.hardDelete(row.id);
+      } catch (e) {
+        this.logger.error({
+          msg: 'rollback: failed to remove driver attachment row',
+          attachmentId: row.id,
+          err: errorForLog(e),
+        });
+      }
+      await this._discardOrphanObject(row.storageKey);
+    }
+  }
+
+  /**
+   * Best-effort removal of the object of a FAILED upload (its row was never
+   * written or was rolled back) — logs but never throws (idempotent). Never
+   * called for a user delete: those keep the object (decision 2026-11-04).
+   */
+  private async _discardOrphanObject(key: string): Promise<void> {
     try {
       await this.storage.delete(key);
     } catch (e) {
-      this.logger.error(
-        { err: e, key },
-        'Failed to remove driver attachment storage object',
-      );
+      this.logger.error({
+        msg: 'failed to remove driver attachment storage object',
+        key,
+        err: errorForLog(e),
+      });
     }
   }
 
-  private _buildStorageKey(driverId: string, up: CategorizedUpload): string {
-    const ext = storageKeyExtension(up.file.mimetype);
-    return `drivers/${driverId}/${up.category}/${randomUUID()}.${ext}`;
+  private _buildStorageKey(
+    driverId: string,
+    category: DriverAttachmentCategory,
+    mimetype: string,
+  ): string {
+    const ext = storageKeyExtension(mimetype);
+    return `drivers/${driverId}/${category}/${randomUUID()}.${ext}`;
   }
 
   /**
@@ -525,7 +799,7 @@ export class DriversService {
    * Throws 422 with a Polish message on violation.
    */
   private _assertRequiredAttachmentsOnCreate(
-    dto: CreateDriverDto,
+    dto: Pick<DriverCreateValues, 'adr'>,
     uploads: CategorizedUpload[],
   ): void {
     if (!dto.adr) return;
@@ -539,7 +813,9 @@ export class DriversService {
   /**
    * Update-time rule: the post-update attachment set (existing live − removed
    * + newly uploaded) must include an `adr` file when `adr` is true AFTER the
-   * patch.
+   * patch — unless the driver carries the `adrCertificateFile` mark (docs/37
+   * §4.7: a data-fill mode driver must stay saveable; the mark goes once an
+   * approved świadectwo exists or `adr` is off).
    */
   private _assertRequiredAttachmentsOnUpdate(
     existing: DriverRow,
@@ -549,9 +825,11 @@ export class DriversService {
   ): void {
     const nextAdr = dto.adr !== undefined ? dto.adr : existing.adr;
     if (!nextAdr) return;
+    if (existing.pendingFields.includes('adrCertificateFile')) return;
 
+    // Only approved, live files count (docs/30 §3 row 3).
     const survivingExisting = existing.attachments.filter(
-      (a) => !removedIds.has(a.id),
+      (a) => a.status === 'approved' && !removedIds.has(a.id),
     );
     const present = new Set<DriverAttachmentCategory>([
       ...survivingExisting.map((a) => a.category),
@@ -593,15 +871,17 @@ export class DriversService {
     requested: string | undefined,
   ): Promise<string> {
     if (requested) return requested;
+    // scope: a carrier defaults to its own carrier (Carrier.userId = user.sub);
+    // staff must name one. Access to it is `_assertCarrierAccessibleForWrite`
+    // (docs/25 §0).
     if (user.role === 'przewoznik') {
-      const list = await this.carriers.list({ limit: 200 });
-      const mine = list.find((c) => c.userId === user.sub);
-      if (!mine) {
+      const carrierId = await this.carriers.findIdByUserId(user.sub);
+      if (!carrierId) {
         throw new UnprocessableEntityException(
           'Brak profilu przewoźnika dla bieżącego użytkownika',
         );
       }
-      return mine.id;
+      return carrierId;
     }
     throw new UnprocessableEntityException('Pole `carrierId` jest wymagane');
   }
@@ -610,6 +890,8 @@ export class DriversService {
     user: AuthUser,
     carrierId: string,
   ): Promise<void> {
+    // scope: writes only under a carrier the caller manages — admin any,
+    // opiekun Carrier.opiekunId, przewoznik Carrier.userId; else 403 (docs/25 §0).
     if (user.role === 'admin') return;
     const carrier = await this.carriers.findById(carrierId);
     if (!carrier) throw new NotFoundException('Przewoźnik nie znaleziony');
@@ -632,17 +914,16 @@ export class DriversService {
     user: AuthUser,
     filters: DriverFilters,
   ): Promise<DriverFilters & { carrierIds?: string[] }> {
+    // scope: which drivers a list returns — admin all, opiekun via
+    // Carrier.opiekunId, przewoznik Carrier.userId; else 403 (docs/25 §0).
     if (user.role === 'admin') return filters;
     if (user.role === 'opiekun') {
       // Phase 5.1 — mirror VehiclesService._scopeFilters: opiekun no longer
       // needs to pass `carrierId`. Without one we narrow to the union of
       // their owned carriers' drivers; with one we verify it's in the union
-      // (else 403) and keep the FK-indexed `carrierId =` path.
-      const opiekunCarriers = await this.carriers.list({
-        opiekunId: user.sub,
-        limit: 200,
-      });
-      const ownedIds = opiekunCarriers.map((c) => c.id);
+      // (else 403) and keep the FK-indexed `carrierId =` path. Every owned
+      // carrier — not a capped list page (docs/39 stage 0).
+      const ownedIds = await this.carriers.listIdsForOpiekun(user.sub);
       if (filters.carrierId) {
         if (!ownedIds.includes(filters.carrierId)) {
           throw new ForbiddenException(
@@ -654,13 +935,12 @@ export class DriversService {
       return { ...filters, carrierIds: ownedIds };
     }
     if (user.role === 'przewoznik') {
-      const list = await this.carriers.list({ limit: 200 });
-      const mine = list.find((c) => c.userId === user.sub);
-      if (!mine) throw new ForbiddenException('Brak profilu przewoźnika');
-      if (filters.carrierId && filters.carrierId !== mine.id) {
+      const carrierId = await this.carriers.findIdByUserId(user.sub);
+      if (!carrierId) throw new ForbiddenException('Brak profilu przewoźnika');
+      if (filters.carrierId && filters.carrierId !== carrierId) {
         throw new ForbiddenException('Nie masz uprawnień do tego przewoźnika');
       }
-      return { ...filters, carrierId: mine.id };
+      return { ...filters, carrierId };
     }
     throw new ForbiddenException('Brak uprawnień');
   }
@@ -690,6 +970,11 @@ export class DriversService {
       adrClasses: row.adrClasses as DriverDto['adrClasses'],
       carrier: row.carrier,
       attachments: row.attachments.map((a) => driverRowAttachmentToDto(a)),
+      // docs/36 §2 — the full marks (staff view); the routes a przewoźnik
+      // reaches pass the DTO through `hidePendingFromCarrier` (decision 11).
+      pendingFields: row.pendingFields,
+      // docs/37 decision 7 — from the FULL marks, so it survives the blanking.
+      departureBlocked: blocksDeparture(row.pendingFields),
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };
@@ -711,7 +996,28 @@ function attachmentRowToDto(row: DriverAttachmentRow): DriverAttachmentDto {
     size: row.size,
     uploadedById: row.uploadedById,
     createdAt: row.createdAt.toISOString(),
+    ...documentLifecycleToDto(row),
   };
+}
+
+/** Status + uploader of the files stored in one request (docs/30 §3 row 3). */
+export interface UploadProvenance {
+  status: DocumentStatus;
+  uploadedById: string | null;
+}
+
+/** A categorized upload with the expiry of its form slot already resolved. */
+type PlannedUpload = CategorizedUpload & { expiresAt: Date | null };
+
+/**
+ * Error fields for a structured log line. Nest's `Logger` takes ONE object
+ * (`{ msg, ... }`); the pino-style `(obj, 'msg')` signature does not fit it
+ * (2026-08-14 logging audit, item 21).
+ */
+function errorForLog(e: unknown): { name: string; message: string; stack?: string } {
+  return e instanceof Error
+    ? { name: e.name, message: e.message, stack: e.stack }
+    : { name: 'NonError', message: String(e) };
 }
 
 /** Maps an included driver-row attachment to the public DTO (no storageKey). */
@@ -727,5 +1033,6 @@ function driverRowAttachmentToDto(
     size: row.size,
     uploadedById: row.uploadedById,
     createdAt: row.createdAt.toISOString(),
+    ...documentLifecycleToDto(row),
   };
 }

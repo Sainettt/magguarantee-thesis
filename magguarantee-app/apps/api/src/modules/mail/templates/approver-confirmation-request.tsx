@@ -14,6 +14,7 @@
 import * as React from 'react';
 
 import { colors, eyebrowStyle, paragraphStyle, fieldValueStyle } from './_theme';
+import { claimVehicleLabel } from './_vehicle-label';
 import {
   AmountPanel,
   Block,
@@ -29,6 +30,12 @@ export interface ApproverConfirmationRequestProps {
   carrierName: string;
   /** Plate number snapshot from the claim. */
   vehiclePlate: string;
+  /**
+   * Live `Vehicle.sideNumber` (docs/32) — the «Ciągnik» value is
+   * `formatVehicleLabel` («WGM1234 · 117»). Optional: a job queued before the
+   * field existed renders the plate alone.
+   */
+  vehicleSideNumber?: string | null;
   /** Dopłata (EUR) — the current `paymentEur`, pre-formatted to two decimals. */
   doplata: string;
   /** Próg autoryzacji (EUR) — `getAuthThreshold(drivenDays)`, two decimals. */
@@ -39,7 +46,10 @@ export interface ApproverConfirmationRequestProps {
   godzinyFrom: string;
   /** Okno godzin — end (`HH:mm`). */
   godzinyTo: string;
-  /** Odjazd zgłoszony (date, `YYYY-MM-DD`) — `delegation.departureAt`; `null` when unlinked. */
+  /**
+   * Odjazd zgłoszony — the Warsaw business date (`YYYY-MM-DD`) of the true-UTC
+   * `delegation.departureAt`; `null` when unlinked.
+   */
   odjazdPlan: string | null;
   /** Odjazd faktyczny (date) — `delegation.actualDepartureAt`; `null` before `w_trasie`. */
   odjazdFakt: string | null;
@@ -72,6 +82,7 @@ export function ApproverConfirmationRequestEmail(
     nrZgl,
     carrierName,
     vehiclePlate,
+    vehicleSideNumber,
     doplata,
     prog,
     dniWTrasie,
@@ -103,7 +114,7 @@ export function ApproverConfirmationRequestEmail(
     >
       <DataSection heading="Wniosek">
         <FieldRow label="Przewoźnik" value={carrierName} />
-        <FieldRow label="Ciągnik" value={vehiclePlate} />
+        <FieldRow label="Ciągnik" value={claimVehicleLabel({ vehiclePlate, vehicleSideNumber })} />
       </DataSection>
 
       <AmountPanel

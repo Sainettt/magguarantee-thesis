@@ -17,16 +17,21 @@
 // exactly like dyspozytor.
 //
 // Backed by `GET /fleet/planista` (`usePlanistaFleet`).
+//
+// docs/14 §17.4.2 (D2) — no `myKmHref` any more: «Przebieg» is a tab of the
+// shell's <PlanistaTabsNav> now (the dyspozytor panel keeps its header link).
 
 import { useTranslations } from 'next-intl';
 
 import { FleetPanel } from '@/components/fleet/FleetPanel';
 import { useDelegations } from '@/lib/hooks/useDelegations';
 import { usePlanistaFleet } from '@/lib/hooks/usePlanistaFleet';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
 
 export default function PlanistaPanelPage() {
   const t = useTranslations('planista');
-  const { data, isLoading } = usePlanistaFleet();
+  const fleetQ = usePlanistaFleet();
+  const { data, isLoading } = fleetQ;
   // No params — the API auto-scopes delegations to the planista's vehicles
   // (by plannerId), exactly like the dyspozytor panel.
   const delegationsQ = useDelegations({ limit: 50 });
@@ -41,7 +46,8 @@ export default function PlanistaPanelPage() {
       isLoading={isLoading}
       delegations={delegationsQ.data?.items ?? []}
       delegationsLoading={delegationsQ.isLoading}
-      myKmHref="/planista/moje-pojazdy"
+      fleetError={queryErrorProps(fleetQ)}
+      delegationsError={queryErrorProps(delegationsQ)}
       fullVehicleDetail
     />
   );

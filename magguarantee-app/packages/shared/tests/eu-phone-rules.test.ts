@@ -13,6 +13,9 @@ import { describe, expect, it } from 'vitest';
 import {
   EU_PHONE_RULES,
   EU_VAT_COUNTRY_CODES,
+  EXTRA_PHONE_COUNTRIES,
+  EXTRA_PHONE_RULES,
+  PHONE_RULES,
   isPlausiblePhone,
 } from '../src/constants';
 
@@ -67,5 +70,35 @@ describe('isPlausiblePhone — passthrough edge cases (never warn)', () => {
 
   it('returns true when the value strips down to no digits', () => {
     expect(isPlausiblePhone('PL', '+()- ')).toBe(true);
+  });
+});
+
+describe('isPlausiblePhone — UA / BY (driver phone prefix, 2026-11-23)', () => {
+  it('has a rule for each extra country, and its example is plausible', () => {
+    for (const { code } of EXTRA_PHONE_COUNTRIES) {
+      const rule = PHONE_RULES[code];
+      expect(rule).toBe(EXTRA_PHONE_RULES[code]);
+      expect(isPlausiblePhone(code, rule.example)).toBe(true);
+    }
+  });
+
+  it('UA: 9 national digits, with or without +380', () => {
+    expect(isPlausiblePhone('UA', '501234567')).toBe(true);
+    expect(isPlausiblePhone('UA', '+380 50 123 4567')).toBe(true);
+    expect(isPlausiblePhone('UA', '+380 50 123')).toBe(false);
+  });
+
+  it('BY: 9 national digits, with or without +375', () => {
+    expect(isPlausiblePhone('BY', '291234567')).toBe(true);
+    expect(isPlausiblePhone('BY', '+375 29 123 4567')).toBe(true);
+    expect(isPlausiblePhone('BY', '+375 29 123 4567 89')).toBe(false);
+  });
+
+  it('keeps EU_PHONE_RULES EU-only and PHONE_RULES a superset', () => {
+    expect(Object.keys(EU_PHONE_RULES)).not.toContain('UA');
+    expect(Object.keys(EU_PHONE_RULES)).not.toContain('BY');
+    for (const code of EU_VAT_COUNTRY_CODES) {
+      expect(PHONE_RULES[code]).toBe(EU_PHONE_RULES[code]);
+    }
   });
 });

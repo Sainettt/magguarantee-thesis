@@ -13,27 +13,35 @@
 //     accepted wniosek in exactly the same alarm colour as a rejected one.
 //   - Tooltips are native `title` attributes — when shadcn Tooltip lands
 //     site-wide we can swap, but for v1 native is enough and a11y-safe.
+//   - docs/39 (docs/14 §19.17.6): a wniosek of an ARCHIVED carrier
+//     (`carrierArchived`) shows <CarrierArchivedBadge> right after the
+//     carrier's name. The archived carrier card lists its own wnioski without
+//     the carrier column (`hideCarrier`) and with its own empty text (`empty`).
 
 import { FileSearch, SearchX } from 'lucide-react';
 import { useTranslations } from 'next-intl';
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import type { ClaimListItem } from '@magguarantee/shared';
 
 import { StatusBadge } from '@/components/carrier/StatusBadge';
+import { CarrierArchivedBadge } from '@/components/carriers/CarrierArchivedBadge';
 import { ReklamacjaResolutionChip } from '@/components/claims/ReklamacjaResolutionChip';
 import { Button } from '@/components/ui/Button';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { VehicleLabel } from '@/components/vehicles/VehicleLabel';
 import { MONEY_TONE_TEXT, moneyTone } from '@/lib/claims/money';
 import {
   formatDateShort,
   formatEur,
+  formatKm,
   formatKmCompact,
 } from '@/lib/format/numbers';
 import { relativeTimeKey } from '@/lib/format/relative-time';
+import type { QueryErrorProps } from '@/lib/query/queryErrorProps';
 import { cn } from '@/lib/utils';
 
-export interface ClaimsTableProps {
+export interface ClaimsTableProps extends Partial<QueryErrorProps> {
   rows: ClaimListItem[];
   isLoading?: boolean;
   onRowClick: (row: ClaimListItem) => void;
@@ -41,6 +49,10 @@ export interface ClaimsTableProps {
   hasActiveFilters?: boolean;
   /** §8.2 — resets the filter bar from the filtered-empty state. */
   onClearFilters?: () => void;
+  /** No «Przewoźnik» column — a list of ONE carrier's wnioski (§19.17.5). */
+  hideCarrier?: boolean;
+  /** Overrides the data-empty state (the default: «no wnioski» of the claims page). */
+  empty?: ReactNode;
 }
 
 export function ClaimsTable({
@@ -49,6 +61,9 @@ export function ClaimsTable({
   onRowClick,
   hasActiveFilters,
   onClearFilters,
+  hideCarrier = false,
+  empty,
+  ...errorProps
 }: ClaimsTableProps) {
   const t = useTranslations('employee.claims');
   const tCommon = useTranslations('common');
@@ -65,23 +80,36 @@ export function ClaimsTable({
           </span>
         ),
       },
-      {
-        id: 'carrier',
-        header: t('columns.carrier'),
-        cell: (row) => (
-          <span
-            className="truncate max-w-[14ch] inline-block align-middle"
-            title={row.carrierName ?? ''}
-          >
-            {row.carrierName ?? '—'}
-          </span>
-        ),
-      },
+      ...(hideCarrier
+        ? []
+        : [
+            {
+              id: 'carrier',
+              header: t('columns.carrier'),
+              // §19.17.6 — the badge right after the name; it wraps under
+              // the name in a narrow cell.
+              cell: (row: ClaimListItem) => (
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  <span
+                    className="truncate max-w-[14ch] inline-block align-middle"
+                    title={row.carrierName ?? ''}
+                  >
+                    {row.carrierName ?? '—'}
+                  </span>
+                  {row.carrierArchived ? <CarrierArchivedBadge /> : null}
+                </span>
+              ),
+            } satisfies DataTableColumn<ClaimListItem>,
+          ]),
       {
         id: 'vehicle',
         header: t('columns.vehicle'),
+        // The snapshot plate, the side number (live) under it.
         cell: (row) => (
-          <span className="font-mono text-text">{row.vehiclePlate}</span>
+          <VehicleLabel
+            plateNumber={row.vehiclePlate}
+            sideNumber={row.vehicleSideNumber}
+          />
         ),
       },
       {
@@ -100,7 +128,7 @@ export function ClaimsTable({
         cell: (row) => (
           <span
             className="font-mono tabular-nums"
-            title={`${row.mileage.toLocaleString('pl-PL')} km`}
+            title={`${formatKm(row.mileage)} km`}
           >
             {formatKmCompact(row.mileage)}
           </span>
@@ -192,7 +220,7 @@ export function ClaimsTable({
         },
       },
     ],
-    [t, tRel],
+    [t, tRel, hideCarrier],
   );
 
   return (
@@ -202,13 +230,16 @@ export function ClaimsTable({
       rowKey={(r) => r.id}
       onRowClick={onRowClick}
       isLoading={isLoading}
+      {...errorProps}
       hasActiveFilters={hasActiveFilters}
       empty={
-        <EmptyState
-          icon={FileSearch}
-          title={t('emptyTitle')}
-          message={t('emptyMessage')}
-        />
+        empty ?? (
+          <EmptyState
+            icon={FileSearch}
+            title={t('emptyTitle')}
+            message={t('emptyMessage')}
+          />
+        )
       }
       emptyFiltered={
         <EmptyState

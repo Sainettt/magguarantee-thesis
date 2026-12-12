@@ -16,17 +16,29 @@
 // from / to) exactly as the admin view does; `from`/`to` are `IsoDateTime` in
 // the contract, so a `YYYY-MM-DD` <input type="date"> value is widened to
 // start-of-day / end-of-day so an inclusive single-day range still matches.
+//
+// `?open={id}` (docs/14 §19.17.2, 2026-11-25) opens that wyjazd's card once —
+// «Pokaż wyjazd» of the carrier archive's 409 «niezakończone sprawy» —
+// as on the eksport / weryfikator boards (`useOpenDelegationParam`); closing
+// the card drops the param.
 
 import { useTranslations } from 'next-intl';
 import { useMemo, useState } from 'react';
-import type { DelegationFilters, DelegationStatus } from '@magguarantee/shared';
+import {
+  formatVehicleLabel,
+  type DelegationDto,
+  type DelegationFilters,
+  type DelegationStatus,
+} from '@magguarantee/shared';
 
 import { DelegationsTable } from '@/components/delegations/DelegationsTable';
 import { CursorPager } from '@/components/ui/CursorPager';
 import { Input } from '@/components/ui/Input';
-import { Select } from '@/components/ui/Select';
+import { SearchSelect, type SearchSelectOption } from '@/components/ui/SearchSelect';
 import { useDebouncedValue } from '@/lib/hooks/useDebouncedValue';
 import { useDelegations } from '@/lib/hooks/useDelegations';
+import { useOpenDelegationParam } from '@/lib/hooks/useOpenDelegationParam';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
 
 const STATUSES: readonly DelegationStatus[] = [
   'zgloszony',
@@ -45,6 +57,15 @@ function toIsoEnd(date: string): string | undefined {
 export function OpiekunDelegationsView() {
   const t = useTranslations('delegations.opiekun');
   const tStatus = useTranslations('carrier.delegations.status');
+  // docs/41 stage 5c (docs/14 §26.9) — «Wszystkie statusy» a pinned row with
+  // `value=""` (SS3); the local state unchanged.
+  const statusOptions = useMemo<SearchSelectOption[]>(
+    () => [
+      { value: '', label: t('filters.allStatuses'), pinned: true },
+      ...STATUSES.map((s) => ({ value: s, label: tStatus(s) })),
+    ],
+    [t, tStatus],
+  );
   const tA11y = useTranslations('fleet.a11y');
 
   const [status, setStatus] = useState<DelegationStatus | ''>('');
@@ -69,7 +90,20 @@ export function OpiekunDelegationsView() {
     [status, debouncedQ, from, to, cursor],
   );
 
-  const { data, isLoading } = useDelegations(filters);
+  const delegationsQ = useDelegations(filters);
+  const { data, isLoading } = delegationsQ;
+
+  // The read-only card — a row click or `?open={id}`.
+  const [detail, setDetail] = useState<DelegationDto | null>(null);
+  const { hasOpenParam, clearOpenParam } = useOpenDelegationParam({
+    items: data?.items,
+    listSettled: delegationsQ.isSuccess || delegationsQ.isError,
+    onOpen: setDetail,
+  });
+  const onDetailChange = (next: DelegationDto | null) => {
+    setDetail(next);
+    if (next === null && hasOpenParam) clearOpenParam();
+  };
 
   const resetCursor = () => {
     setCursor(undefined);
@@ -113,22 +147,17 @@ export function OpiekunDelegationsView() {
       </header>
 
       <div className="flex flex-wrap gap-3 mb-4 p-3 border border-border bg-input rounded-lg">
-        <Select
+        <SearchSelect
+          id="opiekun-delegations-status-filter"
+          ariaLabel={t('filters.status')}
           className="h-10 sm:max-w-[12rem] flex-1 min-w-[160px]"
           value={status}
-          onChange={(e) => {
-            setStatus(e.target.value as DelegationStatus | '');
+          onChange={(next) => {
+            setStatus(next as DelegationStatus | '');
             resetCursor();
           }}
-          aria-label={t('filters.status')}
-        >
-          <option value="">{t('filters.allStatuses')}</option>
-          {STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {tStatus(s)}
-            </option>
-          ))}
-        </Select>
+          options={statusOptions}
+        />
         <Input
           type="search"
           className="h-10 sm:max-w-[16rem] flex-1 min-w-[180px]"
@@ -165,12 +194,17 @@ export function OpiekunDelegationsView() {
       <DelegationsTable
         rows={data?.items ?? []}
         isLoading={isLoading}
+        {...queryErrorProps(delegationsQ)}
         namespace="delegations.opiekun.table"
+        // docs/14 §22.1 U6 — internal role: «Po terminie przerwy» + GPS number.
+        audience="internal"
         hasActiveFilters={hasActiveFilters}
         onClearFilters={clearFilters}
+        detail={detail}
+        onDetailChange={onDetailChange}
         rowAriaLabel={(r) =>
           tA11y('showDelegationDetails', {
-            name: r.vehicle?.plateNumber ?? '—',
+            name: r.vehicle ? formatVehicleLabel(r.vehicle) : '—',
           })
         }
       />

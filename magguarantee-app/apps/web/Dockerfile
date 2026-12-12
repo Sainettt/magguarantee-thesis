@@ -48,6 +48,19 @@ ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 ARG NEXT_PUBLIC_ALLOW_PAST_DEPARTURE=false
 ENV NEXT_PUBLIC_ALLOW_PAST_DEPARTURE=$NEXT_PUBLIC_ALLOW_PAST_DEPARTURE
 
+# Google sign-in (docs/24). Empty default on purpose: an image built without a
+# client id simply does not render the Google button, and the password form is
+# untouched. Changing this in `.env` requires a REBUILD, not a restart — a
+# stale value survives `docker compose up -d`.
+ARG NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID=
+ENV NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID=$NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID
+
+# BugBot header buttons. Empty default = off: only the exact value `true`
+# renders them, and the api needs its BUGBOT_* settings as well (404
+# otherwise). Same rule as above — changing it requires a REBUILD.
+ARG NEXT_PUBLIC_BUGBOT_ENABLED=
+ENV NEXT_PUBLIC_BUGBOT_ENABLED=$NEXT_PUBLIC_BUGBOT_ENABLED
+
 RUN npm run build -w @magguarantee/shared && \
     npm run build -w web
 
@@ -71,7 +84,11 @@ ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 
 # wget is preinstalled in node:20-alpine — used by the compose healthcheck.
+# 127.0.0.1, not `localhost`: in current node:20-alpine `localhost` resolves to
+# [::1] first, and the server listens on IPv4 only (HOSTNAME=0.0.0.0), so the
+# check got "Connection refused" and `compose up --wait` failed the deploy
+# (2026-10-13). Same form as the api healthcheck.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD wget -qO- http://localhost:3000 >/dev/null 2>&1 || exit 1
+  CMD wget -qO- http://127.0.0.1:3000 >/dev/null 2>&1 || exit 1
 
 CMD ["node", "apps/web/server.js"]

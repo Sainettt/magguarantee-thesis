@@ -22,7 +22,7 @@ export interface CategorizedUpload {
 
 /**
  * The shape `FileFieldsInterceptor` produces — a record keyed by the file
- * field name (`gps`, `agreement`, `cabotageDeInsurance`).
+ * field name (`gps`, `agreement`).
  */
 export type MultipartFiles =
   | Record<string, UploadedFile[] | undefined>

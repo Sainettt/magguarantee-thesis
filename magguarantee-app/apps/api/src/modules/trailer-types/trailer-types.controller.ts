@@ -9,7 +9,6 @@ import {
   Patch,
   Post,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 
 import {
@@ -27,23 +26,29 @@ import {
 
 import { Audit } from '../../common/audit';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
-import { Roles } from '../auth/decorators/roles.decorator';
-import { RolesGuard } from '../auth/guards/roles.guard';
+import { AuthenticatedOnly } from '../auth/decorators/authenticated-only.decorator';
+import { RequirePermission } from '../auth/decorators/require-permission.decorator';
 import { TrailerTypesService } from './trailer-types.service';
+import { LiveTopic } from '../live/live-topic.decorator';
 
 /**
  * Trailer-type lookup CRUD per docs/13-api-design.md.
  *
  * `TrailerType` is a global lookup seeded by db-agent. GET is readable by any
  * authenticated user (used as a dropdown when creating/editing trailers, per
- * docs/13-api-design.md#lookups). Mutations are admin-only.
+ * docs/13-api-design.md#lookups) — `@AuthenticatedOnly`, no permission on
+ * purpose (docs/25 B5). Mutations require `trailer_types.manage` (per-method
+ * `@RequirePermission`, docs/25 §3 B2; global `PermissionsGuard`), which only
+ * `admin` holds.
  */
 @Controller('trailer-types')
-@UseGuards(RolesGuard)
 export class TrailerTypesController {
   constructor(private readonly types: TrailerTypesService) {}
 
   @Get()
+  @AuthenticatedOnly(
+    'Read-only dictionary for vehicle/trailer forms of every panel; writes are trailer_types.manage.',
+  )
   async list(
     @Query(new ZodValidationPipe(TrailerTypeFiltersSchema))
     query: TrailerTypeFilters,
@@ -52,7 +57,8 @@ export class TrailerTypesController {
   }
 
   @Post()
-  @Roles('admin')
+  @LiveTopic('settings', 'vehicle')
+  @RequirePermission('trailer_types.manage')
   @HttpCode(HttpStatus.CREATED)
   @Audit({
     action: 'createTrailerType',
@@ -67,7 +73,8 @@ export class TrailerTypesController {
   }
 
   @Patch(':id')
-  @Roles('admin')
+  @LiveTopic('settings', 'vehicle')
+  @RequirePermission('trailer_types.manage')
   @Audit({
     action: 'updateTrailerType',
     targetType: 'TrailerType',
@@ -82,7 +89,8 @@ export class TrailerTypesController {
   }
 
   @Post(':id/deactivate')
-  @Roles('admin')
+  @LiveTopic('settings', 'vehicle')
+  @RequirePermission('trailer_types.manage')
   @HttpCode(HttpStatus.OK)
   @Audit({
     action: 'deactivateTrailerType',
@@ -104,7 +112,8 @@ export class TrailerTypesController {
    * (Restrict FK).
    */
   @Delete(':id/hard')
-  @Roles('admin')
+  @LiveTopic('settings', 'vehicle')
+  @RequirePermission('trailer_types.manage')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Audit({
     action: 'hardDeleteTrailerType',

@@ -1,0 +1,166 @@
+-- team_members_dispatchers_backfill — stage T3 «Teams — dyspozytor в
+-- нескольких командах» (package of 2026-11-12). docs/12 «Team» / «TeamMember»
+-- / «User.teamId» («Пересмотрено 2026-11-13, T3»), docs/04 «Team».
+--
+-- User decision (package of 2026-11-12): a dyspozytor may be in SEVERAL teams
+-- and sees the vehicles of all of them. From this release the dispatcher
+-- roster lives in "team_members" (kind 'dyspozytor'), the same table as the
+-- planiści roster (T1); the api reads and writes ONLY that. The old roster —
+-- "users"."teamId" (one team per user) — is DEPRECATED: the T3 api neither
+-- reads nor writes it, the column keeps its values frozen at the deploy and is
+-- dropped by a separate contract migration one release later. This migration
+-- copies the current roster ONCE:
+--   every user with "teamId" set AND "role" = 'dyspozytor'
+--     → one row ("teamId", "id", 'dyspozytor') in "team_members".
+--
+-- Decisions:
+--   (a) A user with "teamId" set but ANOTHER role is NOT carried over. Under
+--       T1/T2 the api reads "users"."teamId" only for role=dyspozytor, so such a
+--       value is a leftover of an earlier role change, never shown as a
+--       roster; carrying it would also break "kind matches the user's role".
+--       Pre-check 3 lists them (expected: none); the column keeps the value
+--       and the contract migration drops it.
+--   (b) Inactive ("active" = false) and soft-deleted ("deletedAt" IS NOT NULL)
+--       dispatchers ARE carried over — the same as planiści: the membership
+--       stays, the roster marks them inactive (they keep "teamId" today too).
+--       An INACTIVE team is no filter either — its roster moves as it is.
+--   A pair (team, user) already in "team_members" — under any kind — is left
+--   as it is (ON CONFLICT on the PK ("teamId", "userId") DO NOTHING). The only
+--   expected case is a re-run; a 'planista' row of a dispatcher would be an
+--   anomaly (pre-check 4 lists it, expected: none).
+--
+-- DATA ONLY — no DDL, `prisma migrate diff` stays empty (schema.prisma changed
+-- only in comments). One INSERT into "team_members". The kind literal is cast
+-- explicitly; "createdAt" takes its DEFAULT (the moment of the deploy — the
+-- real join date is not known). The partial unique
+-- "TeamMember_planista_one_team_key" covers only 'planista' rows, so a
+-- dispatcher row cannot hit it; both FKs hold by construction ("teamId" comes
+-- from "users"."teamId", itself an FK to "teams"; "userId" is the user's id).
+--
+-- NOT touched:
+--   * "users" — "teamId" stays exactly as it was (NOT nulled — the previous api
+--     image reads it, see Rollback), as do "role", "active", "updatedAt";
+--   * 'planista' rows of "team_members", "teams", "vehicles"."dispatchTeamId";
+--   * nothing goes to audit_log — a data-migration write; the saved pre-check
+--     output is the record of what was copied.
+--
+-- Idempotent: a re-run is INSERT 0 0. Runs in Postgres' implicit transaction
+-- (no BEGIN / COMMIT). Safe on a filled database: inserts a handful of rows,
+-- FK checks take KEY SHARE locks on the referenced "teams" / "users" rows
+-- (ordinary UPDATEs of those rows are not blocked).
+--
+-- Deploy window: the migration runs in the CMD of the new `api` image while the
+-- previous api still serves. A dispatcher roster change made through the old
+-- api in those seconds is not copied — the post-deploy check shows it; re-run
+-- the INSERT below by hand RIGHT AFTER the deploy (not later: once admins edit
+-- rosters in the T3 UI, "team_members" legitimately diverges from the frozen
+-- "users"."teamId", and a late re-run would bring back removed dispatchers).
+--
+-- ── Rollback ────────────────────────────────────────────────────────────────
+-- * Rolling the api back to the T2 image needs NO DB step. The T2 api reads
+--   dispatchers from "users"."teamId" (unchanged = the roster as of the
+--   deploy) and filters every "team_members" read by kind 'planista'; its
+--   team-delete pre-check counts all "team_members" rows, so a team with
+--   dispatcher rows stays undeletable (409) — as it was through "teamId".
+--   Roster changes made through the T3 api after the deploy (a dispatcher added
+--   to a second team, removed, a new dispatcher) are NOT visible to the T2 api:
+--   it sees the frozen pre-T3 roster, a dispatcher created after the deploy has
+--   no team there.
+-- * Removing the backfill itself — only together with a re-deploy that should
+--   copy "users"."teamId" again; it also drops every dispatcher membership
+--   entered through the T3 api:
+--
+--   DELETE FROM "team_members" WHERE "kind" = 'dyspozytor';
+--   DELETE FROM "_prisma_migrations" WHERE "migration_name" = '20261113140000_team_members_dispatchers_backfill';
+--
+-- ── Pre-check on prod — read-only, BEFORE the deploy ────────────────────────
+-- (via preprod-parity-agent, a row in docs/27). Save all four outputs. Sum of
+-- "dispatchers" in 2 minus the rows of 4 = the INSERT count of this migration.
+--
+-- 1. Users with a team by role (only dyspozytor rows are copied); existing
+--    dispatcher rows in "team_members" (expected 0 — T1/T2 never write them):
+--
+--   SELECT u."role",
+--          count(*)                                           AS users_with_team,
+--          count(*) FILTER (WHERE NOT u."active")              AS inactive,
+--          count(*) FILTER (WHERE u."deletedAt" IS NOT NULL)   AS deleted
+--     FROM "users" u
+--    WHERE u."teamId" IS NOT NULL
+--    GROUP BY 1
+--    ORDER BY 1;
+--
+--   SELECT count(*) AS dyspozytor_rows FROM "team_members" WHERE "kind" = 'dyspozytor';
+--
+-- 2. The dispatcher roster per team — exactly what gets copied:
+--
+--   SELECT t."name"                                                      AS team,
+--          t."active"                                                    AS team_active,
+--          count(*)                                                      AS dispatchers,
+--          count(*) FILTER (WHERE NOT u."active" OR u."deletedAt" IS NOT NULL) AS inactive_or_deleted,
+--          string_agg(u."login", ', ' ORDER BY u."login")                AS logins
+--     FROM "users" u
+--     JOIN "teams" t ON t."id" = u."teamId"
+--    WHERE u."role" = 'dyspozytor'
+--    GROUP BY t."id", t."name", t."active"
+--    ORDER BY t."name";
+--
+-- 3. Anomaly (a) — a team on a user who is NOT a dyspozytor; NOT copied
+--    (expected: no rows; if any, show them to the user):
+--
+--   SELECT u."login", u."role", t."name" AS team, u."active",
+--          u."deletedAt" IS NOT NULL      AS deleted
+--     FROM "users" u
+--     JOIN "teams" t ON t."id" = u."teamId"
+--    WHERE u."role" <> 'dyspozytor'
+--    ORDER BY u."login";
+--
+-- 4. Anomaly — the pair (team, dispatcher) is already in "team_members"; the
+--    INSERT skips it (expected: no rows):
+--
+--   SELECT u."login", t."name" AS team, m."kind"
+--     FROM "users" u
+--     JOIN "team_members" m ON m."teamId" = u."teamId" AND m."userId" = u."id"
+--     JOIN "teams" t        ON t."id" = u."teamId"
+--    WHERE u."role" = 'dyspozytor'
+--    ORDER BY u."login";
+--
+-- ── Post-deploy check (staging, then prod) — right after the deploy ─────────
+-- 1. Both numbers equal (when pre-check 4 was empty):
+--
+--   SELECT (SELECT count(*) FROM "team_members" WHERE "kind" = 'dyspozytor') AS dyspozytor_rows,
+--          (SELECT count(*) FROM "users"
+--            WHERE "teamId" IS NOT NULL AND "role" = 'dyspozytor')           AS dispatchers_with_team;
+--
+-- 2. Every dispatcher with "teamId" has a dyspozytor row in THAT team —
+--    expected: no rows (any row: re-run the INSERT below by hand):
+--
+--   SELECT u."login", t."name" AS team
+--     FROM "users" u
+--     JOIN "teams" t ON t."id" = u."teamId"
+--    WHERE u."role" = 'dyspozytor'
+--      AND NOT EXISTS (SELECT 1 FROM "team_members" m
+--                       WHERE m."teamId" = u."teamId" AND m."userId" = u."id"
+--                         AND m."kind" = 'dyspozytor');
+--
+-- 3. The roster per team, now from "team_members" — same lines as pre-check 2:
+--
+--   SELECT t."name"                                                      AS team,
+--          t."active"                                                    AS team_active,
+--          count(*)                                                      AS dispatchers,
+--          count(*) FILTER (WHERE NOT u."active" OR u."deletedAt" IS NOT NULL) AS inactive_or_deleted,
+--          string_agg(u."login", ', ' ORDER BY u."login")                AS logins
+--     FROM "team_members" m
+--     JOIN "teams" t ON t."id" = m."teamId"
+--     JOIN "users" u ON u."id" = m."userId"
+--    WHERE m."kind" = 'dyspozytor'
+--    GROUP BY t."id", t."name", t."active"
+--    ORDER BY t."name";
+--
+-- 4. Re-run pre-check 1 (first query): identical output — "users" unchanged.
+
+INSERT INTO "team_members" ("teamId", "userId", "kind")
+SELECT u."teamId", u."id", 'dyspozytor'::"TeamMemberKind"
+  FROM "users" AS u
+ WHERE u."teamId" IS NOT NULL
+   AND u."role" = 'dyspozytor'
+ON CONFLICT ("teamId", "userId") DO NOTHING;

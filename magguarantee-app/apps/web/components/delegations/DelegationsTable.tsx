@@ -20,20 +20,36 @@
 // Read-only throughout — no mutation controls. Status is a static <StatusBadge>
 // (DS §6.3 — meaning by icon + label, not colour alone). Delegation status
 // changes are a weryfikator concern (Phase 7), not surfaced here.
+//
+// docs/14 §22.1 (docs/33 stage 5a) — the status cell is <DelegationStatusCell>:
+// the badge (incl. «Anulowany automatycznie») + the outline chips. `audience`
+// defaults to `'carrier'`; every internal caller passes `'internal'`.
+//
+// docs/39 (docs/14 §19.17.6, 2026-11-25): the table has no carrier column, so
+// a wyjazd of an ARCHIVED carrier (`carrierArchived`) carries
+// <CarrierArchivedBadge> after its tractor (the tractor went to the archive
+// with the carrier); the archived carrier's own card turns it off
+// (`hideCarrierArchived` — every row would say the same). The card can be
+// controlled (`detail` + `onDetailChange`, as <OperationalDelegationsTable>)
+// for `?open={id}`.
 
 import { MapPin, SearchX } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useMemo, useState } from 'react';
 import type { DelegationDto } from '@magguarantee/shared';
 
-import { StatusBadge } from '@/components/carrier/StatusBadge';
+import { CarrierArchivedBadge } from '@/components/carriers/CarrierArchivedBadge';
 import { DelegationDetailModal } from '@/components/delegations/DelegationDetailModal';
+import { DelegationStatusCell } from '@/components/delegations/DelegationStatusCell';
 import { Button } from '@/components/ui/Button';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { VehicleLabel } from '@/components/vehicles/VehicleLabel';
+import type { DelegationFlagsAudience } from '@/lib/delegations/delegationFlags';
 import { formatDateShort } from '@/lib/format/numbers';
+import type { QueryErrorProps } from '@/lib/query/queryErrorProps';
 
-interface Props {
+interface Props extends Partial<QueryErrorProps> {
   /** The delegation rows for the current page / scope. */
   rows: DelegationDto[];
   /** Loading flag for the backing query. */
@@ -56,6 +72,22 @@ interface Props {
   hasActiveFilters?: boolean;
   /** §8.2 — resets the caller's filter bar from the filtered-empty state. */
   onClearFilters?: () => void;
+  /**
+   * docs/14 §22.1 U6 — who reads the list. Default — the carrier rules (no «Po
+   * terminie przerwy», no GPS number in the card); every internal screen passes
+   * `'internal'` explicitly. Passed through as given: an omitted audience never
+   * shows the carrier-only «Powrót opóźniony» (docs/42 stage 3, §27.6).
+   */
+  audience?: DelegationFlagsAudience;
+  /** No «Archiwum» badge — the list is the archived carrier's own (§19.17.6). */
+  hideCarrierArchived?: boolean;
+  /**
+   * Controlled detail modal: the trip shown (`null` — closed). Used only
+   * together with `onDetailChange`; omit both for the built-in row-click state.
+   */
+  detail?: DelegationDto | null;
+  /** Row click → the row; the modal closing → `null`. Its presence makes the modal controlled. */
+  onDetailChange?: (delegation: DelegationDto | null) => void;
 }
 
 export function DelegationsTable({
@@ -65,24 +97,44 @@ export function DelegationsTable({
   rowAriaLabel,
   hasActiveFilters,
   onClearFilters,
+  audience,
+  hideCarrierArchived = false,
+  detail,
+  onDetailChange,
+  ...errorProps
 }: Props) {
   const t = useTranslations(namespace);
   const tCommon = useTranslations('common');
 
   // Read-only VIEW modal — owned here so every consumer gets the row-click →
   // detail wiring for free.
-  const [target, setTarget] = useState<DelegationDto | null>(null);
+  const [ownTarget, setOwnTarget] = useState<DelegationDto | null>(null);
+  const target = onDetailChange ? (detail ?? null) : ownTarget;
+  const setTarget = onDetailChange ?? setOwnTarget;
 
   const columns = useMemo<DataTableColumn<DelegationDto>[]>(
     () => [
       {
         id: 'vehicle',
         header: t('columns.vehicle'),
-        cell: (row) => (
-          <span className="font-mono font-semibold">
-            {row.vehicle?.plateNumber ?? '—'}
-          </span>
-        ),
+        // The plate, the side number under it (<VehicleLabel>).
+        cell: (row) => {
+          const label = row.vehicle ? (
+            <VehicleLabel
+              plateNumber={row.vehicle.plateNumber}
+              sideNumber={row.vehicle.sideNumber}
+            />
+          ) : (
+            <span className="text-text-sub">—</span>
+          );
+          if (hideCarrierArchived || !row.carrierArchived) return label;
+          return (
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              {label}
+              <CarrierArchivedBadge />
+            </span>
+          );
+        },
       },
       {
         id: 'driver',
@@ -122,10 +174,12 @@ export function DelegationsTable({
         header: t('columns.status'),
         width: 'tight',
         // Static indicator — read-only. No dropdown / mutation control.
-        cell: (row) => <StatusBadge status={row.status} />,
+        cell: (row) => (
+          <DelegationStatusCell delegation={row} audience={audience} />
+        ),
       },
     ],
-    [t],
+    [t, audience, hideCarrierArchived],
   );
 
   return (
@@ -137,6 +191,7 @@ export function DelegationsTable({
         onRowClick={setTarget}
         rowAriaLabel={rowAriaLabel}
         isLoading={isLoading}
+        {...errorProps}
         hasActiveFilters={hasActiveFilters}
         empty={
           <EmptyState
@@ -172,6 +227,7 @@ export function DelegationsTable({
           if (!o) setTarget(null);
         }}
         delegation={target}
+        audience={audience}
       />
     </>
   );

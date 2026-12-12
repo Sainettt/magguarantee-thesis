@@ -8,6 +8,12 @@
 // Per docs/14 § Phase 3, this lives under `components/carrier/` because
 // carriers are the first consumers; the employee verification UI in
 // Phase 4 imports the same component.
+//
+// docs/14 §22 U1 (docs/33, 2026-11-06) — an `anulowany` wyjazd with
+// `cancelReason: 'auto_stale'` reads «Anulowany automatycznie» with
+// <TimerOff>: a VARIANT of the label, the same `danger` tone, not a new status
+// (the status filters do not change). Callers pass `cancelReason`; the
+// wyjazd surfaces use <DelegationStatusBadge>, which also adds the tooltip.
 
 import {
   AlertTriangle,
@@ -17,13 +23,18 @@ import {
   type LucideIcon,
   PackageCheck,
   ParkingSquare,
+  TimerOff,
   Truck,
   XCircle,
 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
 import { Badge } from '@/components/ui/Badge';
-import type { ClaimStatus, DelegationStatus } from '@magguarantee/shared';
+import type {
+  ClaimStatus,
+  DelegationCancelReason,
+  DelegationStatus,
+} from '@magguarantee/shared';
 
 type Variant = 'success' | 'danger' | 'warning' | 'info' | 'muted';
 
@@ -53,8 +64,18 @@ const DELEGATION_META: Record<DelegationStatus, StatusMeta> = {
   anulowany: { variant: 'danger', icon: XCircle },
 };
 
+/** §22 U1 — the auto-cancel label variant: same tone, own icon. */
+const AUTO_CANCELLED_META: StatusMeta = { variant: 'danger', icon: TimerOff };
+
 export interface StatusBadgeProps {
   status: ClaimStatus | DelegationStatus;
+  /**
+   * Delegations only — `auto_stale` on `anulowany` renders «Anulowany
+   * automatycznie» (§22 U1). Ignored for every other status.
+   */
+  cancelReason?: DelegationCancelReason | null;
+  /** Optional tooltip (`title`) — the wyjazd badge carries the auto-cancel one. */
+  title?: string;
   className?: string;
 }
 
@@ -62,21 +83,32 @@ function isClaimStatus(s: string): s is ClaimStatus {
   return s in CLAIM_META;
 }
 
-export function StatusBadge({ status, className }: StatusBadgeProps) {
+export function StatusBadge({
+  status,
+  cancelReason,
+  title,
+  className,
+}: StatusBadgeProps) {
   const tClaim = useTranslations('carrier.claims.status');
   const tDelegation = useTranslations('carrier.delegations.status');
 
   const isClaim = isClaimStatus(status);
+  const isAutoCancelled =
+    !isClaim && status === 'anulowany' && cancelReason === 'auto_stale';
   const meta = isClaim
     ? CLAIM_META[status as ClaimStatus]
-    : DELEGATION_META[status as DelegationStatus];
+    : isAutoCancelled
+      ? AUTO_CANCELLED_META
+      : DELEGATION_META[status as DelegationStatus];
   const Icon = meta.icon;
   const label = isClaim
     ? tClaim(status as ClaimStatus)
-    : tDelegation(status as DelegationStatus);
+    : isAutoCancelled
+      ? tDelegation('anulowanyAuto')
+      : tDelegation(status as DelegationStatus);
 
   return (
-    <Badge variant={meta.variant} className={className}>
+    <Badge variant={meta.variant} className={className} title={title}>
       <Icon size={12} className="mr-1" aria-hidden />
       {label}
     </Badge>

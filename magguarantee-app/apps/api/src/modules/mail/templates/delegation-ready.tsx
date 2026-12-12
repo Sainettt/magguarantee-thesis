@@ -12,9 +12,15 @@
  * the same word. Per the product decision the mail does NOT editorialise about
  * that status being a documentary rather than a physical state.
  *
+ * The tractor — preview, lead sentence, «Ciągnik» row and the subject /
+ * plain text in `MailService` — is `formatVehicleLabel` («WGM1234 · 117»,
+ * docs/32 / docs/22 §7.2); the carrier sees the side number too (D5).
+ *
  * Design: docs/22-email-design.md.
  */
 import * as React from 'react';
+
+import { formatVehicleLabel } from '@magguarantee/shared';
 
 import { eyebrowStyle } from './_theme';
 import {
@@ -29,6 +35,11 @@ import {
 export interface DelegationReadyProps {
   carrierName: string;
   plateNumber: string;
+  /**
+   * `Vehicle.sideNumber` (docs/32). Optional: a job queued before the field
+   * existed renders the plate alone.
+   */
+  sideNumber?: string | null;
   /** Pre-formatted departure: "dd.MM.yyyy HH:mm · <country> <postal>". */
   departure: string;
   /** SpedTrans order number — mandatory on the forward `gotowy` flip. */
@@ -38,19 +49,21 @@ export interface DelegationReadyProps {
 export function DelegationReadyEmail({
   carrierName,
   plateNumber,
+  sideNumber,
   departure,
   spedOrderNumber,
 }: DelegationReadyProps): React.ReactElement {
+  const vehicle = formatVehicleLabel({ plateNumber, sideNumber });
   return (
     <MailLayout
-      preview={`Zlecenie ${spedOrderNumber} — ciągnik ${plateNumber}`}
+      preview={`Zlecenie ${spedOrderNumber} — ciągnik ${vehicle}`}
       overline="Wyjazd"
       title="Zlecenie wystawione"
       badge={{ tone: 'success', label: 'Załadowany' }}
     >
       <Paragraph>Witaj {carrierName},</Paragraph>
       <Paragraph>
-        Znaleźliśmy ładunek dla ciągnika <strong>{plateNumber}</strong> i
+        Znaleźliśmy ładunek dla ciągnika <strong>{vehicle}</strong> i
         wystawiliśmy zlecenie w SpedTrans.
       </Paragraph>
 
@@ -69,7 +82,7 @@ export function DelegationReadyEmail({
       </Paragraph>
 
       <DataSection heading="Wyjazd">
-        <FieldRow label="Ciągnik" value={plateNumber} />
+        <FieldRow label="Ciągnik" value={vehicle} />
         <FieldRow label="Wyjazd" value={departure} />
       </DataSection>
     </MailLayout>

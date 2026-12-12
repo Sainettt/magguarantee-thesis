@@ -19,7 +19,7 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useTranslations } from 'next-intl';
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { useForm } from 'react-hook-form';
 import {
   DeleteWithReasonSchema,
@@ -61,6 +61,13 @@ export interface ConfirmDeleteWithReasonDialogProps {
    * `isPending` instead of awaiting onConfirm). Disables the form while true.
    */
   isLoading?: boolean;
+  /**
+   * Optional consequences under the description (docs/14 §19.17.3 D7 — what
+   * «Usuń trwale» of a carrier takes with it), as `ConfirmDialog`'s slot.
+   * Additive: omitted → the dialog as before. Not part of the accessible
+   * description.
+   */
+  details?: ReactNode;
 }
 
 export function ConfirmDeleteWithReasonDialog({
@@ -70,6 +77,7 @@ export function ConfirmDeleteWithReasonDialog({
   entityName,
   onConfirm,
   isLoading,
+  details,
 }: ConfirmDeleteWithReasonDialogProps) {
   const t = useTranslations('confirmDelete');
 
@@ -109,6 +117,7 @@ export function ConfirmDeleteWithReasonDialog({
             <DialogDescription>
               {t('body', { entityName })}
             </DialogDescription>
+            {details ? <div className="mt-2">{details}</div> : null}
           </DialogHeader>
 
           <FormField

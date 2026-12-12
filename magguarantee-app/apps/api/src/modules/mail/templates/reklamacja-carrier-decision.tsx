@@ -25,6 +25,7 @@ import {
   paragraphStyle,
   type Tone,
 } from './_theme';
+import { claimVehicleLabel } from './_vehicle-label';
 import {
   AmountPanel,
   Block,
@@ -39,6 +40,12 @@ export interface ReklamacjaCarrierDecisionProps {
   /** The OUTCOME — never inferred from the claim status. */
   resolution: ReklamacjaResolution;
   vehiclePlate: string;
+  /**
+   * Live `Vehicle.sideNumber` (docs/32) — the «Ciągnik» value is
+   * `formatVehicleLabel` («WGM1234 · 117»). Optional: a job queued before the
+   * field existed renders the plate alone.
+   */
+  vehicleSideNumber?: string | null;
   /** Kwota reklamacji in EUR, pre-formatted (2 dp). Paid as-is on `UZNANA`. */
   kwota: string;
   /** «Nr zlecenia» the dopłata is paid under — present on `UZNANA`. */
@@ -71,6 +78,7 @@ export function ReklamacjaCarrierDecisionEmail({
   nrZgl,
   resolution,
   vehiclePlate,
+  vehicleSideNumber,
   kwota,
   orderNumber,
   response,
@@ -92,7 +100,7 @@ export function ReklamacjaCarrierDecisionEmail({
 
       <DataSection heading="Reklamacja">
         <FieldRow label="Wniosek" value={nrZgl} />
-        <FieldRow label="Ciągnik" value={vehiclePlate} />
+        <FieldRow label="Ciągnik" value={claimVehicleLabel({ vehiclePlate, vehicleSideNumber })} />
         {accepted && orderNumber ? (
           <FieldRow label="Nr zlecenia" value={orderNumber} />
         ) : null}

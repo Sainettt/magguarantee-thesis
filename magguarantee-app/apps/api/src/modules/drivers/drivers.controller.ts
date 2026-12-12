@@ -5,31 +5,37 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Logger,
   Param,
   Patch,
   Post,
   Query,
+  Req,
   Res,
   UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { memoryStorage } from 'multer';
 import type { z } from 'zod';
 
 import {
+  CreateDriverFillModeSchema,
   CreateDriverSchema,
   DeleteWithReasonSchema,
   DriverFiltersSchema,
+  UpdateAttachmentExpirySchema,
   UpdateDriverSchema,
   UuidSchema,
   type CreateDriverDto,
+  type CreateDriverFillModeDto,
   type DeleteWithReasonDto,
   type DriverAttachmentDto,
   type DriverDto,
   type DriverFilters,
+  type UpdateAttachmentExpiryDto,
   type UpdateDriverDto,
 } from '@magguarantee/shared';
 
@@ -41,12 +47,13 @@ import {
   OpiekunOwns,
 } from '../../common/guards';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
+import { clientIp } from '../../common/utils/client-ip';
 import {
   CurrentUser,
   type AuthUser,
 } from '../auth/decorators/current-user.decorator';
-import { Roles } from '../auth/decorators/roles.decorator';
-import { RolesGuard } from '../auth/guards/roles.guard';
+import { RequirePermission } from '../auth/decorators/require-permission.decorator';
+import { DataFillModeService } from '../data-fill-mode/data-fill-mode.service';
 import {
   collectAndValidateUploads,
   type MultipartFiles,
@@ -58,13 +65,15 @@ import {
 } from './driver-attachments.constants';
 import { coerceDriverMultipartBody } from './multipart-coerce';
 import { DriversService } from './drivers.service';
+import { LiveTopic } from '../live/live-topic.decorator';
 
 /**
  * `FileFieldsInterceptor` field config — one file field per attachment
  * category. multer keeps the bytes in memory (small files, ≤10 MB) so the
  * service can stream them straight to MinIO.
  *
- * Multipart field name (web MUST mirror exactly): `adr`.
+ * Multipart field name (web MUST mirror exactly): `adr`, with its expiry text
+ * part `adrExpiresAt` (docs/30 §3 row 1).
  */
 const ATTACHMENT_UPLOAD_FIELDS = ATTACHMENT_FILE_FIELDS.map(({ field }) => ({
   name: field,
@@ -79,13 +88,41 @@ const MULTIPART_OPTIONS = {
   },
 };
 
+/**
+ * Drivers REST surface per docs/13-api-design.md#drivers.
+ *
+ * Gates (docs/25 §3 B2, B5): every route carries `@RequirePermission`, checked
+ * by the global `PermissionsGuard` and mirrored per route in the generated
+ * fixture `common/authz/__fixtures__/endpoint-permissions.snapshot.json`; who
+ * holds what is `ROLE_PERMISSIONS` in `@magguarantee/shared`:
+ *  - `drivers.read` — list / detail / attachments list + download
+ *    (admin, opiekun(own), przewoznik(own));
+ *  - `fleet.write` — create / update / deactivate / reactivate / delete
+ *    (admin, opiekun(own)); a PATCH that names `removeAttachmentIds` also
+ *    needs `carrier_documents.delete` (service check, 403
+ *    `ATTACHMENT_REMOVE_FORBIDDEN`);
+ *  - `carrier_documents.delete` — attachment delete (admin and the
+ *    carrier's opiekun — customer decision 2026-11-12, reverting 2026-11-04;
+ *    the opiekun scoped by `@OpiekunOwns`);
+ *  - `carrier_documents.edit_expiry` — expiry of an already uploaded
+ *    attachment (admin ONLY, customer decision 2026-11-03);
+ *  - `fleet.hard_delete` — DELETE /hard (admin only).
+ * Row scope stays on the role: the class-level ownership guards run the
+ * `@OpiekunOwns` / `@CarrierOwns` checks ("(own)" above), and the service
+ * narrows lists by role.
+ */
 @Controller('drivers')
-@UseGuards(RolesGuard, OpiekunOwnershipGuard, CarrierOwnershipGuard)
+@UseGuards(OpiekunOwnershipGuard, CarrierOwnershipGuard)
 export class DriversController {
-  constructor(private readonly drivers: DriversService) {}
+  private readonly logger = new Logger(DriversController.name);
+
+  constructor(
+    private readonly drivers: DriversService,
+    private readonly dataFillMode: DataFillModeService,
+  ) {}
 
   @Get()
-  @Roles('admin', 'opiekun', 'przewoznik')
+  @RequirePermission('drivers.read')
   async list(
     @CurrentUser() user: AuthUser,
     @Query(new ZodValidationPipe(DriverFiltersSchema)) query: DriverFilters,
@@ -94,19 +131,22 @@ export class DriversController {
   }
 
   @Get(':id')
-  @Roles('admin', 'opiekun', 'przewoznik')
+  @RequirePermission('drivers.read')
   @OpiekunOwns('id', 'param', 'driverId')
   @CarrierOwns('id', 'param', 'driverId')
   async getById(
+    @CurrentUser() user: AuthUser,
     @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
   ): Promise<DriverDto> {
-    return this.drivers.getById(id);
+    // `user` only shapes the answer — a przewoźnik gets no «Do uzupełnienia»
+    // marks (docs/36 decision 11); the row scope is the ownership guards.
+    return this.drivers.getById(user, id);
   }
 
   // Carriers are view-only for drivers — they consume the list/detail
-  // endpoints but never create/edit. Only admin/opiekun reach the mutating
-  // handlers, so CarrierOwns is intentionally absent (opiekun-ownership is
-  // enough). Mirrors the trailers controller pattern.
+  // endpoints but never create/edit. Only `fleet.write` holders (admin/opiekun)
+  // reach the mutating handlers, so CarrierOwns is intentionally absent
+  // (opiekun-ownership is enough). Mirrors the trailers controller pattern.
   //
   // NOTE: deliberately NO `@OpiekunOwns('carrierId', 'body', 'carrierId')`
   // here. Guards run BEFORE interceptors in NestJS, and this endpoint uses
@@ -116,8 +156,9 @@ export class DriversController {
   // (`DriversService._assertCarrierAccessibleForWrite`) after Zod parses the
   // multipart body — same caveat as the vehicle create endpoint.
   @Post()
+  @LiveTopic('carrier', 'document_verification')
   @HttpCode(HttpStatus.CREATED)
-  @Roles('admin', 'opiekun')
+  @RequirePermission('fleet.write')
   @UseInterceptors(
     FileFieldsInterceptor(ATTACHMENT_UPLOAD_FIELDS, MULTIPART_OPTIONS),
   )
@@ -135,13 +176,28 @@ export class DriversController {
     @Body() rawBody: Record<string, unknown>,
     @UploadedFiles() files: MultipartFiles,
   ): Promise<DriverDto> {
+    // docs/37 §4.3 — ONE snapshot of «Tryb uzupełniania danych» per request,
+    // taken before parsing: active → the relaxed body + marks; else strict.
+    if (await this.dataFillMode.isActive()) {
+      const relaxed: CreateDriverFillModeDto = parseMultipartBody(
+        rawBody,
+        CreateDriverFillModeSchema,
+      );
+      return this.drivers.createInFillMode(user, relaxed, collectAndValidateUploads(files));
+    }
     const dto: CreateDriverDto = parseMultipartBody(rawBody, CreateDriverSchema);
     const uploads = collectAndValidateUploads(files);
     return this.drivers.create(user, dto, uploads);
   }
 
+  // `removeAttachmentIds` additionally needs `carrier_documents.delete` (admin
+  // and the carrier's opiekun — customer decision 2026-11-12, reverting
+  // 2026-11-04): `DriversService.update` answers 403
+  // `ATTACHMENT_REMOVE_FORBIDDEN` to a caller without it, before any lookup or
+  // write. New file parts alone stay on `fleet.write`.
   @Patch(':id')
-  @Roles('admin', 'opiekun')
+  @LiveTopic('carrier', 'document_verification')
+  @RequirePermission('fleet.write')
   @OpiekunOwns('id', 'param', 'driverId')
   @UseInterceptors(
     FileFieldsInterceptor(ATTACHMENT_UPLOAD_FIELDS, MULTIPART_OPTIONS),
@@ -155,18 +211,20 @@ export class DriversController {
     manualTransaction: true,
   })
   async update(
+    @CurrentUser() user: AuthUser,
     @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
     @Body() rawBody: Record<string, unknown>,
     @UploadedFiles() files: MultipartFiles,
   ): Promise<DriverDto> {
     const dto: UpdateDriverDto = parseMultipartBody(rawBody, UpdateDriverSchema);
     const uploads = collectAndValidateUploads(files);
-    return this.drivers.update(id, dto, uploads);
+    return this.drivers.update(id, dto, uploads, user);
   }
 
   @Post(':id/deactivate')
+  @LiveTopic('carrier', 'document_verification')
   @HttpCode(HttpStatus.OK)
-  @Roles('admin', 'opiekun')
+  @RequirePermission('fleet.write')
   @OpiekunOwns('id', 'param', 'driverId')
   @Audit({
     action: 'deactivateDriver',
@@ -180,8 +238,9 @@ export class DriversController {
   }
 
   @Post(':id/reactivate')
+  @LiveTopic('carrier', 'document_verification')
   @HttpCode(HttpStatus.OK)
-  @Roles('admin', 'opiekun')
+  @RequirePermission('fleet.write')
   @OpiekunOwns('id', 'param', 'driverId')
   @Audit({
     action: 'reactivateDriver',
@@ -195,8 +254,9 @@ export class DriversController {
   }
 
   @Delete(':id')
+  @LiveTopic('carrier', 'document_verification')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles('admin', 'opiekun')
+  @RequirePermission('fleet.write')
   @OpiekunOwns('id', 'param', 'driverId')
   @Audit({
     action: 'deleteDriver',
@@ -210,13 +270,14 @@ export class DriversController {
   }
 
   /**
-   * Hard-delete (admin-only) per Phase 4.4. Mounted as a sibling of the
-   * soft-delete endpoint. `reason` required, persisted to
+   * Hard-delete (`fleet.hard_delete`, admin-only) per Phase 4.4. Mounted as a
+   * sibling of the soft-delete endpoint. `reason` required, persisted to
    * `audit_log.metadata.reason`.
    */
   @Delete(':id/hard')
+  @LiveTopic('carrier', 'document_verification')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles('admin')
+  @RequirePermission('fleet.hard_delete')
   @Audit({
     action: 'hardDeleteDriver',
     targetType: 'Driver',
@@ -233,7 +294,7 @@ export class DriversController {
   // ── Attachments ──────────────────────────────────────────
 
   @Get(':id/attachments')
-  @Roles('admin', 'opiekun', 'przewoznik')
+  @RequirePermission('drivers.read')
   @OpiekunOwns('id', 'param', 'driverId')
   @CarrierOwns('id', 'param', 'driverId')
   async listAttachments(
@@ -243,17 +304,32 @@ export class DriversController {
   }
 
   @Get(':id/attachments/:attachmentId/download')
-  @Roles('admin', 'opiekun', 'przewoznik')
+  @RequirePermission('drivers.read')
   @OpiekunOwns('id', 'param', 'driverId')
   @CarrierOwns('id', 'param', 'driverId')
   async downloadAttachment(
+    @CurrentUser() user: AuthUser,
     @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
     @Param('attachmentId', new ZodValidationPipe(UuidSchema))
     attachmentId: string,
+    @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
-    const { object, fileName, mimeType } =
+    const { object, fileName, mimeType, category } =
       await this.drivers.downloadAttachment(id, attachmentId);
+    // Access trail for driver scans (ADR certificate — personal data). Not an
+    // audit row. Ids + category only, never the original filename (often the
+    // driver's name).
+    this.logger.log({
+      msg: 'attachment downloaded',
+      entity: 'Driver',
+      entityId: id,
+      attachmentId,
+      category,
+      userId: user.sub,
+      role: user.role,
+      ip: clientIp(req) ?? null,
+    });
     res.setHeader('Content-Type', object.contentType ?? mimeType);
     res.setHeader(
       'Content-Disposition',
@@ -265,9 +341,20 @@ export class DriversController {
     object.body.pipe(res);
   }
 
+  /**
+   * Deletes a świadectwo ADR file (soft-delete; the storage object stays —
+   * user deletes never remove objects, decision 2026-11-04; docs/13
+   * «Drivers»). `carrier_documents.delete` — admin and the carrier's
+   * opiekun (customer decision 2026-11-12, reverting 2026-11-04 when it was
+   * admin-only). `@OpiekunOwns` is the opiekun's scope: his own carriers only
+   * (403 on another opiekun's, 404 on a missing driver); an opiekun whose
+   * right was revoked per user (B6) gets 403. A przewoznik never holds the
+   * right, so `@CarrierOwns` is absent.
+   */
   @Delete(':id/attachments/:attachmentId')
+  @LiveTopic('carrier', 'document_verification')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Roles('admin', 'opiekun')
+  @RequirePermission('carrier_documents.delete')
   @OpiekunOwns('id', 'param', 'driverId')
   @Audit({
     action: 'deleteDriverAttachment',
@@ -280,6 +367,34 @@ export class DriversController {
     attachmentId: string,
   ): Promise<void> {
     await this.drivers.deleteAttachment(id, attachmentId);
+  }
+
+  /**
+   * Admin changes the expiry of an existing świadectwo ADR file (docs/30 §3
+   * rows 2, 13 as revised by §6 «Доработка (2026-11-03)»; docs/14 B.5a).
+   * `carrier_documents.edit_expiry` — admin ONLY (customer decision
+   * 2026-11-03); an opiekun sets the date only with a new file (`adrExpiresAt`
+   * part of POST / PATCH /drivers). `@OpiekunOwns` stays as defence in
+   * depth. The category requires a date (`null` → 422
+   * `DOCUMENT_EXPIRY_REQUIRED`). Audited with before / after.
+   */
+  @Patch(':id/attachments/:attachmentId')
+  @LiveTopic('carrier', 'document_verification')
+  @RequirePermission('carrier_documents.edit_expiry')
+  @OpiekunOwns('id', 'param', 'driverId')
+  @Audit({
+    action: 'updateDriverAttachment',
+    targetType: 'DriverAttachment',
+    targetKey: (req) => req.params?.attachmentId,
+  })
+  async updateAttachmentExpiry(
+    @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
+    @Param('attachmentId', new ZodValidationPipe(UuidSchema))
+    attachmentId: string,
+    @Body(new ZodValidationPipe(UpdateAttachmentExpirySchema))
+    dto: UpdateAttachmentExpiryDto,
+  ): Promise<DriverAttachmentDto> {
+    return this.drivers.updateAttachmentExpiry(id, attachmentId, dto.expiresAt);
   }
 }
 

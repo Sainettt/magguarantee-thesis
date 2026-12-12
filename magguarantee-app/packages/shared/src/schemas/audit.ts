@@ -5,7 +5,8 @@
 // (`AuditWriter`, `AuditInterceptor`) is a backend-internal concern and is
 // NOT exposed here.
 //
-// Admin-only — see `@Roles('admin')` on the controller.
+// Admin-only — `@RequirePermission('audit.read')` on the controller, which only
+// admin holds (docs/03 «Каталог прав»).
 
 import { z } from 'zod';
 
@@ -70,8 +71,31 @@ export const AUDIT_TARGET_TYPES = [
   'TrailerType',
   'Driver',
   'DriverAttachment',
+  // km limits per ISO week since 2026-10-29 (`limits.update` / `limits.bulkUpdate`).
+  'WeeklyLimit',
+  // Audit-only, NOT a live model: the monthly limits (`MonthlyLimit` /
+  // `monthly_limits`) were dropped with the move to ISO weeks, but prod
+  // `audit_log` keeps rows with this targetType from before 2026-10-29 — keep
+  // it so the `GET /audit?targetType=` picker can still find them. Never tag a
+  // new `@Audit` with it.
   'MonthlyLimit',
   'MailJob',
+  // Google SSO — the stanowisko → role table an admin edits (docs/24).
+  'StanowiskoRoleMapping',
+  // The planista's explanation of a km-board day (`vehicle.explainDailyKm`,
+  // docs/31 §5.3, 2026-11-04). targetKey = `<vehicleId>:<YYYY-MM-DD>`.
+  // Also the Frame import (`vehicle.importDailyKm`, docs/34, 2026-11-09):
+  // one row per import, targetKey = the report day `YYYY-MM-DD`.
+  'VehicleDailyKm',
+  // Admin «Ustawienia» — rows of `app_config`, one audit row per section save:
+  //  - the four Kontrola thresholds (`settings.updateKontrola`, docs/31 §3
+  //    п. 27). targetKey = `kontrola`;
+  //  - «Tryb uzupełniania danych» (`settings.updateDataFillMode`, docs/37
+  //    §4.2; before / after = `{ enabled, until }`). targetKey = `data-fill-mode`.
+  'AppConfig',
+  // The GPS device registry «Urządzenia GPS» (`gpsDevice.*`, docs/31 §6,
+  // stage 10). targetKey = the device id.
+  'GpsDevice',
 ] as const;
 export type AuditTargetType = (typeof AUDIT_TARGET_TYPES)[number];
 

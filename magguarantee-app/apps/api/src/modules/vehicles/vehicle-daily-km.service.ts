@@ -7,27 +7,45 @@ import {
 
 import { VehicleDayState, VehicleStatusSource } from '@magguarantee/database';
 import {
-  deriveVehicleMotionStatus,
+  DAILY_KM_EXPLAIN_FORBIDDEN,
+  DAILY_KM_EXPLAIN_FORBIDDEN_MESSAGE,
+  DAILY_KM_NOT_RECORDED,
+  DAILY_KM_NOT_RECORDED_MESSAGE,
+  guaranteeDaysOf,
+  isoWeekOfDate,
   isPastBusinessDay,
+  isValidDailyKm,
+  roundKm,
+  type IsoWeekRef,
   type KmBoardQuery,
+  type SetDailyKmExplanationDto,
   type SetVehicleDailyKmDto,
   type VehicleDailyKmDto,
   type VehicleDailyKmHistoryQuery,
   type VehicleKmBoardDto,
-  type VehicleKmBoardItemDto,
-  type VehicleKmCellDto,
-  type VehicleDayState as VehicleDayStateValue,
 } from '@magguarantee/shared';
 
 import { AuditContext } from '../../common/audit';
+import { dispatcherTeamIds } from '../../common/authz/dispatcher-scope';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import { CarriersRepository } from '../carriers/carriers.repository';
+import { KmCalcService } from '../km-calc/km-calc.service';
+import { KontrolaConfigService } from '../kontrola-config/kontrola-config.service';
+import { VehicleDailyKmRepository } from './vehicle-daily-km.repository';
 import {
-  VehicleDailyKmRepository,
-  type VehicleDailyKmRow,
-} from './vehicle-daily-km.repository';
+  buildBoardItem,
+  groupByVehicle,
+  toDailyKmDto,
+  toIsoDate,
+  type DailyKmClassification,
+} from './vehicle-daily-km.mapper';
 import {
-  NO_TEAM_SENTINEL,
+  canExplainDailyKm,
+  dailyKmAudience,
+  mayExplainDailyKm,
+} from './vehicle-daily-km.rules';
+import { VehicleDelegationStatusRepository } from './vehicle-delegation-status.repository';
+import {
   VehiclesRepository,
   type VehicleBoardRow,
   type VehicleBoardScope,
@@ -52,14 +70,23 @@ export type ReportScope = VehicleBoardScope & { includeIdle: boolean };
  * Phase 7 REWORK (2026-06-12 #3, docs/20 §0′) — per-vehicle DAILY km list.
  *
  * The `weryfikator` role (admin too) records, per (vehicle, day), either
- * `drove` (+km) or `idle` («stood»). No row = «not checked». This replaces the
- * former route-status board AND is the source of truth for claim mileage
- * (`Σ VehicleDailyKm.km` over the period, consumed by ClaimsService).
+ * `drove` (+km, `0` allowed — docs/31 §5.1; fractional with one decimal since
+ * docs/34) or `idle` («nie jeździ»). No row = «not checked». This replaces the former route-status board AND is the source
+ * of truth for claim mileage (`Σ VehicleDailyKm.km` over the period, consumed
+ * by ClaimsService).
  *
- * Atomicity: `PUT /vehicles/:id/daily-km` carries `@Audit`, so the
- * `AuditInterceptor` opens an interactive transaction. The upsert AND the
- * `Vehicle.lastDroveAt` bump both go through `prisma.tx` (the repositories'
- * ambient-tx accessor), so they commit atomically with the audit row.
+ * docs/31 §5.2–§5.3 (2026-11-04): every read classifies its days —
+ * `guaranteeDay` (the km-calc calendar + the live week limits), `lowKm`
+ * (`drove`, `km < km_low_threshold`, guarantee day) and the planista's
+ * `explanation` — except for a carrier, who gets `lowKm: false` /
+ * `explanation: null` (internal blame classification). The explanation is
+ * written by its own route (`setExplanation`), never by the weryfikator's
+ * upsert.
+ *
+ * Atomicity: the mutating routes carry `@Audit`, so the `AuditInterceptor`
+ * opens an interactive transaction. Every write goes through `prisma.tx` (the
+ * repositories' ambient-tx accessor), so it commits atomically with the audit
+ * row.
  */
 @Injectable()
 export class VehicleDailyKmService {
@@ -67,13 +94,18 @@ export class VehicleDailyKmService {
     private readonly vehicles: VehiclesRepository,
     private readonly dailyKm: VehicleDailyKmRepository,
     private readonly carriers: CarriersRepository,
+    private readonly delegationStatus: VehicleDelegationStatusRepository,
+    private readonly kmCalc: KmCalcService,
+    private readonly kontrolaConfig: KontrolaConfigService,
   ) {}
 
   /**
    * UPSERTs one (vehicle, day) mark. Re-validates the state↔km invariants
    * server-side (defence-in-depth past the Zod pipe). When `state='drove'`
-   * the vehicle's `lastDroveAt` is bumped to `max(lastDroveAt, date)` in the
-   * SAME transaction (never moved backwards by an out-of-order back-fill).
+   * with `km > 0` the vehicle's `lastDroveAt` is bumped to
+   * `max(lastDroveAt, date)` in the SAME transaction (never moved backwards by
+   * an out-of-order back-fill); a `drove 0` day does not move it (docs/31 §3).
+   * The day's explanation is left as it is (the upsert never writes it).
    */
   async setDailyKm(
     user: AuthUser,
@@ -94,18 +126,9 @@ export class VehicleDailyKmService {
       notedById: user.sub,
       notes: dto.notes ?? null,
     });
+    await this._bumpLastDroveAt(vehicleId, vehicle.lastDroveAt, state, km, date);
 
-    // `drove` ⇒ the truck moved on `date`; advance the fleet readiness signal
-    // to max(existing, date) so an out-of-order back-fill never moves it
-    // backwards. Same ambient `prisma.tx` as the upsert + audit row.
-    if (state === VehicleDayState.drove) {
-      const current = vehicle.lastDroveAt;
-      if (!current || date.getTime() > current.getTime()) {
-        await this.vehicles.update(vehicleId, { lastDroveAt: date });
-      }
-    }
-
-    return this._toDto(row);
+    return toDailyKmDto(row, await this._classification(user, [dto.date]));
   }
 
   /**
@@ -117,35 +140,32 @@ export class VehicleDailyKmService {
    * gets 204 either way.
    *
    * Deliberately does NOT touch `Vehicle.lastDroveAt`: it is only ever advanced
-   * forward (never moved backwards by an out-of-order edit — same invariant as
-   * the `drove` bump in `setDailyKm`), so removing one day's mark leaves the
-   * fleet readiness signal untouched. The delete runs through the ambient
-   * `prisma.tx` so it commits atomically with the `@Audit` row.
+   * forward, so removing one day's mark leaves the fleet readiness signal
+   * untouched. The planista's explanation goes WITH the row (docs/31 §3).
    *
-   * AUDIT `before`: when a row exists for (vehicle, date) its pre-delete value
-   * (full DTO — `state` / `km` / `notes` / `date` included) is captured into
-   * the audit `before` snapshot via `AuditContext.setBefore`, so the audit log
-   * records WHAT was cleared even after the row is gone. The snapshot read goes
-   * through the SAME ambient `prisma.tx` as the delete. When no row existed the
-   * `before` stays absent (null) — but the audit row is STILL written on every
-   * successful clear: the idempotent no-op case (count 0, clearing an already
-   * «not checked» cell) is audited exactly like a real clear, and still 204s.
+   * AUDIT `before`: when a row exists its pre-delete value — the full row DTO,
+   * `state` / `km` / `notes` / `date` AND the explanation (`explanation`
+   * with its author and time) — is captured via `AuditContext.setBefore`, so
+   * the audit log keeps WHAT was cleared, explanation included, after the row
+   * is gone. The snapshot read goes through the SAME ambient `prisma.tx` as
+   * the delete. When no row existed the `before` stays absent, and the audit
+   * row is still written (the idempotent no-op is audited like a real clear).
    */
   async clearDailyKm(
     user: AuthUser,
     vehicleId: string,
     date: string,
   ): Promise<void> {
-    void user;
     await this._requireVehicle(vehicleId);
     this._assertPastDay(date);
     const day = isoDateToMidnightUtc(date);
 
-    // Snapshot the pre-delete value (if any) into the audit `before`. Mirrors
-    // the `setBefore(this.toDto(existing))` convention used by the hard/soft
-    // delete flows (vehicles/carriers/drivers/...). No row ⇒ `before` left null.
     const existing = await this.dailyKm.findByVehicleDate(vehicleId, day);
-    if (existing) AuditContext.setBefore(this._toDto(existing));
+    if (existing) {
+      AuditContext.setBefore(
+        toDailyKmDto(existing, await this._classification(user, [date])),
+      );
+    }
 
     // Idempotent: `deleteMany` returns count 0 when nothing existed; we ignore
     // the count and never branch on it — the audit row is written regardless.
@@ -153,10 +173,56 @@ export class VehicleDailyKmService {
   }
 
   /**
+   * `PUT /vehicles/:id/daily-km/:date/explanation` (docs/31 §5.3) — writes the
+   * explanation of a recorded day; an empty `text` (already trimmed by the
+   * pipe) clears all three columns. Order of refusals: 404 unknown vehicle →
+   * 403 `DAILY_KM_EXPLAIN_FORBIDDEN` outside the caller's scope (before
+   * anything reveals whether the day exists) → 422 `DAILY_KM_NOT_RECORDED`
+   * when the day has no row (any state is explainable). Sets
+   * `explainedById = caller`, `explainedAt = now`. The audit `before` / `after`
+   * are the row DTO before / after the write.
+   */
+  async setExplanation(
+    user: AuthUser,
+    vehicleId: string,
+    date: string,
+    dto: SetDailyKmExplanationDto,
+  ): Promise<VehicleDailyKmDto> {
+    const link = await this.vehicles.findPlannerLink(vehicleId);
+    if (!link) throw new NotFoundException('Pojazd nie znaleziony');
+    // scope: admin any vehicle; planista Vehicle.plannerId = sub (a lider
+    // too — no wider since 2026-11-17) — `mayExplainDailyKm` (docs/25 §0,
+    // docs/31 §5.3).
+    if (!mayExplainDailyKm(user, link)) {
+      throw new ForbiddenException({
+        message: DAILY_KM_EXPLAIN_FORBIDDEN_MESSAGE,
+        extensions: { code: DAILY_KM_EXPLAIN_FORBIDDEN },
+      });
+    }
+
+    const day = isoDateToMidnightUtc(date);
+    const existing = await this.dailyKm.findByVehicleDate(vehicleId, day);
+    if (!existing) throw notRecorded();
+
+    const cls = await this._classification(user, [date]);
+    AuditContext.setBefore(toDailyKmDto(existing, cls));
+
+    const value =
+      dto.text === '' ? null : { text: dto.text, byId: user.sub, at: new Date() };
+    const row = await this.dailyKm.setExplanation(vehicleId, day, value);
+    if (!row) throw notRecorded();
+    return toDailyKmDto(row, cls);
+  }
+
+  /**
    * Per-vehicle history (newest-first), bounded by an optional `[from, to]`
-   * date window (inclusive `to`, converted to a half-open upper bound).
+   * date window (inclusive `to`, converted to a half-open upper bound). Rows
+   * carry the docs/31 classification (a carrier: `lowKm` false, no
+   * explanation). Row access is the route's (ownership guards); no extra scope
+   * here — internal roles read any vehicle (docs/13).
    */
   async getHistory(
+    user: AuthUser,
     vehicleId: string,
     query: VehicleDailyKmHistoryQuery,
   ): Promise<VehicleDailyKmDto[]> {
@@ -166,38 +232,35 @@ export class VehicleDailyKmService {
       ? addDaysUtc(isoDateToMidnightUtc(query.to), 1)
       : null;
     const rows = await this.dailyKm.listByVehicle(vehicleId, from, toExclusive);
-    return rows.map((r) => this._toDto(r));
+    const cls = await this._classification(
+      user,
+      rows.map((r) => toIsoDate(r.date)),
+    );
+    return rows.map((r) => toDailyKmDto(r, cls));
   }
 
   /**
-   * Weekly km-board — every ACTIVE vehicle with its 7 day-cells, period km
-   * sum, and derived motion status. Two queries (active vehicles + the week's
-   * daily-km rows), no N+1.
+   * Weekly km-board (weryfikator / admin) — every ACTIVE vehicle with its 7
+   * day-cells, period km sum, derived motion status and the docs/31 fields.
+   * A fixed number of queries per call (vehicles, the week's rows, active
+   * outings, week limits + fallback, threshold), no N+1.
    */
-  async getBoard(query: KmBoardQuery): Promise<VehicleKmBoardDto> {
+  async getBoard(
+    query: KmBoardQuery,
+    user: AuthUser,
+  ): Promise<VehicleKmBoardDto> {
     const { start, endExclusive } = resolveWeekWindow(query);
     const vehicles = await this.vehicles.listActiveForBoard();
-    const ids = vehicles.map((v) => v.id);
-    const rows = await this.dailyKm.listForWeek(ids, start, endExclusive);
-    const byVehicle = groupByVehicle(rows);
-
-    const items = vehicles.map((v) =>
-      this._buildBoardItem(v, byVehicle.get(v.id) ?? [], start),
-    );
-    return {
-      weekStart: toIsoDate(start),
-      weekEnd: toIsoDate(addDaysUtc(start, 6)),
-      items,
-    };
+    return this._assembleBoard(user, vehicles, start, endExclusive);
   }
 
   /**
    * Read-only km-report — same weekly grid, scoped to the caller's role
    * (`_resolveReportScope`, server-side from the JWT — no client param):
-   *   planista → `plannerId`; dyspozytor → `dispatchTeamId` (Phase 11 — their
-   *   team; no team → empty board via the sentinel);
-   *   przewoznik → their OWN `carrierId`; opiekun → their supervised
-   *   `carrierIds`; eksport / admin / weryfikator → all.
+   *   planista → `plannerId` (a lider too — only his own vehicles);
+   *   dyspozytor → `dispatchTeamIds` (Phase 11 / T3 — all his teams; no team →
+   *   empty board); przewoznik → their OWN `carrierId`; opiekun →
+   *   their supervised `carrierIds`; eksport / admin / weryfikator → all.
    *
    * Two motion behaviours, selected by the resolved `includeIdle` flag:
    *   - `false` (planista / dyspozytor / eksport / admin / weryfikator) →
@@ -224,21 +287,7 @@ export class VehicleDailyKmService {
       );
       visible = vehicles.filter((v) => droveIds.has(v.id));
     }
-
-    const rows = await this.dailyKm.listForWeek(
-      visible.map((v) => v.id),
-      start,
-      endExclusive,
-    );
-    const byVehicle = groupByVehicle(rows);
-    const items = visible.map((v) =>
-      this._buildBoardItem(v, byVehicle.get(v.id) ?? [], start),
-    );
-    return {
-      weekStart: toIsoDate(start),
-      weekEnd: toIsoDate(addDaysUtc(start, 6)),
-      items,
-    };
+    return this._assembleBoard(user, visible, start, endExclusive);
   }
 
   /**
@@ -249,24 +298,31 @@ export class VehicleDailyKmService {
    * set). Empty-set scopes (opiekun supervising nobody) flow through as an
    * empty `carrierIds`, which the repo turns into an empty board.
    *
-   *   planista → `{ plannerId }`        dyspozytor → `{ dispatchTeamId }`
+   *   planista → `{ plannerId }` — a lider included: user decision 2026-11-17,
+   *   a lider does NOT see his planistów' km (the docs/31 §3 widening of
+   *   2026-11-04 is reverted)
+   *   dyspozytor → `{ dispatchTeamIds }`
    *   przewoznik → `{ carrierId }`      opiekun → `{ carrierIds }`
    *   eksport / admin / weryfikator → `{}` (all)
    *
    * planista / dyspozytor / eksport / admin / weryfikator keep
    * `includeIdle: false` (drove-only, unchanged); przewoznik / opiekun get
    * `includeIdle: true` (full fleet). Any other role would already have been
-   * blocked by `@Roles` — defensive 403.
+   * blocked by the route's `@RequirePermission('km.read')` — defensive 403.
    */
   private async _resolveReportScope(user: AuthUser): Promise<ReportScope> {
+    // scope: the km-report vehicle set per role — see the table above
+    // (Vehicle.plannerId / dispatchTeamId, Carrier.userId /
+    // opiekunId, or all) (docs/25 §0).
     switch (user.role) {
       case 'planista':
+        // Own vehicles only — a lider included (2026-11-17).
         return { plannerId: user.sub, includeIdle: false };
       case 'dyspozytor':
-        // Phase 11 — scope by the dyspozytor's TEAM. No team → empty board
-        // (sentinel → 0 rows in listActiveForBoard), never "all".
+        // Phase 11 / T3 — scope by the dyspozytor's TEAMS. No team → empty
+        // board (`[]` → 0 rows in listActiveForBoard), never "all".
         return {
-          dispatchTeamId: user.teamId ?? NO_TEAM_SENTINEL,
+          dispatchTeamIds: dispatcherTeamIds(user),
           includeIdle: false,
         };
       case 'eksport':
@@ -293,6 +349,90 @@ export class VehicleDailyKmService {
 
   // ── internals ────────────────────────────────────────────
 
+  /**
+   * The board / report envelope for an already scoped vehicle list: the
+   * week's rows, the active-outing set and the classification inputs, read
+   * in parallel (a GET — no ambient transaction), then shaped per vehicle.
+   */
+  private async _assembleBoard(
+    user: AuthUser,
+    vehicles: readonly VehicleBoardRow[],
+    start: Date,
+    endExclusive: Date,
+  ): Promise<VehicleKmBoardDto> {
+    const ids = vehicles.map((v) => v.id);
+    const dates = Array.from({ length: 7 }, (_, i) =>
+      toIsoDate(addDaysUtc(start, i)),
+    );
+    const [rows, activeIds, cls] = await Promise.all([
+      this.dailyKm.listForWeek(ids, start, endExclusive),
+      this.delegationStatus.vehicleIdsWithActiveDelegation(ids),
+      this._classification(user, dates),
+    ]);
+    const byVehicle = groupByVehicle(rows);
+
+    const items = vehicles.map((v) =>
+      buildBoardItem(v, byVehicle.get(v.id) ?? [], dates, cls, {
+        hasActiveDelegation: activeIds.has(v.id),
+        canExplain: cls.audience === 'internal' && canExplainDailyKm(user, v),
+      }),
+    );
+    return {
+      weekStart: dates[0]!,
+      weekEnd: dates[6]!,
+      kmLowThreshold: cls.threshold,
+      items,
+    };
+  }
+
+  /**
+   * The classification inputs of a read (docs/31 §5.2): guarantee days of
+   * `dates` against the live week limits (`KmCalcService.resolveWeekLimits` +
+   * shared `guaranteeDaysOf` — the km-calc calendar) and, for an internal
+   * caller, `km_low_threshold`. A carrier gets no threshold (not even read).
+   */
+  private async _classification(
+    user: Pick<AuthUser, 'role'>,
+    dates: readonly string[],
+  ): Promise<DailyKmClassification> {
+    const audience = dailyKmAudience(user);
+    const unique = [...new Set(dates)];
+    const [guaranteeDays, threshold] = await Promise.all([
+      this._guaranteeDays(unique),
+      audience === 'internal'
+        ? this.kontrolaConfig.getThresholds().then((t) => t.kmLowThreshold)
+        : Promise.resolve(null),
+    ]);
+    return { audience, threshold, guaranteeDays };
+  }
+
+  /** `date → guarantee day` for the given dates; nothing to read for none. */
+  private async _guaranteeDays(
+    dates: readonly string[],
+  ): Promise<Map<string, boolean>> {
+    if (dates.length === 0) return new Map();
+    const { limits, fallback } = await this.kmCalc.resolveWeekLimits(
+      isoWeeksOfDates(dates),
+    );
+    return guaranteeDaysOf(dates, limits, fallback);
+  }
+
+  /** `drove` with `km > 0` advances `lastDroveAt` to max(existing, date). */
+  private async _bumpLastDroveAt(
+    vehicleId: string,
+    current: Date | null,
+    state: VehicleDayState,
+    km: number | null,
+    date: Date,
+  ): Promise<void> {
+    // `drove 0` (w trasie without a load) is not «ostatnio jeździło» —
+    // docs/31 §3. Same ambient `prisma.tx` as the upsert + audit row.
+    if (state !== VehicleDayState.drove || km === null || km <= 0) return;
+    if (!current || date.getTime() > current.getTime()) {
+      await this.vehicles.update(vehicleId, { lastDroveAt: date });
+    }
+  }
+
   private async _requireVehicle(
     vehicleId: string,
   ): Promise<{ lastDroveAt: Date | null }> {
@@ -318,22 +458,28 @@ export class VehicleDailyKmService {
   }
 
   /**
-   * Re-asserts the state↔km invariants and normalises the stored shape:
-   *   - `drove` ⇒ `km` required and `> 0`; stored as-is.
+   * Re-asserts the state↔km invariants and normalises the stored shape (the
+   * DB CHECK `vehicle_daily_km_state_km` holds the same pair):
+   *   - `drove` ⇒ `km` required, `0 … 999 999.9` with at most ONE decimal
+   *     place (fractional km, docs/34 decisions 3, 10 — shared
+   *     `isValidDailyKm`; `0` = w trasie without a load, myfloat's fault —
+   *     docs/31 §5.1); stored rounded to 0.1 (`roundKm` only strips float
+   *     noise the tolerance let through, e.g. `632.70000000001`).
    *   - `idle`  ⇒ `km` must be absent; stored as null.
-   * Throws 422 on violation so a bypassed Zod pipe still fails cleanly.
+   * Throws 422 on violation so a bypassed Zod pipe still fails cleanly (and a
+   * value above DECIMAL(7,1) never reaches Postgres as a 500).
    */
   private _normalizeStateKm(dto: SetVehicleDailyKmDto): {
     state: VehicleDayState;
     km: number | null;
   } {
     if (dto.state === 'drove') {
-      if (dto.km === undefined || dto.km <= 0) {
+      if (dto.km === undefined || !isValidDailyKm(dto.km)) {
         throw new UnprocessableEntityException(
-          'Przy stanie „jechał” przebieg musi być większy od zera.',
+          'Przy stanie „jechał” trzeba podać przebieg: od 0 do 999 999,9 km, najwyżej jedno miejsce po przecinku.',
         );
       }
-      return { state: VehicleDayState.drove, km: dto.km };
+      return { state: VehicleDayState.drove, km: roundKm(dto.km) };
     }
     if (dto.km !== undefined) {
       throw new UnprocessableEntityException(
@@ -342,87 +488,24 @@ export class VehicleDailyKmService {
     }
     return { state: VehicleDayState.idle, km: null };
   }
-
-  /**
-   * Builds one board/report row: the 7 chronological day-cells, the period km
-   * sum (Σ over drove cells), and the derived motion status (latest-by-date
-   * cell). `weekStart` anchors the cell dates.
-   */
-  private _buildBoardItem(
-    v: VehicleBoardRow,
-    rows: VehicleDailyKmRow[],
-    weekStart: Date,
-  ): VehicleKmBoardItemDto {
-    const byDate = new Map<string, VehicleDailyKmRow>();
-    for (const r of rows) byDate.set(toIsoDate(r.date), r);
-
-    const cells: VehicleKmCellDto[] = [];
-    let kmSum = 0;
-    for (let i = 0; i < 7; i += 1) {
-      const date = toIsoDate(addDaysUtc(weekStart, i));
-      const row = byDate.get(date);
-      if (row) {
-        if (row.state === VehicleDayState.drove && row.km !== null) {
-          kmSum += row.km;
-        }
-        cells.push({
-          date,
-          state: row.state,
-          km: row.km,
-          notes: row.notes,
-        });
-      } else {
-        cells.push({ date, state: null, km: null, notes: null });
-      }
-    }
-
-    // Latest-by-date row in the window drives the motion status. `rows` come
-    // ordered ascending by date from the repo, so the last entry is latest.
-    const latest = rows.length > 0 ? rows[rows.length - 1]! : null;
-    const motionStatus = deriveVehicleMotionStatus(
-      latest ? (latest.state as VehicleDayStateValue) : null,
-    );
-
-    return {
-      id: v.id,
-      plateNumber: v.plateNumber,
-      sideNumber: v.sideNumber,
-      carrier: v.carrier,
-      opiekun: v.opiekun,
-      planner: v.plannerName,
-      createdAt: v.createdAt.toISOString(),
-      cells,
-      kmSum,
-      motionStatus,
-    };
-  }
-
-  private _toDto(row: VehicleDailyKmRow): VehicleDailyKmDto {
-    return {
-      id: row.id,
-      vehicleId: row.vehicleId,
-      date: toIsoDate(row.date),
-      state: row.state,
-      km: row.km,
-      source: row.source,
-      notedBy: row.notedBy,
-      notes: row.notes,
-      updatedAt: row.updatedAt.toISOString(),
-    };
-  }
 }
 
-/** Groups daily-km rows by `vehicleId`, preserving the repo's ascending date order. */
-function groupByVehicle(
-  rows: VehicleDailyKmRow[],
-): Map<string, VehicleDailyKmRow[]> {
-  const out = new Map<string, VehicleDailyKmRow[]>();
-  for (const r of rows) {
-    const list = out.get(r.vehicleId);
-    if (list) list.push(r);
-    else out.set(r.vehicleId, [r]);
+/** 422 `DAILY_KM_NOT_RECORDED` — nothing to explain before the day is recorded. */
+function notRecorded(): UnprocessableEntityException {
+  return new UnprocessableEntityException({
+    message: DAILY_KM_NOT_RECORDED_MESSAGE,
+    extensions: { code: DAILY_KM_NOT_RECORDED },
+  });
+}
+
+/** Distinct ISO weeks of `YYYY-MM-DD` dates (invalid dates skipped). */
+function isoWeeksOfDates(dates: readonly string[]): IsoWeekRef[] {
+  const out = new Map<string, IsoWeekRef>();
+  for (const d of dates) {
+    const w = isoWeekOfDate(d);
+    if (w) out.set(`${w.isoYear}-${w.isoWeek}`, w);
   }
-  return out;
+  return [...out.values()];
 }
 
 // ── date / week helpers (UTC, date-only convention) ────────
@@ -431,11 +514,6 @@ function groupByVehicle(
 function isoDateToMidnightUtc(iso: string): Date {
   const [y, m, d] = iso.split('-').map(Number) as [number, number, number];
   return new Date(Date.UTC(y, m - 1, d));
-}
-
-/** UTC date → `YYYY-MM-DD`. */
-function toIsoDate(d: Date): string {
-  return d.toISOString().slice(0, 10);
 }
 
 /** Adds `n` whole days to a UTC-midnight date. */

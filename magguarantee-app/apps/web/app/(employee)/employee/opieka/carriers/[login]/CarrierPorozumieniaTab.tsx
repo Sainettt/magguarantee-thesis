@@ -4,13 +4,17 @@
 //
 // Two stacked tables for one carrier:
 //   1. Live per-vehicle state — this carrier's guaranteed vehicles (from
-//      `/guarantee-compliance`, filtered client-side to this carrierId): plate,
+//      `/guarantee-compliance`, filtered client-side to this carrierId): the
+//      vehicle (<VehicleLabel> — plate first, side number under it),
 //      anchor (+ source tag), deadline, and the worded countdown / state badge.
 //      Sorted worst-first.
 //   2. Historia epizodów — the durable episode journal (from
 //      `/guarantee-episodes?carrierId=`), newest-first, with the ROZLICZENIE
 //      verdict: «w terminie» (green, resolvedDaysLeft ≥ 0) / «po terminie o N
 //      dni» (red, < 0).
+//
+// docs/33 §4.3 (stage 5b): the deadline cell adds «Zgłoszony wyjazd DD.MM — po
+// terminie» when the tractor's reported wyjazd is planned past the deadline.
 //
 // When the board deep-links with `?vehicleId=`, both tables pre-filter to that
 // vehicle and a «Pokaż wszystkie pojazdy» chip clears it (client-side only, no
@@ -27,16 +31,19 @@ import type {
 } from '@magguarantee/shared';
 
 import { GuaranteeCountdownBadge } from '@/components/carrier/GuaranteeCountdownBadge';
+import { LateDelegationLine } from '@/components/guarantee/LateDelegationLine';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { VehicleLabel } from '@/components/vehicles/VehicleLabel';
 import { formatDateFull } from '@/lib/format/numbers';
 import { compareByUrgency } from '@/lib/guarantee';
 import {
   useGuaranteeCompliance,
   useGuaranteeEpisodes,
 } from '@/lib/hooks/useGuarantee';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
 
 interface Props {
   carrierId: string;
@@ -88,14 +95,7 @@ export function CarrierPorozumieniaTab({ carrierId }: Props) {
         id: 'vehicle',
         header: tCols('vehicle'),
         cell: (row) => (
-          <span className="font-mono font-semibold">
-            {row.plateNumber}
-            {row.sideNumber ? (
-              <span className="ml-1 font-sans font-normal text-text-sub">
-                · {row.sideNumber}
-              </span>
-            ) : null}
-          </span>
+          <VehicleLabel plateNumber={row.plateNumber} sideNumber={row.sideNumber} />
         ),
       },
       {
@@ -120,8 +120,15 @@ export function CarrierPorozumieniaTab({ carrierId }: Props) {
       {
         id: 'deadline',
         header: tCols('deadline'),
+        // docs/33 §4.3 / docs/14 §22.7 — a reported wyjazd planned past this
+        // deadline does not stop the counter: say so under the date.
         cell: (row) => (
-          <span className="tabular-nums">{formatDateFull(row.deadlineAt)}</span>
+          <span className="block">
+            <span className="block tabular-nums">
+              {formatDateFull(row.deadlineAt)}
+            </span>
+            <LateDelegationLine item={row} as="span" />
+          </span>
         ),
       },
       {
@@ -145,16 +152,12 @@ export function CarrierPorozumieniaTab({ carrierId }: Props) {
       {
         id: 'vehicle',
         header: tCols('vehicle'),
-        cell: (row) => (
-          <span className="font-mono font-semibold">
-            {row.plateNumber ?? '—'}
-            {row.sideNumber ? (
-              <span className="ml-1 font-sans font-normal text-text-sub">
-                · {row.sideNumber}
-              </span>
-            ) : null}
-          </span>
-        ),
+        cell: (row) =>
+          row.plateNumber ? (
+            <VehicleLabel plateNumber={row.plateNumber} sideNumber={row.sideNumber} />
+          ) : (
+            <span className="text-text-sub">—</span>
+          ),
       },
       {
         id: 'anchor',
@@ -262,6 +265,7 @@ export function CarrierPorozumieniaTab({ carrierId }: Props) {
           columns={liveColumns}
           rowKey={(r) => r.vehicleId}
           isLoading={complianceQ.isLoading}
+          {...queryErrorProps(complianceQ)}
           empty={<EmptyState icon={Truck} title={t('emptyLive')} />}
         />
       </div>
@@ -276,6 +280,7 @@ export function CarrierPorozumieniaTab({ carrierId }: Props) {
           columns={episodeColumns}
           rowKey={(r) => r.id}
           isLoading={episodesQ.isLoading}
+          {...queryErrorProps(episodesQ)}
           empty={
             <EmptyState
               icon={CheckCircle2}

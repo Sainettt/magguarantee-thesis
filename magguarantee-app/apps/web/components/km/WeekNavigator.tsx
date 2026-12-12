@@ -6,6 +6,11 @@
 // and reports the new Monday back via `onChange`. The picker is a native
 // `<input type="date">` inside the existing hand-rolled <Popover> — selecting
 // any day snaps to that day's ISO-week Monday (no bespoke calendar built).
+//
+// docs/31 (2026-11-04, docs/14 §20.3.1) — `disableFuture`: the Kontrola A6
+// section shows past weeks only («будущие недели недоступны»); «›» is disabled
+// on the current week and the picker cannot pick a later day. Without the prop
+// the navigator behaves exactly as before (the km boards page forward freely).
 
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTranslations } from 'next-intl';
@@ -32,15 +37,22 @@ interface WeekNavigatorProps {
   weekStart: string;
   /** Reports a new Monday `YYYY-MM-DD`. */
   onChange: (mondayIso: string) => void;
+  /** No week after the current one (docs/14 §20.3.1). */
+  disableFuture?: boolean;
 }
 
-export function WeekNavigator({ weekStart, onChange }: WeekNavigatorProps) {
+export function WeekNavigator({
+  weekStart,
+  onChange,
+  disableFuture = false,
+}: WeekNavigatorProps) {
   const t = useTranslations('weryfikator.km.nav');
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const currentMonday = mondayOf(todayIso());
   const isCurrentWeek = weekStart === currentMonday;
   const weekEnd = addDays(weekStart, 6);
+  const nextDisabled = disableFuture && weekStart >= currentMonday;
 
   return (
     <div className="flex items-center gap-2">
@@ -75,9 +87,12 @@ export function WeekNavigator({ weekStart, onChange }: WeekNavigatorProps) {
           <Input
             type="date"
             value={weekStart}
+            max={disableFuture ? todayIso() : undefined}
             onChange={(e) => {
               if (!e.target.value) return;
-              onChange(mondayOf(e.target.value));
+              const monday = mondayOf(e.target.value);
+              if (disableFuture && monday > currentMonday) return;
+              onChange(monday);
               setPickerOpen(false);
             }}
             className="h-9"
@@ -90,6 +105,7 @@ export function WeekNavigator({ weekStart, onChange }: WeekNavigatorProps) {
         variant="outline"
         size="sm"
         aria-label={t('next')}
+        disabled={nextDisabled}
         onClick={() => onChange(addWeeks(weekStart, 1))}
       >
         <ChevronRight size={16} aria-hidden="true" />

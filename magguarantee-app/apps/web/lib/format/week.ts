@@ -67,6 +67,15 @@ export function isoWeekLabel(iso: string): string {
   return `W${pad2(week)}/${year}`;
 }
 
+/**
+ * «W24» — the ISO-week number alone. The TYDZIEŃ header tile shows it as the
+ * value with the year as its `sub`: «W24/2026» in `text-3xl` is ~150 px and
+ * overflows a tile of the seven-tile strip (~128 px of content).
+ */
+export function isoWeekShortLabel(iso: string): string {
+  return `W${pad2(isoWeek(iso).week)}`;
+}
+
 /** «2026-W24» — the `?week=` query value for a Monday. */
 export function isoWeekParam(iso: string): string {
   const { week, year } = isoWeek(iso);

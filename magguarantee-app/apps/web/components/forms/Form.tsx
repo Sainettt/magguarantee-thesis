@@ -32,18 +32,28 @@ const FormGridContext = createContext(false);
 //   keep a common baseline regardless of label line-count.
 //
 // See docs/14-design-system.md § "Grid-form field alignment".
+//
+// `pendingAnchor` (docs/14 §19.11.7) — the key of a «Do uzupełnienia» field
+// of an edit form (set by its mark, not its value — it stays once the field is
+// filled): rendered as `data-pending-anchor` on this wrapper (label + badge +
+// control), where the jump scrolls, focuses and rings
+// (`lib/forms/pendingJump.ts`). Omitted — no attribute.
 export function FormItem({
   className,
+  pendingAnchor,
   children,
 }: {
   className?: string;
+  pendingAnchor?: string;
   children?: ReactNode;
 }) {
   const inGrid = useContext(FormGridContext);
 
   if (!inGrid) {
     return (
-      <div className={cn('flex flex-col gap-1.5', className)}>{children}</div>
+      <div data-pending-anchor={pendingAnchor} className={cn('flex flex-col gap-1.5', className)}>
+        {children}
+      </div>
     );
   }
 
@@ -53,6 +63,7 @@ export function FormItem({
   return (
     <div
       data-form-cell
+      data-pending-anchor={pendingAnchor}
       className={cn(
         // `md:` so single-column (mobile) collapse falls back to the plain
         // stack below — nothing to align across one column.
@@ -104,28 +115,36 @@ export function FormLabel({
 }
 
 export function FormDescription({
+  id,
   className,
   children,
 }: {
+  /** Lets the control point at the helper via `aria-describedby`. */
+  id?: string;
   className?: string;
   children?: ReactNode;
 }) {
   if (!children) return null;
   return (
-    <p className={cn('text-xs text-text-sub', className)}>{children}</p>
+    <p id={id} className={cn('text-xs text-text-sub', className)}>
+      {children}
+    </p>
   );
 }
 
 export function FormMessage({
+  id,
   className,
   children,
 }: {
+  /** Lets the control point at the error via `aria-describedby`. */
+  id?: string;
   className?: string;
   children?: ReactNode;
 }) {
   if (!children) return null;
   return (
-    <p className={cn('text-sm text-danger', className)} role="alert">
+    <p id={id} className={cn('text-sm text-danger', className)} role="alert">
       {children}
     </p>
   );
@@ -141,10 +160,38 @@ export interface FormFieldProps {
   description?: ReactNode;
   /** RHF error message — rendered as <FormMessage>. */
   error?: string;
-  /** Optional id used to wire htmlFor / aria-describedby on the input. */
+  /**
+   * Optional id used to wire htmlFor / aria-describedby on the input. Also
+   * gives the `<FormLabel>` `id="${htmlFor}-label"` (docs/14 §26.5): a
+   * `<SearchSelect>` trigger is named `aria-labelledby="{label} {value}"`,
+   * because a `<label for>` on a button would replace the picked value in its
+   * name. Harmless for every other control.
+   */
   htmlFor?: string;
+  /**
+   * Rendered in the label row right AFTER the `<label>`, outside it — so the
+   * field's accessible name stays the label alone (docs/14 §19.10.1: the
+   * «Do uzupełnienia» badge; the control points at it via `aria-describedby`).
+   */
+  labelAdornment?: ReactNode;
+  /** `data-pending-anchor` of the field's wrapper — see <FormItem> (docs/14 §19.11.7). */
+  pendingAnchor?: string;
+  /**
+   * `id` of the error `<FormMessage>`, for a control that names it in its
+   * `aria-describedby` — a `<SearchSelect>` trigger (a button: no
+   * `aria-invalid`, docs/14 §26.3 / §26.5). Omitted — no id, as before.
+   */
+  errorId?: string;
   className?: string;
   children: ReactNode;
+}
+
+/**
+ * The id `<FormField htmlFor>` gives its label — `${htmlFor}-label`, the
+ * default `labelId` of `<SearchSelect>` (docs/14 §26.5). No `htmlFor`, no id.
+ */
+export function formFieldLabelId(htmlFor: string | undefined): string | undefined {
+  return htmlFor ? `${htmlFor}-label` : undefined;
 }
 
 export function FormField({
@@ -153,17 +200,31 @@ export function FormField({
   description,
   error,
   htmlFor,
+  labelAdornment,
+  pendingAnchor,
+  errorId,
   className,
   children,
 }: FormFieldProps) {
+  const labelId = formFieldLabelId(htmlFor);
   return (
-    <FormItem className={className}>
-      <FormLabel htmlFor={htmlFor} required={required}>
-        {label}
-      </FormLabel>
+    <FormItem className={className} pendingAnchor={pendingAnchor}>
+      {labelAdornment ? (
+        // One element, so the subgrid's «first child = label band» holds.
+        <div>
+          <FormLabel id={labelId} htmlFor={htmlFor} required={required} className="inline">
+            {label}
+          </FormLabel>
+          {labelAdornment}
+        </div>
+      ) : (
+        <FormLabel id={labelId} htmlFor={htmlFor} required={required}>
+          {label}
+        </FormLabel>
+      )}
       {children}
       {description && !error && <FormDescription>{description}</FormDescription>}
-      {error && <FormMessage>{error}</FormMessage>}
+      {error && <FormMessage id={errorId}>{error}</FormMessage>}
     </FormItem>
   );
 }

@@ -9,33 +9,55 @@
 //   - the CTA slot holds the button OR a muted dead-end line OR nothing — never
 //     a disabled button (§6.5.13);
 //   - a decided reklamacja is invisible in the status (the wniosek rolls back to
-//     `statusBeforeReklamacja`), so the outcome lives in <ReklamacjaOutcome>;
-//   - the money hero gains a third state, «wypłacono łącznie», for an uznana
-//     reklamacja — `amountApproved` alone is then the WRONG number (and is
-//     `null` outright when the wniosek itself was rejected).
+//     `statusBeforeReklamacja`), so the outcome lives in <ReklamacjaOutcome>.
+//
+// docs/42 stage 6 (docs/14 §27.8): «Zobacz wyjazd» →
+// `/carrier/delegations?open={id}` beside the period; «Jak liczymy» — a native
+// `<details>`, closed: <HoursReadout>, «Podział na tygodnie» (<BreakdownTable>,
+// its first / last day strip included), unchanged, only moved; no money rows
+// in «Szczegóły»; nothing on the page says «wypłacono».
+//
+// docs/42 stage 7: the «Data decyzji» row of «Szczegóły» is gone — the history
+// dates the FIRST decision (`decidedAt`). The 48 h reklamacja window keeps
+// reading `statusChangedAt` (the shared predicate). `allDisabledBody` of the
+// breakdown gets <ContactOpiekunLink> (§27.13).
+//
+// Owner decision 2026-12-11 (docs/14 §27.8 rewritten, §27.27) — the money is a
+// CHAIN, no hero: «this much I asked for, this much after the check, the
+// decision, the reklamacja, its decision». The header card reads top-down:
+// meta (number `h1` + status, period, «Zobacz wyjazd») → «Historia wniosku»
+// with the amounts by step (+ «Razem zatwierdzono» after an UZNANA reklamacja;
+// `claimMoneyChain`, the very rows of the list card and the CSV) → tractor
+// facts → the reklamacja slot. <ReklamacjaOutcome> carries no amount.
 
-import { ArrowLeft, ArrowRight, Clock, Info, MessageSquareWarning } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Clock, Info, MessageSquareWarning, Route } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import { getReklamacjaEligibility } from '@magguarantee/shared';
 
 import { BreakdownTable } from '@/components/carrier/BreakdownTable';
+import { CarrierDisclosure } from '@/components/carrier/CarrierDisclosure';
+import { CarrierPage } from '@/components/carrier/CarrierPage';
+import { ClaimHistoryStrip } from '@/components/carrier/ClaimHistoryStrip';
+import { ContactOpiekunLink } from '@/components/carrier/ContactOpiekunLink';
 import { ReklamacjaOutcome } from '@/components/carrier/ReklamacjaOutcome';
 import { ReklamacjaSheet } from '@/components/carrier/ReklamacjaSheet';
 import { StatusBadge } from '@/components/carrier/StatusBadge';
 import { HoursReadout } from '@/components/claims/HoursReadout';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorState } from '@/components/ui/ErrorState';
 import { Skeleton } from '@/components/ui/Skeleton';
-import {
-  headlineAmount,
-  MONEY_TONE_TEXT,
-  moneyTone,
-  verifierMovedAmount,
-} from '@/lib/claims/money';
+import { VehicleLabel } from '@/components/vehicles/VehicleLabel';
+import { carrierClaimsListHref } from '@/lib/carrier/listUrl';
+import { carrierNote, decisionNote } from '@/lib/claims/claimNotes';
+import { delegationOpenHref } from '@/lib/delegations/openParam';
+import { formatKm } from '@/lib/format/numbers';
+import { classifyApiError } from '@/lib/api/errors';
 import { useClaim } from '@/lib/hooks/useClaims';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
 import { cn } from '@/lib/utils';
 
 function formatDate(iso: string | null): string {
@@ -73,34 +95,55 @@ export default function ClaimDetailPage() {
   const tReklamacja = useTranslations('carrier.reklamacja');
   const params = useParams<{ nrZgl: string }>();
   const nrZgl = decodeURIComponent(params.nrZgl);
-  const { data: claim, isLoading } = useClaim(nrZgl);
+  // docs/42 stage 3 (§27.7.3, the §25.12 precedent): the card links here with
+  // the list's filters — «Wstecz» takes them back to «Wnioski».
+  const backHref = carrierClaimsListHref(useSearchParams().toString());
+  const claimQ = useClaim(nrZgl);
+  const { data: claim, isLoading } = claimQ;
   const [sheetOpen, setSheetOpen] = useState(false);
 
   if (isLoading) {
     return (
-      <section className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 py-8">
-        <Skeleton className="h-8 w-48 mb-4" />
-        <Skeleton className="h-32 w-full" />
-      </section>
+      <CarrierPage>
+        <div className="max-w-5xl">
+          <Skeleton className="h-8 w-48 mb-4" />
+          <Skeleton className="h-32 w-full" />
+        </div>
+      </CarrierPage>
+    );
+  }
+
+  // A failed load (network / 5xx / 403) is NOT "not found" — only a 404 is.
+  if (!claim && claimQ.isError && classifyApiError(claimQ.error) !== 'notFound') {
+    return (
+      <CarrierPage>
+        <div className="max-w-5xl">
+          <div className="bg-card rounded-lg border border-border">
+            <ErrorState {...queryErrorProps(claimQ)} />
+          </div>
+        </div>
+      </CarrierPage>
     );
   }
 
   if (!claim) {
     return (
-      <section className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 py-8">
-        <EmptyState
-          title={t('notFoundTitle')}
-          message={t('notFoundMessage')}
-          action={
-            <Link href="/carrier/claims">
-              <Button variant="ghost" size="sm">
-                <ArrowLeft size={14} />
-                {t('backToList')}
-              </Button>
-            </Link>
-          }
-        />
-      </section>
+      <CarrierPage>
+        <div className="max-w-5xl">
+          <EmptyState
+            title={t('notFoundTitle')}
+            message={t('notFoundMessage')}
+            action={
+              <Link href={backHref}>
+                <Button variant="ghost" size="sm">
+                  <ArrowLeft size={14} />
+                  {t('backToList')}
+                </Button>
+              </Link>
+            }
+          />
+        </div>
+      </CarrierPage>
     );
   }
 
@@ -119,31 +162,10 @@ export default function ClaimDetailPage() {
   );
   const requestedForHint = claim.origPaymentEur ?? claim.paymentEur;
 
-  const origMoved = verifierMovedAmount(claim);
-
-  // ── Money hero — three states, ONE typographic slot (no layout shift) ──
-  // «Wypłacono łącznie» wins whenever the reklamacja was uznana: either part of
-  // the sum may be 0/null (a rejected wniosek with an uznana reklamacja pays
-  // ONLY the reklamacja).
-  const headline = headlineAmount(claim);
-  const totalPaid =
-    claim.reklamacjaResolution === 'UZNANA'
-      ? (claim.amountApproved ?? 0) + (claim.reklamacjaAmount ?? 0)
-      : null;
-  const heroValue = totalPaid ?? headline.value;
-  const heroLabel =
-    totalPaid != null
-      ? tDetail('moneyLabelTotalPaid')
-      : headline.kind === 'approved'
-        ? tDetail('moneyLabelApproved')
-        : tDetail('moneyLabelCalc');
-  // Money tone stays STATUS-driven (`lib/claims/money.ts`) — except for the
-  // total, which is money actually granted, so it takes the granted tone even
-  // when the wniosek's own status is «Odrzucono».
-  const heroTone =
-    totalPaid != null
-      ? MONEY_TONE_TEXT.approved
-      : MONEY_TONE_TEXT[moneyTone(claim.status)];
+  // Who wrote what (UWAGI #4): the carrier's own submit note vs myfloat's
+  // decision justification — two rows, two treatments, never one «Komentarz».
+  const ownNote = carrierNote(claim);
+  const myfloatNote = decisionNote(claim);
 
   // ── The CTA slot (button | muted dead-end line | nothing) ──
   // Same slot for all states so the card's bottom edge never reflows. An
@@ -180,236 +202,174 @@ export default function ClaimDetailPage() {
   ) : null;
 
   return (
-    <section className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 py-8">
-      <div className="mb-4">
-        <Link
-          href="/carrier/claims"
-          className="inline-flex items-center gap-1 text-sm text-text-sub hover:text-text"
-        >
-          <ArrowLeft size={14} />
-          {t('backToList')}
-        </Link>
-      </div>
+    <CarrierPage>
+      <div className="max-w-5xl">
+        <div className="mb-4">
+          <Link
+            href={backHref}
+            className="inline-flex items-center gap-1 text-sm text-text-sub hover:text-text"
+          >
+            <ArrowLeft size={14} />
+            {t('backToList')}
+          </Link>
+        </div>
 
-      <div className="bg-card rounded-lg border border-border p-6 mb-6">
-        {/* Top row — money hero on the left, claim meta on the right. The
-            money value is always the same physical size; only color + label
-            switch when the verifier flips the claim to ZAAKCEPTOWANO (see
-            docs/14 §3.1B "no layout shift on status flip"). */}
-        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-6 items-start">
-          {/* LEFT — money hero. Tone comes from the STATUS (green = granted,
-              red = refused, neutral = undecided), never from the size of the
-              number; see `lib/claims/money.ts`. */}
-          <div className="flex flex-col gap-0.5">
-            <div
-              className={cn(
-                'text-4xl md:text-5xl font-extrabold tabular-nums leading-none',
-                heroTone,
-              )}
-            >
-              {formatEur(heroValue)} €
-            </div>
-            <div className="text-xs font-bold uppercase tracking-wider text-text-sub mt-1">
-              {heroLabel}
-            </div>
-            {/* Addends of the total — so «wypłacono łącznie» is never an
-                unexplained number. */}
-            {totalPaid != null && (
-              <div className="text-xs text-text-sub tabular-nums">
-                {tDetail('totalBreakdown', {
-                  approved: formatEur(claim.amountApproved ?? 0),
-                  reklamacja: formatEur(claim.reklamacjaAmount ?? 0),
-                })}
-              </div>
-            )}
+        <div className="bg-card rounded-lg border border-border p-6 mb-6">
+          {/* 1 — Meta (§27.8): the number is the page's `h1` (<CarrierPage>
+              has none), the status beside it; the period and «Zobacz wyjazd»
+              under it. No money here — the amounts are the history below. */}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h1 className="text-lg font-extrabold font-mono text-text">{claim.nrZgl}</h1>
+            <StatusBadge status={claim.status} />
           </div>
-
-          {/* RIGHT — meta block. Stays as a single column on mobile (below
-              the money) so the StatusBadge never floats away from nrZgl. */}
-          <div className="flex flex-col gap-1.5 md:items-end md:text-right">
-            <div className="inline-flex items-center gap-2 flex-wrap md:justify-end">
-              <span className="text-[15px] font-extrabold text-text font-mono">
-                {claim.nrZgl}
-              </span>
-              <StatusBadge status={claim.status} />
-            </div>
-            {/* The money chain. «Wnioskowano» is the frozen submit-time figure
-                and appears ONLY when the verifier actually moved it — on the
-                vast majority of wnioski the two are equal and printing both
-                would be noise. Legacy rows have no snapshot at all, and
-                `verifierMovedAmount` returns false for them rather than
-                inventing one. */}
-            {origMoved && (
-              <div className="text-sm text-text-sub tabular-nums">
-                {tDetail('moneyRequested')}:{' '}
-                <b className="font-semibold text-text line-through decoration-text-sub/50">
-                  {formatEur(claim.origPaymentEur)} €
-                </b>
-              </div>
-            )}
-            <div className="text-sm text-text-sub tabular-nums">
-              {/* «Wnioskowano» is claimed for this number ONLY when we can
-                  prove it — i.e. the snapshot exists and matches. On a legacy
-                  row (`origPaymentEur === null`) we do not know what was
-                  originally asked, so the neutral «Po weryfikacji» is used: it
-                  is true of `paymentEur` unconditionally. */}
-              {claim.origPaymentEur != null && !origMoved
-                ? tDetail('moneyRequested')
-                : tDetail('moneyAfterVerification')}
-              :{' '}
-              <b className="font-semibold text-text">
-                {formatEur(claim.paymentEur)} €
-              </b>
-            </div>
-            <div className="text-sm text-text-sub inline-flex items-center gap-1.5 flex-wrap md:justify-end">
+          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-text-sub">
+            <span className="inline-flex items-center gap-1.5">
               <span>{formatDate(claim.dateStart)}</span>
               <ArrowRight size={12} aria-hidden />
               <span>{formatDate(claim.dateEnd)}</span>
+            </span>
+            {/* §27.8 — the trip this claim was filed for, beside the period. */}
+            {claim.delegationId ? (
+              <Link
+                href={delegationOpenHref(claim.delegationId)}
+                className="inline-flex items-center gap-1 rounded-sm text-sm text-brand hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                <Route size={14} aria-hidden="true" />
+                {t('viewTrip')}
+              </Link>
+            ) : null}
+          </div>
+
+          {/* 2 — «Historia wniosku» with the amounts by step (+ «Razem
+              zatwierdzono»), its own visible `h2` (§27.27.2 c). */}
+          <ClaimHistoryStrip claim={claim} className="mt-4 border-t border-border pt-4" />
+
+          {/* 3 — Vehicle facts — vehicle label / mileage / km guaranteed in a
+              single wrap-friendly row, label-muted + value-bold. */}
+          <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border pt-4 text-sm">
+            <div>
+              <span className="text-text-sub">{tDetail('vehiclePlate')}:</span>{' '}
+              {/* «WGM1234 · 117»: the snapshot plate (the legal value) first, the
+                  side number (live) beside it. */}
+              <VehicleLabel
+                layout="inline"
+                className="text-text"
+                plateNumber={claim.vehiclePlateSnapshot}
+                sideNumber={claim.vehicle?.sideNumber}
+              />
             </div>
-            <HoursReadout
-              rawTotalDays={claim.breakdown?.rawTotalDays ?? null}
-              totalDays={claim.breakdown?.totalDays ?? null}
-              className="md:items-end"
-            />
+            <div>
+              <span className="text-text-sub">{tDetail('mileage')}:</span>{' '}
+              <b className="font-semibold text-text tabular-nums">
+                {/* Fractional since docs/34 (board sums): «3241,5» — §23.1. */}
+                {formatKm(claim.mileage)} km
+              </b>
+            </div>
+            <div>
+              <span className="text-text-sub">{tDetail('kmGuaranteed')}:</span>{' '}
+              <b className="font-semibold text-text tabular-nums">
+                {formatNum(claim.kmGuaranteed)} km
+              </b>
+            </div>
           </div>
+
+          {/* 4 — the reklamacja slot: the button, a dead-end line or nothing. */}
+          {reklamacjaSlot && (
+            <div className="mt-6 flex items-center justify-end">
+              {reklamacjaSlot}
+            </div>
+          )}
         </div>
 
-        {/* Divider — separates the meta/money block from the factual
-            vehicle row beneath. */}
-        <div className="border-t border-border my-4" />
-
-        {/* Vehicle facts — plate / mileage / km guaranteed in a single
-            wrap-friendly row, label-muted + value-bold. */}
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-          <div>
-            <span className="text-text-sub">{tDetail('vehiclePlate')}:</span>{' '}
-            <b className="font-semibold text-text font-mono">
-              {claim.vehiclePlateSnapshot}
-            </b>
-          </div>
-          <div>
-            <span className="text-text-sub">{tDetail('mileage')}:</span>{' '}
-            <b className="font-semibold text-text tabular-nums">
-              {formatNum(claim.mileage)} km
-            </b>
-          </div>
-          <div>
-            <span className="text-text-sub">{tDetail('kmGuaranteed')}:</span>{' '}
-            <b className="font-semibold text-text tabular-nums">
-              {formatNum(claim.kmGuaranteed)} km
-            </b>
-          </div>
-        </div>
-
-        {reklamacjaSlot && (
-          <div className="mt-6 flex items-center justify-end">
-            {reklamacjaSlot}
-          </div>
-        )}
-      </div>
-
-      {claim.breakdown && (
-        <div className="mb-6">
-          <h2 className="text-sm font-bold uppercase tracking-wider text-text-sub mb-2">
-            {tDetail('monthlyBreakdown')}
+        <div className="bg-card rounded-lg border border-border p-6 mb-6">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-text-sub mb-4">
+            {tDetail('details')}
           </h2>
-          <BreakdownTable breakdown={claim.breakdown} />
-        </div>
-      )}
-
-      <div
-        className={cn(
-          'bg-card rounded-lg border border-border p-6',
-          // The outcome card follows this one — keep them apart.
-          claim.reklamacjaSubmitted && 'mb-6',
-        )}
-      >
-        <h2 className="text-sm font-bold uppercase tracking-wider text-text-sub mb-4">
-          {tDetail('details')}
-        </h2>
-        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-          <div>
-            <dt className="text-text-sub">{tDetail('submittedAt')}</dt>
-            <dd className="mt-0.5 text-text">{formatDate(claim.createdAt)}</dd>
-          </div>
-          {(claim.status === 'ZAAKCEPTOWANO' ||
-            claim.status === 'ODRZUCONO') &&
-            claim.statusChangedAt && (
+          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+            <div>
+              <dt className="text-text-sub">{tDetail('submittedAt')}</dt>
+              <dd className="mt-0.5 text-text">{formatDate(claim.createdAt)}</dd>
+            </div>
+            {/* No money rows here (§27.8): the amounts are the chain of the
+                history above. No «Data decyzji» either (stage 7): the history
+                dates the decision. */}
+            {claim.orderNumber && (
               <div>
-                <dt className="text-text-sub">{tDetail('decidedAt')}</dt>
-                <dd className="mt-0.5 text-text">
-                  {formatDate(claim.statusChangedAt)}
+                <dt className="text-text-sub">{tDetail('orderNumber')}</dt>
+                <dd className="mt-0.5 font-mono text-text">
+                  {claim.orderNumber}
                 </dd>
               </div>
             )}
-          {/* The full chain, spelled out. Unlike the header (which hides the
-              original when it did not move), this block always states what was
-              asked for — `formatEur` renders an em-dash for the legacy rows
-              that have no snapshot, which is the honest answer: we genuinely
-              do not know what those carriers originally asked for. */}
-          <div>
-            <dt className="text-text-sub">{tDetail('amountRequested')}</dt>
-            <dd className="mt-0.5 tabular-nums font-semibold text-text">
-              {claim.origPaymentEur != null
-                ? `${formatEur(claim.origPaymentEur)} €`
-                : '—'}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-text-sub">{tDetail('amountApproved')}</dt>
-            <dd className="mt-0.5 tabular-nums font-semibold text-text">
-              {claim.amountApproved != null
-                ? `${formatEur(claim.amountApproved)} €`
-                : '—'}
-            </dd>
-          </div>
-          {/* Row 3b — the sum, deliberately AFTER its two addends so the money
-              rows read as arithmetic top-to-bottom. Not tinted: the tone is
-              carried by the outcome block's chip + banner below. */}
-          {totalPaid != null && (
+            {claim.orderDate && (
+              <div>
+                <dt className="text-text-sub">{tDetail('orderDate')}</dt>
+                <dd className="mt-0.5 text-text">{formatDate(claim.orderDate)}</dd>
+              </div>
+            )}
+            {/* Row 6 — «Twój komentarz»: the carrier's OWN submit note, plain. */}
+            {ownNote != null && (
+              <div className="sm:col-span-2">
+                <dt className="text-text-sub">{tDetail('comment')}</dt>
+                <dd className="mt-0.5 text-text whitespace-pre-wrap">
+                  {ownNote}
+                </dd>
+              </div>
+            )}
+            {/* Row 6b — myfloat's justification of the decision: «Uzasadnienie
+                myfloat» (accepted) / «Powód odrzucenia» (rejected), by the
+                pre-reklamacja verdict while a reklamacja is open. On the muted
+                quoted surface so it never reads as the carrier's own text. */}
+            {myfloatNote != null && (
+              <div className="sm:col-span-2">
+                <dt className="text-text-sub">{tDetail(myfloatNote.labelKey)}</dt>
+                <dd className="mt-1 whitespace-pre-wrap rounded-md bg-input/40 p-3 text-text">
+                  {myfloatNote.text}
+                </dd>
+              </div>
+            )}
+            {/* Former rows 7–8 (reklamacja text / response) REMOVED 2026-07-31 —
+                they live in <ReklamacjaOutcome> below, once. */}
+          </dl>
+        </div>
+
+        {/* «Jak liczymy» (§27.8) — closed by default; the content as it was,
+            only moved: the counted hours, then the weekly breakdown (its first
+            / last day strip included). */}
+        <CarrierDisclosure
+          className={cn(
+            // The outcome card follows this one — keep them apart.
+            claim.reklamacjaSubmitted && 'mb-6',
+          )}
+          summary={tDetail('howWeCount')}
+        >
+          <HoursReadout
+            rawTotalDays={claim.breakdown?.rawTotalDays ?? null}
+            totalDays={claim.breakdown?.totalDays ?? null}
+          />
+          {claim.breakdown ? (
             <div>
-              <dt className="text-text-sub">{tDetail('totalPaid')}</dt>
-              <dd className="mt-0.5 tabular-nums font-semibold text-text">
-                {`${formatEur(totalPaid)} €`}
-              </dd>
+              <h3 className="text-sm font-bold uppercase tracking-wider text-text-sub mb-2">
+                {tDetail('weeklyBreakdown')}
+              </h3>
+              <BreakdownTable
+                breakdown={claim.breakdown}
+                allDisabledAction={<ContactOpiekunLink />}
+              />
             </div>
-          )}
-          {claim.orderNumber && (
-            <div>
-              <dt className="text-text-sub">{tDetail('orderNumber')}</dt>
-              <dd className="mt-0.5 font-mono text-text">
-                {claim.orderNumber}
-              </dd>
-            </div>
-          )}
-          {claim.orderDate && (
-            <div>
-              <dt className="text-text-sub">{tDetail('orderDate')}</dt>
-              <dd className="mt-0.5 text-text">{formatDate(claim.orderDate)}</dd>
-            </div>
-          )}
-          {claim.comment && (
-            <div className="sm:col-span-2">
-              <dt className="text-text-sub">{tDetail('comment')}</dt>
-              <dd className="mt-0.5 text-text whitespace-pre-wrap">
-                {claim.comment}
-              </dd>
-            </div>
-          )}
-          {/* Former rows 7–8 (reklamacja text / response) REMOVED 2026-07-31 —
-              they live in <ReklamacjaOutcome> below, once. */}
-        </dl>
+          ) : null}
+        </CarrierDisclosure>
+
+        {/* Reklamacja outcome — the ONLY place the outcome is visible (the status
+            badge above says nothing about it by design). */}
+        <ReklamacjaOutcome claim={claim} />
+
+        <ReklamacjaSheet
+          open={sheetOpen}
+          claim={claim}
+          onClose={() => setSheetOpen(false)}
+        />
       </div>
-
-      {/* Reklamacja outcome — the ONLY place the outcome is visible (the status
-          badge above says nothing about it by design). */}
-      <ReklamacjaOutcome claim={claim} />
-
-      <ReklamacjaSheet
-        open={sheetOpen}
-        claim={claim}
-        onClose={() => setSheetOpen(false)}
-      />
-    </section>
+    </CarrierPage>
   );
 }

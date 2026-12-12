@@ -32,6 +32,26 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   size?: Size;
 }
 
+/**
+ * The classes of a `<Button>` — for a `<Link>` / `<a>` that must look like one
+ * (there is no `asChild`, and a `<button>` inside an `<a>` is invalid). The
+ * `<Button>` below renders exactly these.
+ */
+export function buttonClassName({
+  variant = 'default',
+  size = 'default',
+  className,
+}: { variant?: Variant; size?: Size; className?: string } = {}): string {
+  return cn(
+    'inline-flex items-center justify-center gap-2 rounded-[10px] font-bold transition-colors',
+    'focus-visible:outline-none focus-visible:ring-[3px]',
+    'disabled:cursor-not-allowed disabled:opacity-70',
+    VARIANT_CLASSES[variant],
+    SIZE_CLASSES[size],
+    className,
+  );
+}
+
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   { variant = 'default', size = 'default', className, children, ...props },
   ref,
@@ -39,14 +59,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   return (
     <button
       ref={ref}
-      className={cn(
-        'inline-flex items-center justify-center gap-2 rounded-[10px] font-bold transition-colors',
-        'focus-visible:outline-none focus-visible:ring-[3px]',
-        'disabled:cursor-not-allowed disabled:opacity-70',
-        VARIANT_CLASSES[variant],
-        SIZE_CLASSES[size],
-        className,
-      )}
+      className={buttonClassName({ variant, size, className })}
       {...props}
     >
       {children}

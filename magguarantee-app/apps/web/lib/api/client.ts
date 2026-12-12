@@ -3,10 +3,15 @@
 //     ride along on every call.
 //   * Auto-refresh on 401: try `POST /api/v1/auth/refresh` once, retry the
 //     original request if the refresh succeeded; otherwise bubble the 401.
+//   * `X-Tab-Id` on mutating requests (live updates, see `withTabId`).
 //
 // Server-side calls (Server Components, Route Handlers) should use
 // `serverApiUrl()` and pass cookies explicitly — that flow is rare in Phase 1
 // and not implemented here.
+
+import { LIVE_TAB_ID_HEADER } from '@magguarantee/shared';
+
+import { getTabId } from '../live/tabId';
 
 const PUBLIC_API_URL =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
@@ -38,8 +43,26 @@ function buildUrl(path: string): string {
   return `${PUBLIC_API_URL}${apiPath}`;
 }
 
+/**
+ * Live updates (docs/35 п. 13): a mutating request carries this tab's id, the
+ * api echoes it as `origin` of the `invalidate` event, and the author tab skips
+ * its own echo (its `onSuccess` already refreshed what it needs).
+ *
+ * Only non-GET/HEAD: the api reads the header on mutations only, and a custom
+ * header on a GET would add a CORS preflight to every read in dev, where web
+ * (:3000) and api (:3001) are different origins. Merged through `Headers`, so
+ * callers' plain-object (or absent) headers survive unchanged.
+ */
+function withTabId(init: RequestInit): RequestInit {
+  const method = (init.method ?? 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD') return init;
+  const headers = new Headers(init.headers);
+  headers.set(LIVE_TAB_ID_HEADER, getTabId());
+  return { ...init, headers };
+}
+
 async function rawFetch(path: string, init: RequestInit): Promise<Response> {
-  return fetch(buildUrl(path), { ...init, credentials: 'include' });
+  return fetch(buildUrl(path), { ...withTabId(init), credentials: 'include' });
 }
 
 // Single-flight для /auth/refresh. Если несколько запросов одновременно
@@ -76,7 +99,16 @@ export async function fetchWithRefresh(
   init: RequestInit = {},
 ): Promise<Response> {
   let res = await rawFetch(path, init);
-  if (res.status !== 401 || path.includes('/auth/refresh') || path.includes('/auth/login') || path.includes('/auth/verify-code')) {
+  // Unauthenticated endpoints: a 401 from them is the ANSWER, not an expired
+  // session, so refreshing and retrying would only add a round-trip and muddy
+  // the error the caller sees.
+  if (
+    res.status !== 401 ||
+    path.includes('/auth/refresh') ||
+    path.includes('/auth/login') ||
+    path.includes('/auth/verify-code') ||
+    path.includes('/auth/google')
+  ) {
     return res;
   }
   const refreshed = await refreshOnce();
@@ -85,8 +117,11 @@ export async function fetchWithRefresh(
   return res;
 }
 
-/** Decodes a response body, throwing `ApiResponseError` on non-2xx. */
-async function decodeResponse<T>(res: Response): Promise<T> {
+/**
+ * Decodes a response body, throwing `ApiResponseError` on non-2xx. Exported
+ * for wrappers that must read a header first (`lib/api/push.ts`: `Retry-After`).
+ */
+export async function decodeResponse<T>(res: Response): Promise<T> {
   if (res.status === 204) return undefined as T;
   let body: unknown = null;
   const text = await res.text();

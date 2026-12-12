@@ -15,9 +15,15 @@ import { BadRequestException } from '@nestjs/common';
  *  - arrays   → a JSON-encoded string, e.g. `removeAttachmentIds='["…"]'`
  *  - strings  → as-is (carrierId, plateNumber, trailerTypeId, notes)
  *  - omitted  → omit the part entirely (an empty part is treated as omitted)
+ *  - EXCEPT an IGNORED legacy field (2026-11-23): dropped whatever its value,
+ *    so it never reaches the strict schema — see IGNORED_LEGACY_FIELDS.
  */
 
-/** Field names that must be parsed as booleans. */
+/**
+ * Field names that must be parsed as booleans. `certXlValid` (2026-11-23,
+ * «Jest, ważny» / «Jest, nieważny») like `certXl`; under «Brak» the web sends
+ * `certXl='false'` alone — the api writes `certXlValid = null` itself.
+ */
 const BOOLEAN_FIELDS = [
   'active',
   'belts',
@@ -28,10 +34,28 @@ const BOOLEAN_FIELDS = [
   'edscha',
   'palletBox',
   'certXl',
+  'certXlValid',
   'multilock',
 ] as const;
 
-/** Field names that must be parsed as numbers. */
+/**
+ * Fields the trailer schemas no longer accept but which are DROPPED silently —
+ * not refused — whatever the value (a date, a malformed date, an empty part,
+ * `null`). `certXlExpiresAt` was the expiry part of the certyfikat XL file;
+ * the file has no expiry since 2026-11-23 (`DOCUMENT_EXPIRY_RULE.trailer` =
+ * `none`). The date never changed what the request does, so a form that still
+ * sends it must keep saving: stale tabs after the 2026-11 release — remove
+ * later (then the strict schemas answer 400 `unrecognized_keys`). Same as the
+ * vehicle's `gpsExpiresAt` / `agreementExpiresAt` (2026-11-12).
+ */
+const IGNORED_LEGACY_FIELDS: readonly string[] = ['certXlExpiresAt'];
+
+/**
+ * Field names that must be parsed as numbers. Integers and decimals alike go
+ * through `Number(...)` — Zod decides `.int()` / range / decimal places. The
+ * decimals (metres / tonnes): innerLength / innerWidth / innerHeight /
+ * capacity / sideClearance (metres since 2026-11-05, was `sideClearanceCm`).
+ */
 const NUMBER_FIELDS = [
   'beltsCount',
   'matsCount',
@@ -40,7 +64,7 @@ const NUMBER_FIELDS = [
   'innerWidth',
   'innerHeight',
   'capacity',
-  'sideClearanceCm',
+  'sideClearance',
 ] as const;
 
 /** Field names that must be parsed as JSON arrays. */
@@ -56,6 +80,8 @@ export function coerceTrailerMultipartBody(
   const out: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(raw)) {
+    // stale tabs after the 2026-11 release — remove later (IGNORED_LEGACY_FIELDS).
+    if (IGNORED_LEGACY_FIELDS.includes(key)) continue;
     // An empty part means "field not provided" — drop it so `.optional()`
     // and `.default()` behave the same as in a JSON request.
     if (value === undefined || value === null || value === '') continue;

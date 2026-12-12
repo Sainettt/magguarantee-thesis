@@ -50,16 +50,28 @@ export function collectAndValidateUploads(
     const bucket = files[field];
     if (!bucket) continue;
     for (const file of bucket) {
-      assertUploadAllowed(file);
-      const override = CATEGORY_MIME_OVERRIDES[category];
-      if (override && !override.includes(file.mimetype)) {
-        throw new UnprocessableEntityException(
-          `Plik '${file.originalname}' dla kategorii '${category}' musi być typu ` +
-            `${override.join(', ')} (otrzymano ${file.mimetype})`,
-        );
-      }
+      assertTrailerFileAllowed(category, file);
       result.push({ category, file });
     }
   }
   return result;
+}
+
+/**
+ * One file of a trailer category: the generic allow-list (MIME / size) plus
+ * the per-category MIME override (cert_xl → PDF only). 422 on a violation.
+ * Shared by the multipart form and `TrailersService.attachFile`.
+ */
+export function assertTrailerFileAllowed(
+  category: TrailerAttachmentCategory,
+  file: UploadedFile,
+): void {
+  assertUploadAllowed(file);
+  const override = CATEGORY_MIME_OVERRIDES[category];
+  if (override && !override.includes(file.mimetype)) {
+    throw new UnprocessableEntityException(
+      `Plik '${file.originalname}' dla kategorii '${category}' musi być typu ` +
+        `${override.join(', ')} (otrzymano ${file.mimetype})`,
+    );
+  }
 }

@@ -13,6 +13,7 @@ import type {
   DeleteWithReasonDto,
   TrailerDto,
   TrailerFilters,
+  UpdateTrailerCarrierFieldsInput,
   UpdateTrailerDto,
 } from '@magguarantee/shared';
 
@@ -25,11 +26,14 @@ import {
   listTrailers,
   reactivateTrailer,
   updateTrailer,
+  updateTrailerCarrierFields,
   type TrailerAttachmentUploads,
 } from '@/lib/api/trailers';
 import { CARRIERS_KEY } from '@/lib/hooks/useCarriers';
 import { MY_FLEET_KEY } from '@/lib/hooks/useMyFleet';
+import { invalidateDocumentViews } from '@/lib/hooks/invalidateDocumentViews';
 import { OPIEKUN_KEY } from '@/lib/hooks/useOpiekunFleet';
+import type { MutationMetaOptions } from '@/lib/query/globalErrors';
 
 export const TRAILERS_KEY = ['trailers'] as const;
 
@@ -82,6 +86,7 @@ export function useCreateTrailer(
       // Active-trailer count feeds the opiekun readiness view (incompleteFleet)
       // — invalidate so the per-carrier attention exclamation stays fresh.
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      invalidateDocumentViews(qc);
       opts?.onSuccess?.(...args);
     },
   });
@@ -100,6 +105,38 @@ export function useUpdateTrailer(
       qc.invalidateQueries({ queryKey: MY_FLEET_KEY });
       // Active-trailer count feeds the opiekun readiness view (incompleteFleet).
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      // docs/36 — a save may clear the trailer's «Do uzupełnienia» marks, which
+      // the carrier rows count (`CarrierDto.pendingFleet`).
+      qc.invalidateQueries({ queryKey: CARRIERS_KEY });
+      invalidateDocumentViews(qc);
+      opts?.onSuccess?.(...args);
+    },
+  });
+}
+
+/** Mutation payload of the carrier's mats edit (docs/38). */
+export interface UpdateTrailerCarrierFieldsVars {
+  carrierId: string;
+  trailerId: string;
+  body: UpdateTrailerCarrierFieldsInput;
+}
+
+/**
+ * The carrier fills in his trailer's mats (docs/38). He has no live stream
+ * (docs/35), so his own lists refetch here; staff screens get the server's
+ * live topics.
+ */
+export function useUpdateTrailerCarrierFields(
+  opts?: UseMutationOptions<TrailerDto, Error, UpdateTrailerCarrierFieldsVars>,
+) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ carrierId, trailerId, body }: UpdateTrailerCarrierFieldsVars) =>
+      updateTrailerCarrierFields(carrierId, trailerId, body),
+    ...opts,
+    onSuccess: (...args) => {
+      qc.invalidateQueries({ queryKey: TRAILERS_KEY });
+      qc.invalidateQueries({ queryKey: MY_FLEET_KEY });
       opts?.onSuccess?.(...args);
     },
   });
@@ -116,6 +153,7 @@ export function useDeactivateTrailer() {
       qc.invalidateQueries({ queryKey: CARRIERS_KEY });
       // Active-trailer count feeds the opiekun readiness view (incompleteFleet).
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      invalidateDocumentViews(qc);
     },
   });
 }
@@ -130,13 +168,15 @@ export function useReactivateTrailer() {
       qc.invalidateQueries({ queryKey: CARRIERS_KEY });
       // Active-trailer count feeds the opiekun readiness view (incompleteFleet).
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      invalidateDocumentViews(qc);
     },
   });
 }
 
-export function useDeleteTrailer() {
+export function useDeleteTrailer(opts?: MutationMetaOptions) {
   const qc = useQueryClient();
   return useMutation({
+    meta: opts?.meta,
     mutationFn: deleteTrailer,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: TRAILERS_KEY });
@@ -144,14 +184,16 @@ export function useDeleteTrailer() {
       qc.invalidateQueries({ queryKey: CARRIERS_KEY });
       // Active-trailer count feeds the opiekun readiness view (incompleteFleet).
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      invalidateDocumentViews(qc);
     },
   });
 }
 
 /** Hard-delete — admin only. See useHardDeleteCarrier doc. */
-export function useHardDeleteTrailer() {
+export function useHardDeleteTrailer(opts?: MutationMetaOptions) {
   const qc = useQueryClient();
   return useMutation({
+    meta: opts?.meta,
     mutationFn: ({ id, body }: { id: string; body: DeleteWithReasonDto }) =>
       hardDeleteTrailer(id, body),
     onSuccess: () => {
@@ -160,6 +202,7 @@ export function useHardDeleteTrailer() {
       qc.invalidateQueries({ queryKey: CARRIERS_KEY });
       // Active-trailer count feeds the opiekun readiness view (incompleteFleet).
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
+      invalidateDocumentViews(qc);
     },
   });
 }

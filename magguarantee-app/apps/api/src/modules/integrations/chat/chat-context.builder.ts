@@ -17,14 +17,15 @@ export type BuildResult = WyjazdMessageContext | null;
  * Data sources (docs/16-jobs-and-integrations.md):
  *   - ZESTAW        = `Vehicle.plateNumber` / `Delegation.trailer.plateNumber` /
  *                     `Vehicle.sideNumber` (nullable → omitted) /
- *                     `Vehicle.gpsMobilePhone`
+ *                     the mounted GPS device's number (`Vehicle.gpsDevice.number`,
+ *                     registry «Urządzenia GPS», docs/31 stage 10; none → omitted)
  *   - KIEROWCA      = driver name + phone, resolved here from the snapshot
  *                     (`Delegation.driverNameSnapshot` / `driverPhoneSnapshot`)
  *                     with a fallback to the driver relation
  *                     (`firstName + ' ' + lastName`, `phone`). The driver is
  *                     always present (`driverId` NOT NULL) → no em-dash fallback.
  *   - planista     = `Vehicle.planner.name`                  (may be null → omitted)
- *   - dyspozytorzy = `Vehicle.dispatchTeam.dispatchers[].name`(all names of the
+ *   - dyspozytorzy = the dispatch TEAM's `team_members` (kind=dyspozytor) names (all of the
  *                    dispatch TEAM; may be empty → omitted; blanks dropped)
  *   - opiekun      = `Carrier.opiekun.name`                  (null → `—`, handled
  *                    by the formatter)
@@ -52,7 +53,7 @@ export class ChatContextBuilder {
       plateNumber: row.plateNumber,
       trailerPlate: row.trailerPlate,
       sideNumber: row.sideNumber,
-      gpsMobilePhone: row.gpsMobilePhone,
+      gpsDeviceNumber: row.gpsDeviceNumber,
       driverName: this._resolveDriverName(row),
       driverPhone: this._resolveDriverPhone(row),
       departureAt: row.departureAt,

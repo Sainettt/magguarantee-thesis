@@ -54,3 +54,73 @@ describe('PrismaService.tx', () => {
     );
   });
 });
+
+// docs/30 §5 — the service-side transaction of `manualTransaction` routes
+// (multipart carrier create / update): repositories inside `fn` must see the
+// transaction through `tx`, and audit state written inside must reach the
+// request's store, where the interceptor reads it after the response.
+describe('PrismaService.inTransaction', () => {
+  function withFakeTransaction(svc: PrismaService, txClient: unknown): jest.Mock {
+    const spy = jest.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(txClient));
+    (svc as unknown as { $transaction: jest.Mock }).$transaction = spy;
+    return spy;
+  }
+
+  it('makes the transaction the ambient `tx` inside fn, and restores the root client after', async () => {
+    const svc = new PrismaService();
+    const txClient = { id: 'tx' };
+    withFakeTransaction(svc, txClient);
+
+    const seen = await svc.inTransaction(async () => svc.tx);
+
+    expect(seen).toBe(txClient);
+    expect(svc.tx).toBe(svc.client);
+  });
+
+  it('copies before / metadata / action set inside fn back to the request store', async () => {
+    const svc = new PrismaService();
+    withFakeTransaction(svc, { id: 'tx' });
+    const store: Parameters<typeof AuditContext.run>[0] = {
+      actor: { userId: 'u', userRole: 'admin' },
+      ipAddress: null,
+    };
+
+    await AuditContext.run(store, async () => {
+      await svc.inTransaction(async () => {
+        AuditContext.setBefore({ id: 'c-1' });
+        AuditContext.setMetadata({ registryFilesRemoved: 1 });
+        AuditContext.setTargetType('VehicleAttachment');
+      });
+      // Back in the request scope: the interceptor's store carries all of
+      // them, and no stale transaction client is left on it.
+      expect(AuditContext.current()?.before).toEqual({ id: 'c-1' });
+      expect(AuditContext.current()?.metadata).toEqual({ registryFilesRemoved: 1 });
+      expect(AuditContext.current()?.targetType).toBe('VehicleAttachment');
+      expect(AuditContext.current()?.tx).toBeUndefined();
+    });
+  });
+
+  it('joins an already ambient transaction instead of opening a nested one', async () => {
+    const svc = new PrismaService();
+    const spy = withFakeTransaction(svc, { id: 'never' });
+    const outer = { id: 'outer' } as unknown as Prisma.TransactionClient;
+
+    await AuditContext.run(
+      { tx: outer, actor: { userId: 'u', userRole: 'admin' }, ipAddress: null },
+      async () => {
+        await expect(svc.inTransaction(async () => svc.tx)).resolves.toBe(outer);
+      },
+    );
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('propagates a failure of fn (the caller compensates)', async () => {
+    const svc = new PrismaService();
+    withFakeTransaction(svc, { id: 'tx' });
+    await expect(
+      svc.inTransaction(async () => {
+        throw new Error('insert failed');
+      }),
+    ).rejects.toThrow('insert failed');
+  });
+});

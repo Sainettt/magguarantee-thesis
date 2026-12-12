@@ -1,38 +1,60 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 
 import {
+  AlertDocTypeSchema,
   DOCUMENT_ALERT_SEVERITY_ORDER,
   DOCUMENT_ALERT_THRESHOLDS,
   classifyDocumentAlert,
   daysToExpiry,
+  effectiveDocument,
+  isDatedDocumentCategory,
   startOfBusinessTodayUtc,
   type AlertCategory,
   type AlertDocType,
-  type AlertEntityKind,
   type AlertGroup,
   type AlertItem,
   type AlertSeverity,
   type AlertTotals,
   type AlertsResponse,
+  type DocumentKind,
 } from '@magguarantee/shared';
 
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import {
   AlertsRepository,
+  type AlertFileRow,
   type AlertScope,
   type AlertSourceRow,
 } from './alerts.repository';
 
 /**
- * One declarative entry per date-bearing document. Adding a new alert type =
- * add a repo query + one entry here; the engine (fetch → classify → group)
- * never changes. `order` fixes the within-category display order.
+ * File-backed sources — one per attachment table. The docType of an alert is
+ * `<kind>.<category>` (`AlertDocTypeSchema`), so a new dated category needs no
+ * change here: only the rule table (`DOCUMENT_EXPIRY_RULE`) and the enum. A
+ * category whose rule is `none` never alerts (SQL `category IN (…)` and the
+ * `isDatedDocumentCategory` filter below) — since 2026-11-12 that covers both
+ * vehicle documents (umowa GPS, porozumienie).
  */
-interface AlertProvider {
+interface FileSource {
+  kind: DocumentKind;
+  fetch: (
+    repo: AlertsRepository,
+    cutoff: Date,
+    scope: AlertScope,
+  ) => Promise<AlertFileRow[]>;
+}
+
+const FILE_SOURCES: readonly FileSource[] = [
+  { kind: 'carrier', fetch: (repo, c, s) => repo.carrierFiles(c, s) },
+  { kind: 'vehicle', fetch: (repo, c, s) => repo.vehicleFiles(c, s) },
+  { kind: 'trailer', fetch: (repo, c, s) => repo.trailerFiles(c, s) },
+  { kind: 'driver', fetch: (repo, c, s) => repo.driverFiles(c, s) },
+];
+
+/** Entity-field sources — the two dates that still live on the entity. */
+interface FieldSource {
   docType: AlertDocType;
-  category: AlertCategory;
-  entityKind: AlertEntityKind;
-  order: number;
+  kind: Extract<AlertCategory, 'vehicle' | 'driver'>;
   fetch: (
     repo: AlertsRepository,
     cutoff: Date,
@@ -40,45 +62,56 @@ interface AlertProvider {
   ) => Promise<AlertSourceRow[]>;
 }
 
-const ALERT_PROVIDERS: readonly AlertProvider[] = [
-  {
-    docType: 'carrier_insurance',
-    category: 'carrier',
-    entityKind: 'carrier',
-    order: 0,
-    fetch: (repo, cutoff, scope) => repo.carrierInsurance(cutoff, scope),
-  },
-  {
-    docType: 'carrier_license',
-    category: 'carrier',
-    entityKind: 'carrier',
-    order: 1,
-    fetch: (repo, cutoff, scope) => repo.carrierLicense(cutoff, scope),
-  },
+const FIELD_SOURCES: readonly FieldSource[] = [
   {
     docType: 'vehicle_fuel_card',
-    category: 'vehicle',
-    entityKind: 'vehicle',
-    order: 0,
-    fetch: (repo, cutoff, scope) => repo.vehicleFuelCard(cutoff, scope),
+    kind: 'vehicle',
+    fetch: (repo, c, s) => repo.vehicleFuelCard(c, s),
   },
   {
     docType: 'driver_license',
-    category: 'driver',
-    entityKind: 'driver',
-    order: 0,
-    fetch: (repo, cutoff, scope) => repo.driverLicense(cutoff, scope),
+    kind: 'driver',
+    fetch: (repo, c, s) => repo.driverLicense(c, s),
   },
 ];
 
+/** One expiring document before classification. */
+interface AlertCandidate {
+  docType: AlertDocType;
+  kind: AlertCategory;
+  entityId: string;
+  entityLabel: string;
+  /** Vehicle side number (docs/32); `null` for non-vehicle entities. */
+  entitySideNumber: string | null;
+  expiry: Date;
+  carrierId: string;
+  carrierName: string | null;
+  attachmentId: string | null;
+}
+
 /** Category display order for the grouped response. */
-const CATEGORY_ORDER: readonly AlertCategory[] = ['carrier', 'vehicle', 'driver'];
+const CATEGORY_ORDER: readonly AlertCategory[] = [
+  'carrier',
+  'vehicle',
+  'trailer',
+  'driver',
+];
 
 /**
- * Document-expiry alerts (in-app only, no email). Computed LIVE per request
- * against today (Europe/Warsaw) — no cron, no persisted state.
+ * Document-expiry alerts, computed LIVE per request against today
+ * (Europe/Warsaw) — no persisted state here. The same thresholds
+ * (`DOCUMENT_ALERT_THRESHOLDS`) drive the daily `document-expiry-alert` email
+ * digest to carriers and opiekunowie (docs/16, docs/30 §3 rows 7, 9), which
+ * keeps its own dedup columns on the attachment rows.
  *
- * Role gating (mirrors the controller's `@Roles('admin','opiekun')`):
+ * Sources (docs/30 §3 rows 1, 3, 4, 12): the EFFECTIVE file — approved, live,
+ * latest `expiresAt` — of every dated category (rule ≠ `none`) of the
+ * attachment tables (carrier kabotaż DE only while `Carrier.cabotageDe`; no
+ * vehicle document since 2026-11-12), plus `Vehicle.fuelCardExpiry` and
+ * `Driver.licenseExpiry`. Pending / rejected / deleted files never alert.
+ *
+ * Role gating (mirrors the controller's `@RequirePermission('panel.opiekun')`,
+ * held by admin + opiekun):
  *   - admin   → every active entity's documents (no scope);
  *   - opiekun → only carriers they supervise (`Carrier.opiekunId === user.sub`);
  *   - anyone else → 403.
@@ -97,28 +130,38 @@ export class AlertsService {
         DOCUMENT_ALERT_THRESHOLDS.upcoming * MS_PER_DAY,
     );
 
-    // Fetch every provider concurrently, then classify.
-    const perProvider = await Promise.all(
-      ALERT_PROVIDERS.map(async (p) => {
-        const rows = await p.fetch(this.repo, cutoff, scope);
-        return rows
-          .map((row) => this._toItem(p, row, now))
-          .filter((it): it is AlertItem => it !== null);
-      }),
-    );
-    const items = perProvider.flat();
+    const [fromFiles, fromFields] = await Promise.all([
+      Promise.all(
+        FILE_SOURCES.map(async (s) =>
+          this._fileCandidates(s.kind, await s.fetch(this.repo, cutoff, scope), cutoff),
+        ),
+      ),
+      Promise.all(
+        FIELD_SOURCES.map(async (s) =>
+          (await s.fetch(this.repo, cutoff, scope)).map((row) =>
+            fieldCandidate(s, row),
+          ),
+        ),
+      ),
+    ]);
+    const items = [...fromFiles.flat(), ...fromFields.flat()]
+      .map((c) => this._toItem(c, now))
+      .filter((it): it is AlertItem => it !== null);
 
-    const groups = this._group(items);
-    const totals = this._totals(items);
     return {
-      meta: { warnDays: DOCUMENT_ALERT_THRESHOLDS.upcoming, totals },
-      groups,
+      meta: {
+        warnDays: DOCUMENT_ALERT_THRESHOLDS.upcoming,
+        totals: this._totals(items),
+      },
+      groups: this._group(items),
     };
   }
 
   // ── internals ────────────────────────────────────────────
 
   private _scopeFor(user: AuthUser): AlertScope {
+    // scope: admin → every entity, opiekun → own carriers (Carrier.opiekunId),
+    // anyone else 403 (docs/25 §0).
     if (user.role === 'admin') return {};
     if (user.role === 'opiekun') return { opiekunId: user.sub };
     throw new ForbiddenException(
@@ -127,31 +170,72 @@ export class AlertsService {
   }
 
   /**
-   * Maps a source row + provider descriptor into an alert item, or `null` when
-   * the document is outside the surfaced window (shouldn't happen given the
-   * repo's `lte: cutoff` filter, but the classifier is the single authority on
-   * "is this an alert" so we honour it).
+   * The effective file per (entity, category) — `effectiveDocument` (the
+   * approved, live file with the latest date) — kept only when ITS date is
+   * within the window: an expired OCP next to a newer valid one is silent.
+   * Rows of a category without a date rule (`none` — CEIDG / KRS, umowa GPS,
+   * porozumienie) are dropped first, whatever their `expiresAt` holds: the
+   * repository filters them in SQL too; this keeps the rule even for a stale
+   * date on an old row.
    */
-  private _toItem(
-    provider: AlertProvider,
-    row: AlertSourceRow,
-    now: Date,
-  ): AlertItem | null {
-    const days = daysToExpiry(row.expiry, now);
+  private _fileCandidates(
+    kind: DocumentKind,
+    rows: AlertFileRow[],
+    cutoff: Date,
+  ): AlertCandidate[] {
+    const groups = new Map<string, AlertFileRow[]>();
+    for (const row of rows) {
+      if (!isDatedDocumentCategory(kind, row.category)) continue;
+      const key = `${row.entityId}:${row.category}`;
+      const group = groups.get(key);
+      if (group) group.push(row);
+      else groups.set(key, [row]);
+    }
+    const out: AlertCandidate[] = [];
+    for (const group of groups.values()) {
+      const eff = effectiveDocument(group);
+      if (!eff || eff.expiresAt.getTime() > cutoff.getTime()) continue;
+      const docType = AlertDocTypeSchema.safeParse(`${kind}.${eff.category}`);
+      // A category without an alert docType has no date rule — never here.
+      if (!docType.success) continue;
+      out.push({
+        docType: docType.data,
+        kind,
+        entityId: eff.entityId,
+        entityLabel: eff.entityLabel,
+        entitySideNumber: eff.entitySideNumber,
+        expiry: eff.expiresAt,
+        carrierId: eff.carrierId,
+        carrierName: eff.carrierName,
+        attachmentId: eff.attachmentId,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Maps a candidate into an alert item, or `null` when the document is
+   * outside the surfaced window (shouldn't happen given the cutoff filters,
+   * but the classifier is the single authority on "is this an alert").
+   */
+  private _toItem(c: AlertCandidate, now: Date): AlertItem | null {
+    const days = daysToExpiry(c.expiry, now);
     const severity = classifyDocumentAlert(days);
     if (!severity) return null;
     return {
-      id: `${provider.docType}:${row.entityId}`,
-      docType: provider.docType,
-      category: provider.category,
+      id: `${c.docType}:${c.entityId}`,
+      docType: c.docType,
+      category: c.kind,
       severity,
       daysToExpiry: days,
-      expiryDate: isoDate(row.expiry),
-      entityLabel: row.entityLabel,
-      entityKind: provider.entityKind,
-      entityId: row.entityId,
-      carrierId: row.carrierId,
-      carrierName: row.carrierName,
+      expiryDate: isoDate(c.expiry),
+      entityLabel: c.entityLabel,
+      entitySideNumber: c.entitySideNumber,
+      entityKind: c.kind,
+      entityId: c.entityId,
+      carrierId: c.carrierId,
+      carrierName: c.carrierName,
+      attachmentId: c.attachmentId,
     };
   }
 
@@ -178,6 +262,20 @@ export class AlertsService {
 }
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+function fieldCandidate(s: FieldSource, row: AlertSourceRow): AlertCandidate {
+  return {
+    docType: s.docType,
+    kind: s.kind,
+    entityId: row.entityId,
+    entityLabel: row.entityLabel,
+    entitySideNumber: row.entitySideNumber,
+    expiry: row.expiry,
+    carrierId: row.carrierId,
+    carrierName: row.carrierName,
+    attachmentId: null,
+  };
+}
 
 /** Sort key: most-urgent severity first, then soonest expiry, then label. */
 function compareItems(a: AlertItem, b: AlertItem): number {

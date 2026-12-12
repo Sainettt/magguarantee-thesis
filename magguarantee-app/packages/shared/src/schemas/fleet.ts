@@ -24,6 +24,7 @@ import { z } from 'zod';
 
 import { AdrClassSchema, IsoDateSchema, IsoDateTimeSchema, UuidSchema } from './common';
 import { DriverLanguageSchema, DriverNationalitySchema } from './drivers';
+import { GpsDeviceRefSchema } from './gps-devices';
 import { VehicleDispatchTeamSchema } from './teams';
 import {
   EuroNormSchema,
@@ -45,10 +46,15 @@ import {
  * field is non-sensitive and the carrier owns its own fleet.
  *
  * HARD EXCLUSION (§6.4.2): NEVER add `rateDe`/`rateUe`/`rateExport`/
- * `rateImport` — planista/dyspozytor must not see pricing. `gpsMobilePhone`
- * keeps its exact (misnamed) field name — it is the GPS tracker device ID,
- * NOT a phone number (docs/19-known-quirks.md #2). `lastDroveAt` is
- * display-only here (#11).
+ * `rateImport` (nor `ratesPlusTolls`) — the slim row carries no pricing for
+ * anyone (the dyspozytor must not see it; the planista reads the rates on the
+ * vehicle card since 2026-06-26). `pendingFields` may name the rate keys
+ * (docs/36 decision 15) — the api strips them for a viewer without
+ * `vehicles.rates.read` (`withoutRatePendingKeys`). `gpsDevice` is the
+ * mounted GPS tracker (registry «Urządzenia GPS», docs/31 stage 10) — its
+ * number is `gpsDevice.number`; the derived copy of the old, misnamed vehicle
+ * column (docs/19 #2) was dropped in stage 12. `lastDroveAt` is display-only
+ * here (#11).
  */
 export const VehicleListItemSchema = z.object({
   id: UuidSchema,
@@ -59,11 +65,8 @@ export const VehicleListItemSchema = z.object({
   // ── Phase 6.4 additive fields (§6.4.2) ──
   euro: EuroNormSchema,
   certificateL: z.boolean(),
-  /**
-   * GPS tracker device ID (misnamed column — quirk #2). NOT a phone number.
-   * Nullable again since 2026-07 (not every vehicle carries a GPS device).
-   */
-  gpsMobilePhone: z.string().nullable(),
+  /** The GPS device mounted in the vehicle (docs/31 stage 10); `null` = none. */
+  gpsDevice: GpsDeviceRefSchema.nullable(),
   fuelCard: z.boolean(),
   agreement: z.boolean().nullable(),
   adr: z.boolean(),
@@ -71,8 +74,8 @@ export const VehicleListItemSchema = z.object({
   adrClasses: z.array(AdrClassSchema),
   wasteAllowed: z.boolean(),
   wasteCountries: z.array(WasteCountrySchema),
-  cabotageDe: z.boolean(),
-  cabotageFr: z.boolean(),
+  // `cabotageDe` / `cabotageFr` removed 2026-10-29 — kabotaż DE is a carrier
+  // flag now (`CarrierDto.cabotageDe`), FR was dropped (docs/30 §3 row 6).
   gb: z.boolean().nullable(),
   it: z.boolean().nullable(),
   fr: z.boolean().nullable(),
@@ -80,12 +83,22 @@ export const VehicleListItemSchema = z.object({
   fuelCardBlocked: z.boolean(),
   /** DERIVED — agreement=true but porozumienie scan missing (SOFT). */
   agreementScanMissing: z.boolean(),
+  /**
+   * DERIVED (2026-11-13, stage A) — «czeka na przypisanie»: no planista OR no
+   * team (an inactive team does not count). Same value as
+   * `VehicleDto.awaitingAssignment`; such a vehicle cannot get a wyjazd (422
+   * `VEHICLE_AWAITING_ASSIGNMENT`). On `/fleet/my` the carrier gets
+   * `dispatchTeam: null` for such a vehicle — which of the two is missing is
+   * not disclosed to him.
+   */
+  awaitingAssignment: z.boolean(),
   /** Display-only (quirk #11). ISO datetime; null when never reported. */
   lastDroveAt: IsoDateTimeSchema.nullable(),
   /**
    * DERIVED — the delegation-driven lifecycle status (per-row fleet badge).
    * Computed server-side from `active` + active-delegation existence + the idle
-   * anchor `max(actualReturnAt over zjechał) ?? createdAt`. Same value/semantics
+   * anchor `max(actualReturnAt over zjechał)` (none yet → `bez_wyjazdu`, no
+   * clock — 2026-11-12). Same value/semantics
    * as the full `VehicleDto.lifecycleStatus`.
    */
   lifecycleStatus: VehicleLifecycleStatusSchema,
@@ -102,6 +115,18 @@ export const VehicleListItemSchema = z.object({
    * assigned to a team. Same shape as the full `VehicleDto.dispatchTeam`.
    */
   dispatchTeam: VehicleDispatchTeamSchema.nullable(),
+  /**
+   * Same as `VehicleDto.pendingFields` («Do uzupełnienia», docs/36) — the rate
+   * keys only for a viewer with `vehicles.rates.read` (decision 15).
+   */
+  pendingFields: z.array(z.string()).default([]),
+  /**
+   * Same as `VehicleDto.departureBlocked` (docs/37 decision 7) — the vehicle
+   * holds a «Do uzupełnienia» mark, so no NEW wyjazd can take it (422
+   * `DELEGATION_RECORD_UNAVAILABLE`). Derived from the FULL marks, so the
+   * carrier gets it while his `pendingFields` is `[]`.
+   */
+  departureBlocked: z.boolean(),
 });
 export type VehicleListItem = z.infer<typeof VehicleListItemSchema>;
 
@@ -122,6 +147,10 @@ export const DriverListItemSchema = z.object({
   adr: z.boolean(),
   adrClasses: z.array(AdrClassSchema),
   notes: z.string().nullable(),
+  /** Same as `DriverDto.pendingFields` («Do uzupełnienia», docs/36). */
+  pendingFields: z.array(z.string()).default([]),
+  /** Same as `DriverDto.departureBlocked` (docs/37 decision 7). */
+  departureBlocked: z.boolean(),
 });
 export type DriverListItem = z.infer<typeof DriverListItemSchema>;
 
@@ -142,14 +171,21 @@ export const TrailerListItemSchema = z.object({
   innerWidth: z.number().nullable(),
   innerHeight: z.number().nullable(),
   capacity: z.number().nullable(),
-  sideClearanceCm: z.number().int(),
+  /** Boczny prześwit ładunkowy, METRES; no max (older rows may exceed 5 m). */
+  sideClearance: z.number(),
   liftingRoof: z.boolean(),
   slidingRoof: z.boolean(),
   edscha: z.boolean().nullable(),
   palletBox: z.boolean(),
   certXl: z.boolean().nullable(),
+  /** Same as `TrailerDto.certXlValid` (2026-11-23): «Jest, ważny» / «Jest, nieważny»; `null` under «Brak». */
+  certXlValid: z.boolean().nullable(),
   multilock: z.boolean().nullable(),
   notes: z.string().nullable(),
+  /** Same as `TrailerDto.pendingFields` («Do uzupełnienia», docs/36). */
+  pendingFields: z.array(z.string()).default([]),
+  /** Same as `TrailerDto.departureBlocked` (docs/37 decision 7). */
+  departureBlocked: z.boolean(),
 });
 export type TrailerListItem = z.infer<typeof TrailerListItemSchema>;
 
@@ -205,13 +241,15 @@ export type OpiekunFleetQuery = z.infer<typeof OpiekunFleetQuerySchema>;
  * Per-carrier vehicle classification — the delegation-driven lifecycle model
  * (Vehicle-status rework, Step A). Each LIVE vehicle is classified at read time
  * via `computeVehicleLifecycleStatus` (`@magguarantee/shared`) and counted into
- * exactly one of the five status buckets:
+ * exactly one of the six status buckets:
  *
  *  - `aktywne`     — active AND a non-terminal delegation (zgloszony/gotowy/
  *                    w_trasie) exists (the truck is working now).
+ *  - `bezWyjazdu`  — active, no active delegation and no zjechał yet (first
+ *                    wyjazd not completed; no idle clock — 2026-11-12).
  *  - `stojace`     — active, no active delegation, idle 0–14 CALENDAR days
  *                    (Europe/Warsaw) since the anchor
- *                    `max(actualReturnAt over zjechał) ?? Vehicle.createdAt`.
+ *                    `max(actualReturnAt over zjechał)`.
  *  - `nieaktywne`  — …idle 15–28 calendar days.
  *  - `doUsuniecia` — …idle ≥29 calendar days (overdue for removal review).
  *  - `wylaczone`   — `Vehicle.active=false` (manually deactivated; orthogonal
@@ -219,14 +257,16 @@ export type OpiekunFleetQuery = z.infer<typeof OpiekunFleetQuerySchema>;
  *  - `potencjalne` — `max(0, Carrier.numberOfVehicle ?? 0 − total)`. KREPTD
  *                    headroom; "potential" trucks the carrier could add
  *                    under their license (NOT a lifecycle bucket).
- *  - `total`       — `aktywne + stojace + nieaktywne + doUsuniecia + wylaczone`
- *                    (every registered, non-soft-deleted vehicle row).
+ *  - `total`       — `aktywne + bezWyjazdu + stojace + nieaktywne + doUsuniecia
+ *                    + wylaczone` (every registered, non-soft-deleted vehicle
+ *                    row).
  *
  * REPLACES the legacy 7-day `lastDroveAt` classification (jezdzace/stojace7d)
  * entirely — `vehicle_daily_km` no longer drives this aggregate.
  */
 export const OpiekunCarrierVehicleStatsSchema = z.object({
   aktywne: z.number().int().nonnegative(),
+  bezWyjazdu: z.number().int().nonnegative(),
   stojace: z.number().int().nonnegative(),
   nieaktywne: z.number().int().nonnegative(),
   doUsuniecia: z.number().int().nonnegative(),
@@ -246,18 +286,38 @@ export type OpiekunCarrierVehicleStats = z.infer<
  *  - `incompleteFleet` — the carrier is missing at least one of an active
  *    vehicle / trailer / driver. The carrier cannot register a delegation
  *    until the fleet is complete.
+ *  - `pendingData` — the carrier's OWN «braki danych» (docs/36 decisions 1,
+ *    12; narrowed by docs/37 decision 7, 2026-11-20): its own `pendingFields`
+ *    are non-empty, OR a mandatory company document is missing
+ *    (`CarrierDto.missingDocuments` non-empty — approved files only, an upload
+ *    awaiting approval keeps it). The carrier cannot register a delegation
+ *    (`CARRIER_NOT_READY`) until it is fixed — no grace period.
+ *  - `pendingFleet` — NON-BLOCKING (docs/37 decisions 7, 14): at least one of
+ *    its ACTIVE, non-soft-deleted vehicles / trailers / drivers has a
+ *    non-empty `pendingFields` (`CarrierDto.pendingFleet`). Only THAT record
+ *    cannot be taken into a new wyjazd (`DELEGATION_RECORD_UNAVAILABLE`); the
+ *    carrier stays ready. The opiekun still has something to fill in, so the
+ *    carrier counts in the «Opieka» sidebar counter (the card shows a calm
+ *    chip, not a warning).
+ * A wniosek / reklamacja is judged per TRIP (docs/36 decision 10,
+ * `CARRIER_DATA_INCOMPLETE`): the carrier's own marks and documents plus that
+ * trip's vehicle / trailer / driver. Staff only: the carrier never sees the
+ * reasons (decision 11).
  *
  * The `adrDocMissing` reason was REMOVED (2026-07): the carrier-level ADR
  * document is no longer a concept, so readiness no longer depends on ADR at
- * all — `ready` is now simply "the fleet is complete". `incompleteFleet` is
- * therefore the only attention reason the opiekun can see. The enum is kept
- * (rather than collapsing to a literal) to stay extensible.
+ * all. `ready` = the fleet is complete AND no `pendingData`; `pendingFleet`
+ * never makes it false. Any combination of the three reasons may be present.
  *
  * Unlike the carrier-facing eligibility flag (`canCreateDelegation`), the
  * opiekun DOES see the breakdown so they can chase the missing items. An
  * empty array means nothing requires attention (the carrier is ready).
  */
-export const CarrierAttentionReasonSchema = z.enum(['incompleteFleet']);
+export const CarrierAttentionReasonSchema = z.enum([
+  'incompleteFleet',
+  'pendingData',
+  'pendingFleet',
+]);
 export type CarrierAttentionReason = z.infer<
   typeof CarrierAttentionReasonSchema
 >;
@@ -348,12 +408,15 @@ export type OpiekunFleetResponse = z.infer<typeof OpiekunFleetResponseSchema>;
  * `lastDroveAt` split (`autaJezdzace`/`autaStojace7dni`) — `vehicle_daily_km` no
  * longer drives these counters.
  *
- *  - `liczbaAut`       — total vehicles assigned to this dyspozytor's TEAM
- *                        (`Vehicle.dispatchTeamId === user.teamId`; Phase 11) /
- *                        this planista's `plannerId`. A dyspozytor with NO team
- *                        sees an empty fleet.
+ *  - `liczbaAut`       — total vehicles assigned to this dyspozytor's TEAMS
+ *                        (`Vehicle.dispatchTeamId ∈ user.teamIds`; Phase 11,
+ *                        several teams since T3) / this planista's
+ *                        `plannerId`. A dyspozytor with NO team sees an empty
+ *                        fleet.
  *  - `aktywne`         — active AND a non-terminal delegation (zgloszony/gotowy/
  *                        w_trasie) exists.
+ *  - `bezWyjazdu`      — active, no active delegation, no zjechał yet (no idle
+ *                        clock — 2026-11-12).
  *  - `stojace`         — active, no active delegation, idle 0–14 calendar days.
  *  - `nieaktywne`      — …idle 15–28 calendar days.
  *  - `doUsuniecia`     — …idle ≥29 calendar days.
@@ -361,12 +424,13 @@ export type OpiekunFleetResponse = z.infer<typeof OpiekunFleetResponseSchema>;
  *  - `liczbaKierowcow` — drivers of the in-scope carriers.
  *  - `liczbaNaczep`    — trailers of the in-scope carriers.
  *
- * Invariant: `aktywne + stojace + nieaktywne + doUsuniecia + wylaczone ===
- * liczbaAut`.
+ * Invariant: `aktywne + bezWyjazdu + stojace + nieaktywne + doUsuniecia +
+ * wylaczone === liczbaAut`.
  */
 export const DyspozytorFleetStatsSchema = z.object({
   liczbaAut: z.number().int().nonnegative(),
   aktywne: z.number().int().nonnegative(),
+  bezWyjazdu: z.number().int().nonnegative(),
   stojace: z.number().int().nonnegative(),
   nieaktywne: z.number().int().nonnegative(),
   doUsuniecia: z.number().int().nonnegative(),
@@ -383,15 +447,18 @@ export type DyspozytorFleetStats = z.infer<typeof DyspozytorFleetStatsSchema>;
  * the legacy "stojące > 7 dni" list.
  *
  *  - `plateNumber` — vehicle registration.
+ *  - `sideNumber` — `Vehicle.sideNumber` (2026-11-05, docs/32), `null` when
+ *    unset; the row label is `formatVehicleLabel` (side number first).
  *  - `carrierLogin` — owning carrier's login.
  *  - `status` — `nieaktywna` | `do_usuniecia` (the reason it surfaced).
  *  - `daysSinceReturn` — CALENDAR days since the idle anchor
- *    (`max(actualReturnAt over zjechał) ?? createdAt`); the value the panel
+ *    (`max(actualReturnAt over zjechał)`); the value the panel
  *    sorts/annotates by (replaces the legacy `daysIdle`).
  *  - `plannerName` — the vehicle's planner display name, or `null`.
  */
 export const DyspozytorStojacyItemSchema = z.object({
   plateNumber: z.string(),
+  sideNumber: z.string().nullable(),
   carrierLogin: z.string(),
   status: VehicleLifecycleStatusSchema,
   daysSinceReturn: z.number().int().nonnegative(),
@@ -406,8 +473,8 @@ export type DyspozytorStojacyItem = z.infer<typeof DyspozytorStojacyItemSchema>;
  * same slim item shapes as `/fleet/my` and `/fleet/planista`; `stats` and
  * `stojaceList` are the dyspozytor-specific extras.
  *
- * Scope is server-side: the API filters vehicles to the dyspozytor's TEAM
- * (`Vehicle.dispatchTeamId === user.teamId`; Phase 11) and derives
+ * Scope is server-side: the API filters vehicles to the dyspozytor's TEAMS
+ * (`Vehicle.dispatchTeamId ∈ user.teamIds`; Phase 11, T3) and derives
  * drivers/trailers from the owning carriers — there is no client filter param
  * (matching the delegations scope, which is also JWT-driven). A dyspozytor
  * with NO team gets an empty fleet (explicit empty set, never "all").

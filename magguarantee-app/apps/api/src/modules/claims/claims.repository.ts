@@ -4,6 +4,7 @@ import { ClaimStatus as PrismaClaimStatus } from '@magguarantee/database';
 import type {
   ClaimAttachmentCategory,
   ClaimAutoRecalcState,
+  ClaimListSort,
   ClaimStatus,
   DelegationStatus,
   KmCalcBreakdown,
@@ -18,7 +19,7 @@ import { PrismaService } from '../prisma/prisma.service';
  * Decimals are surfaced as `number` here (NOT NULL post-phase3_blocks);
  * `orderNumber` and `orderDate` stay nullable per Revert #1.
  * Joins are flattened to mini-reference shapes that match the wire DTOs
- * (`{id, login, name}` / `{id, plateNumber}`).
+ * (`{id, login, name}` / `{id, plateNumber, sideNumber}`).
  */
 export interface ClaimRow {
   id: string;
@@ -26,9 +27,17 @@ export interface ClaimRow {
 
   carrierId: string;
   carrier: { id: string; login: string; name: string | null } | null;
+  /**
+   * docs/39 §4.10 — the claim's carrier is archived (`Carrier.deletedAt`
+   * set; read through the nested, unfiltered `carrier` relation). Optional so
+   * hand-built rows read as «not archived».
+   */
+  carrierArchived?: boolean;
 
   vehicleId: string | null;
-  vehicle: { id: string; plateNumber: string } | null;
+  // `sideNumber` is LIVE from the vehicle (docs/32) — the legal plate is the
+  // snapshot below.
+  vehicle: { id: string; plateNumber: string; sideNumber: string | null } | null;
   vehiclePlateSnapshot: string;
 
   dateStart: Date;
@@ -50,6 +59,15 @@ export interface ClaimRow {
   statusChangedAt: Date | null;
   decidedById: string | null;
   decidedBy: { id: string; login: string; name: string | null } | null;
+  /**
+   * docs/42 stage 2 (docs/14 §27.8) — the FIRST wniosek decision: when the
+   * claim first left NA_WERYFIKACJI / OCZEKUJE_NA_AUTORYZACJE for
+   * ZAAKCEPTOWANO / ODRZUCONO, and whether it left from
+   * OCZEKUJE_NA_AUTORYZACJE (the «Autoryzacja» step). Written once by the
+   * PATCH decision; a reklamacja never touches them.
+   */
+  decidedAt: Date | null;
+  decidedFromAuthorization: boolean;
 
   /**
    * Verification checkpoint (pracownik «Zapisz weryfikację»). `verifiedAt` is
@@ -62,7 +80,13 @@ export interface ClaimRow {
   verifiedById: string | null;
   verifiedBy: { id: string; login: string; name: string | null } | null;
 
+  /** The carrier's note from submit. Staff never write it (UWAGI #4). */
   comment: string | null;
+  /**
+   * The verifier's wniosek-decision text: optional on ZAAKCEPTOWANO, required
+   * on ODRZUCONO. Fed by the PATCH wire field `comment` (UWAGI #4).
+   */
+  decisionComment: string | null;
   /** Nullable per Revert #1 — set only on transition to ZAAKCEPTOWANO. */
   orderNumber: string | null;
   orderDate: Date | null;
@@ -179,6 +203,14 @@ export interface ClaimRow {
    */
   delegationStatus: DelegationStatus | null;
   /**
+   * docs/33 §4.4 — the linked wyjazd's break snapshots (`@db.Date`, UTC
+   * midnight), taken when it went `w_trasie`: anchor and last day of the break.
+   * Both `null` without a linked wyjazd, without an anchor, or for a wyjazd
+   * that departed before docs/33. Feed the staff-only `ClaimDto.delegationBreak`.
+   */
+  delegationBreakAnchorAt: Date | null;
+  delegationBreakDeadlineAt: Date | null;
+  /**
    * `true` once a pracownik PATCHed `dateStart`/`dateEnd` — the boundary that
    * disables the delegation auto-recalc.
    */
@@ -199,21 +231,26 @@ export interface ClaimRow {
 export interface ClaimListFilters {
   status?: ClaimStatus;
   carrierId?: string;
-  /**
-   * Server-injected opiekun scope — matches claims whose carrier is supervised
-   * by this opiekun (`Claim.carrier.opiekunId === …`). Set ONLY by
-   * `ClaimsService._scopeListFilters` for the opiekun role; never client-driven.
-   */
-  carrierOpiekunId?: string;
   vehicleId?: string;
   /** ISO date `YYYY-MM-DD` — match claims whose `dateStart` ≥ from. */
   from?: string;
   /** ISO date `YYYY-MM-DD` — match claims whose `dateEnd` ≤ to. */
   to?: string;
   q?: string;
+  /**
+   * docs/42 stage 2 — `createdAt` direction (`id` tiebreak in the same
+   * direction). Absent = `newest` (the order every list had before).
+   */
+  sort?: ClaimListSort;
   /** Cursor is the previous page tail's `id` (UUID). */
   cursor?: string;
   limit: number;
+}
+
+/** {@link ClaimsRepository.summary} — counts and EUR sums (numbers). */
+export interface ClaimsSummaryRow {
+  pending: { count: number; sumEur: number; awaitingAuthorizationCount: number };
+  accepted: { count: number; sumEur: number };
 }
 
 export interface CreateClaimData {
@@ -301,6 +338,13 @@ export interface UpdateClaimData {
   statusChangedAt?: Date | null;
   statusBeforeReklamacja?: ClaimStatus | null;
   decidedById?: string | null;
+  /**
+   * docs/42 stage 2 — the first decision stamp. Written ONLY by
+   * `ClaimsService._buildUpdatePatch` on the first ZAAKCEPTOWANO / ODRZUCONO
+   * (same `Date` instance as `statusChangedAt`); omitted on every other write.
+   */
+  decidedAt?: Date;
+  decidedFromAuthorization?: boolean;
 
   /**
    * Verification checkpoint stamp. Set by `ClaimsService.verifyClaim` (the
@@ -386,7 +430,13 @@ export interface UpdateClaimData {
   breakdown?: KmCalcBreakdown;
 
   // ── decision payload (Phase 4) ──
+  /**
+   * The carrier's submit note. No staff path sets it any more (UWAGI #4); the
+   * key stays so the type keeps describing the column.
+   */
   comment?: string | null;
+  /** Verifier's ZAAKCEPTOWANO / ODRZUCONO justification (UWAGI #4). */
+  decisionComment?: string | null;
   orderNumber?: string | null;
   orderDate?: Date | null;
   amountApproved?: number | null;
@@ -467,12 +517,6 @@ export class ClaimsRepository {
     const where: Record<string, unknown> = {};
     if (filters.status) where.status = filters.status;
     if (filters.carrierId) where.carrierId = filters.carrierId;
-    // Opiekun scope: filter through the carrier relation. Combines with an
-    // explicit `carrierId` (an opiekun narrowing to one of THEIR carriers) via
-    // plain AND — a foreign `carrierId` is already rejected 403 in the service.
-    if (filters.carrierOpiekunId) {
-      where.carrier = { opiekunId: filters.carrierOpiekunId };
-    }
     if (filters.vehicleId) where.vehicleId = filters.vehicleId;
     if (filters.from) where.dateStart = { gte: new Date(filters.from) };
     if (filters.to) {
@@ -484,19 +528,96 @@ export class ClaimsRepository {
       where.OR = [
         { nrZgl: { contains: q, mode: 'insensitive' } },
         { vehiclePlateSnapshot: { contains: q, mode: 'insensitive' } },
+        // 2026-11-05 (docs/32) — the side number too, read LIVE from the
+        // linked vehicle (there is no snapshot of it); a claim whose vehicle is
+        // gone simply does not match on it.
+        { vehicle: { sideNumber: { contains: q, mode: 'insensitive' } } },
         { orderNumber: { contains: q, mode: 'insensitive' } },
       ];
     }
+    // docs/42 stage 2 — `newest` (default) keeps the old order byte-identical;
+    // the `id` tiebreak only orders rows sharing a `createdAt`, so the id
+    // cursor stays stable in both directions.
+    const direction = filters.sort === 'oldest' ? 'asc' : 'desc';
     const rows = await this.prisma.tx.claim.findMany({
       where,
       include: this.includeShape(),
-      orderBy: { createdAt: 'desc' },
+      orderBy:
+        filters.sort === undefined
+          ? { createdAt: 'desc' }
+          : [{ createdAt: direction }, { id: direction }],
       take: filters.limit + 1,
       ...(filters.cursor
         ? { skip: 1, cursor: { id: filters.cursor } }
         : {}),
     });
     return rows.map((r) => this.flatten(r));
+  }
+
+  /**
+   * docs/42 stage 2 (docs/14 §27.7.1) — the «Wnioski» summary tiles, over the
+   * same row set as {@link list}: live wnioski (`deletedAt: null` is EXPLICIT —
+   * the soft-delete extension does not filter `groupBy` / `aggregate`),
+   * narrowed to `scope.carrierId` when the caller's list scope pins one.
+   *
+   * - pending: NA_WERYFIKACJI + OCZEKUJE_NA_AUTORYZACJE, Σ `paymentEur`;
+   * - accepted: first decided (`decidedAt`) inside `[window.start,
+   *   window.end)` and still accepted — ZAAKCEPTOWANO, or REKLAMACJA filed
+   *   against an accepted wniosek — Σ `amountApproved`.
+   */
+  async summary(
+    scope: { carrierId?: string },
+    window: { start: Date; end: Date },
+  ): Promise<ClaimsSummaryRow> {
+    const base = {
+      deletedAt: null,
+      ...(scope.carrierId ? { carrierId: scope.carrierId } : {}),
+    };
+    const [pendingGroups, accepted] = await Promise.all([
+      this.prisma.tx.claim.groupBy({
+        by: ['status'],
+        where: {
+          ...base,
+          status: {
+            in: [PrismaClaimStatus.NA_WERYFIKACJI, PrismaClaimStatus.OCZEKUJE_NA_AUTORYZACJE],
+          },
+        },
+        _count: { _all: true },
+        _sum: { paymentEur: true },
+      }),
+      this.prisma.tx.claim.aggregate({
+        where: {
+          ...base,
+          decidedAt: { gte: window.start, lt: window.end },
+          OR: [
+            { status: PrismaClaimStatus.ZAAKCEPTOWANO },
+            {
+              status: PrismaClaimStatus.REKLAMACJA,
+              statusBeforeReklamacja: PrismaClaimStatus.ZAAKCEPTOWANO,
+            },
+          ],
+        },
+        _count: { _all: true },
+        _sum: { amountApproved: true },
+      }),
+    ]);
+    const pending = { count: 0, sumEur: 0, awaitingAuthorizationCount: 0 };
+    for (const g of pendingGroups) {
+      pending.count += g._count._all;
+      pending.sumEur += decimalToNumber(g._sum.paymentEur) ?? 0;
+      if (g.status === PrismaClaimStatus.OCZEKUJE_NA_AUTORYZACJE) {
+        pending.awaitingAuthorizationCount += g._count._all;
+      }
+    }
+    // Two Decimal sums added as floats — back to whole cents.
+    pending.sumEur = Math.round(pending.sumEur * 100) / 100;
+    return {
+      pending,
+      accepted: {
+        count: accepted._count._all,
+        sumEur: decimalToNumber(accepted._sum.amountApproved) ?? 0,
+      },
+    };
   }
 
   /**
@@ -530,6 +651,9 @@ export class ClaimsRepository {
         status: data.status,
         statusChangedAt: data.statusChangedAt,
         comment: data.comment,
+        // A fresh wniosek has no decision. Deliberately not part of
+        // `CreateClaimData`, so the carrier submit cannot set it.
+        decisionComment: null,
         orderNumber: data.orderNumber,
         orderDate: data.orderDate,
         // Both columns receive the same numeric value at submit (Prisma coerces
@@ -611,6 +735,8 @@ export class ClaimsRepository {
     set('statusChangedAt');
     set('statusBeforeReklamacja');
     set('decidedById');
+    set('decidedAt');
+    set('decidedFromAuthorization');
     set('verifiedAt');
     set('verifiedById');
     set('approverGateRequired');
@@ -637,6 +763,7 @@ export class ClaimsRepository {
     set('paymentEur');
     set('ratePerKmEffective');
     set('comment');
+    set('decisionComment');
     set('orderNumber');
     set('orderDate');
     set('amountApproved');
@@ -653,10 +780,14 @@ export class ClaimsRepository {
       carrier: {
         select: {
           id: true,
+          // docs/39 §4.10 — `carrierArchived` (the «Archiwum» badge).
+          deletedAt: true,
           user: { select: { login: true, name: true } },
         },
       },
-      vehicle: { select: { id: true, plateNumber: true } },
+      // `sideNumber` — the secondary half of the tractor's label (after the
+      // plate, 2026-11-19), read live (docs/32).
+      vehicle: { select: { id: true, plateNumber: true, sideNumber: true } },
       // Embed the linked outing's plan/fakt return AND plan/fakt departure so
       // the pracownik ClaimModal + the Approver confirmation email render them
       // without a separate `GET /delegations/:id` (role-gated).
@@ -667,6 +798,9 @@ export class ClaimsRepository {
           actualDepartureAt: true,
           plannedReturnAt: true,
           actualReturnAt: true,
+          // docs/33 §4.4 — break snapshots for the staff `delegationBreak`.
+          breakAnchorAt: true,
+          breakDeadlineAt: true,
         },
       },
       decidedBy: { select: { id: true, login: true, name: true } },
@@ -700,6 +834,7 @@ export class ClaimsRepository {
             name: row.carrier.user.name,
           }
         : null,
+      carrierArchived: (row.carrier?.deletedAt ?? null) !== null,
       vehicleId: row.vehicleId,
       vehicle: row.vehicle ?? null,
       vehiclePlateSnapshot: row.vehiclePlateSnapshot,
@@ -722,10 +857,15 @@ export class ClaimsRepository {
       statusChangedAt: row.statusChangedAt,
       decidedById: row.decidedById,
       decidedBy: row.decidedBy ?? null,
+      decidedAt: row.decidedAt ?? null,
+      decidedFromAuthorization: row.decidedFromAuthorization ?? false,
       verifiedAt: row.verifiedAt,
       verifiedById: row.verifiedById,
       verifiedBy: row.verifiedBy ?? null,
       comment: row.comment,
+      // `?? null`: defensive sentinel for the soft-delete extension's widened
+      // inferred type (mirrors the reklamacja columns below).
+      decisionComment: row.decisionComment ?? null,
       orderNumber: row.orderNumber,
       orderDate: row.orderDate,
       amountApproved: decimalToNumber(row.amountApproved),
@@ -778,6 +918,8 @@ export class ClaimsRepository {
       delegationPlannedReturnAt: row.delegation?.plannedReturnAt ?? null,
       delegationActualReturnAt: row.delegation?.actualReturnAt ?? null,
       delegationStatus: row.delegation?.status ?? null,
+      delegationBreakAnchorAt: row.delegation?.breakAnchorAt ?? null,
+      delegationBreakDeadlineAt: row.delegation?.breakDeadlineAt ?? null,
       periodAdjustedByVerifier: row.periodAdjustedByVerifier,
       // Prisma enum default is `none`; the `?? 'none'` is a defensive sentinel
       // for the soft-delete extension's widened inferred type.
@@ -797,10 +939,12 @@ interface ClaimPrismaShape {
   carrierId: string;
   carrier?: {
     id: string;
+    // Optional: a narrower include / a test double reads as «not archived».
+    deletedAt?: Date | null;
     user: { login: string; name: string | null };
   } | null;
   vehicleId: string | null;
-  vehicle?: { id: string; plateNumber: string } | null;
+  vehicle?: { id: string; plateNumber: string; sideNumber: string | null } | null;
   vehiclePlateSnapshot: string;
   dateStart: Date;
   dateEnd: Date;
@@ -818,10 +962,13 @@ interface ClaimPrismaShape {
   statusChangedAt: Date | null;
   decidedById: string | null;
   decidedBy?: { id: string; login: string; name: string | null } | null;
+  decidedAt?: Date | null;
+  decidedFromAuthorization?: boolean;
   verifiedAt: Date | null;
   verifiedById: string | null;
   verifiedBy?: { id: string; login: string; name: string | null } | null;
   comment: string | null;
+  decisionComment?: string | null;
   orderNumber: string | null;
   orderDate: Date | null;
   amountApproved: { toNumber(): number } | number | null;
@@ -864,6 +1011,8 @@ interface ClaimPrismaShape {
     actualDepartureAt: Date | null;
     plannedReturnAt: Date | null;
     actualReturnAt: Date | null;
+    breakAnchorAt?: Date | null;
+    breakDeadlineAt?: Date | null;
   } | null;
   periodAdjustedByVerifier: boolean;
   autoRecalcState: ClaimAutoRecalcState | null;
@@ -932,6 +1081,8 @@ function hydrateBreakdown(raw: unknown): KmCalcBreakdown | null {
   const obj = raw as Partial<KmCalcBreakdown> & {
     totalDays?: number;
     rawTotalDays?: number;
+    daysActive?: number;
+    daysTotal?: number;
   };
   const totalDays = typeof obj.totalDays === 'number' ? obj.totalDays : 0;
   const rawTotalDays =
@@ -942,5 +1093,14 @@ function hydrateBreakdown(raw: unknown): KmCalcBreakdown | null {
     // Legacy rows predate the boundary-day fields — default to null.
     firstDay: obj.firstDay ?? null,
     lastDay: obj.lastDay ?? null,
+    // Settlement fields (feature «wyłączane limity gwarancji», 2026-09-20).
+    // Rows written before it had every period active by construction, so both
+    // day counters collapse to `totalDays`. `mileageEffective` and
+    // `mileageSource` are deliberately NOT backfilled (they ride along in the
+    // spread above when present): an absent `mileageEffective` makes the UI
+    // render `claim.mileage`, an absent `mileageSource` means `'declared'`
+    // (same contract as `KmCalcBreakdownSchema`'s transform).
+    daysActive: typeof obj.daysActive === 'number' ? obj.daysActive : totalDays,
+    daysTotal: typeof obj.daysTotal === 'number' ? obj.daysTotal : totalDays,
   };
 }

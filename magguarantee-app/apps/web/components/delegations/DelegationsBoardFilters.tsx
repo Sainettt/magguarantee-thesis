@@ -4,7 +4,8 @@
 // boards (docs/14-design-system.md §7, Phase 6.3 read-only panel pattern).
 //
 // Two controls, both lifted to the parent:
-//   • status   — <Select> over the four DelegationStatus values + "all",
+//   • status   — <SearchSelect> over the five DelegationStatus values; "all"
+//                is a pinned row with `value=""` (docs/41 stage 5c, SS3),
 //   • history  — a checkbox that drives `includeHistory`. Off (default) the
 //                board shows only the ACTIVE statuses (zgloszony + w_trasie);
 //                on, the API widens to all statuses incl. zjechal/anulowany.
@@ -13,10 +14,11 @@
 // honours the explicit status regardless of `includeHistory`).
 
 import { useTranslations } from 'next-intl';
+import { useMemo } from 'react';
 import type { DelegationStatus } from '@magguarantee/shared';
 
 import { Checkbox } from '@/components/ui/Checkbox';
-import { Select } from '@/components/ui/Select';
+import { SearchSelect, type SearchSelectOption } from '@/components/ui/SearchSelect';
 
 // §7.10.1 — 5-status lifecycle; `gotowy` slots between `zgloszony` and
 // `w_trasie` in the status filter.
@@ -46,22 +48,26 @@ export function DelegationsBoardFilters({
 }: Props) {
   const t = useTranslations(`${namespace}.filters`);
   const tStatus = useTranslations('carrier.delegations.status');
+  const statusOptions = useMemo<SearchSelectOption[]>(
+    () => [
+      { value: '', label: t('allStatuses'), pinned: true },
+      ...STATUSES.map((s) => ({ value: s, label: tStatus(s) })),
+    ],
+    [t, tStatus],
+  );
 
   return (
     <div className="flex flex-wrap items-center gap-3 mb-4 p-3 border border-border bg-input rounded-lg">
-      <Select
+      <SearchSelect
+        // One board per page (eksport / weryfikator); the namespace keeps the
+        // id apart should two ever meet.
+        id={`${namespace.replace(/\./g, '-')}-status-filter`}
+        ariaLabel={t('status')}
         className="h-10 sm:max-w-[12rem] flex-1 min-w-[160px]"
         value={status}
-        onChange={(e) => onStatusChange(e.target.value as DelegationStatus | '')}
-        aria-label={t('status')}
-      >
-        <option value="">{t('allStatuses')}</option>
-        {STATUSES.map((s) => (
-          <option key={s} value={s}>
-            {tStatus(s)}
-          </option>
-        ))}
-      </Select>
+        onChange={(next) => onStatusChange(next as DelegationStatus | '')}
+        options={statusOptions}
+      />
 
       <label className="flex items-center gap-2 text-sm text-text cursor-pointer select-none">
         <Checkbox

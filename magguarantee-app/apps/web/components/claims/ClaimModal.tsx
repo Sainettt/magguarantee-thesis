@@ -17,9 +17,15 @@
 // Body order (locked by §6.5.2, top→bottom):
 //   ① DANE WNIOSKU / DANE PO WERYFIKACJI — 6 fact pairs (§6.5.3)
 //   ② DOPŁATA — locked/computed, live recalc INDEPENDENT of decyzja (§6.5.4)
+//   ②a NOTATKI — who wrote what (UWAGI #4): «Komentarz przewoźnika» (the
+//      carrier's submit note) + myfloat's «Uzasadnienie decyzji» / «Powód
+//      odrzucenia», each tagged with its author. Omitted when both are empty.
 //   ②b APPROVER-GATE — automatic over-threshold authorization block (§6.5.7),
 //      rendered only while the claim sits in `OCZEKUJE_NA_AUTORYZACJE`.
-//   ③ DECYZJA — targetStatus select + conditional fields (§6.5.5), at bottom
+//   ③ DECYZJA — targetStatus select + conditional fields (§6.5.5), at bottom.
+//      On a mixed period with gaps on the km board, the amber «brak danych»
+//      notice sits first inside it and `ZAAKCEPTOWANO` is not offered
+//      (docs/14 §16.5.6, docs/20 §0⁵).
 //   ④ Secondary Historia sub-panel (§6.5.7) — single section, omitted if empty.
 //
 // Authorization is ENTIRELY automatic (этап 4/5.1): the backend routes a claim
@@ -38,16 +44,19 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   BadgeCheck,
+  CalendarX,
   Download,
+  Eye,
   Gavel,
   Loader2,
   Lock,
   Pencil,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Truck,
 } from 'lucide-react';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import {
   useCallback,
   useEffect,
@@ -59,31 +68,43 @@ import {
 import {
   Controller,
   useForm,
+  useFormState,
+  useWatch,
   type FieldErrors,
   type Resolver,
+  type ResolverResult,
   type SubmitHandler,
   type UseFormReturn,
 } from 'react-hook-form';
 import { toast } from 'sonner';
 import {
+  CLAIM_BOARD_CHANGED,
+  CLAIM_BOARD_INCOMPLETE,
   UpdateClaimSchema,
+  VerifyClaimSchema,
   getAuthThreshold,
+  formatVehicleLabel,
   isCompensationDue,
   resolveReklamacjaCap,
+  type ClaimBoardIdleDays,
+  type ClaimBoardSettlement,
   type ClaimDto,
   type ClaimStatus,
   type KmCalcBreakdown,
   type PreviewClaimDto,
-  type Role,
   type UpdateClaimDto,
   type VerifyClaimDto,
 } from '@magguarantee/shared';
 
 import { BreakdownTable } from '@/components/carrier/BreakdownTable';
 import { StatusBadge } from '@/components/carrier/StatusBadge';
+import { CarrierArchivedBadge } from '@/components/carriers/CarrierArchivedBadge';
 import { AutoRecalcBadge } from '@/components/claims/AutoRecalcBadge';
+import { DelegationBreakBlock } from '@/components/claims/DelegationBreakBlock';
 import { HoursReadout } from '@/components/claims/HoursReadout';
+import IdleDaysHint from '@/components/claims/IdleDaysHint';
 import { RecalcBadge } from '@/components/claims/RecalcBadge';
+import RecalcLimitsDialog from '@/components/claims/RecalcLimitsDialog';
 import { ReklamacjaResolutionChip } from '@/components/claims/ReklamacjaResolutionChip';
 import {
   deriveClaimPermissions,
@@ -104,13 +125,38 @@ import {
 } from '@/components/ui/FileUpload';
 import { Input } from '@/components/ui/Input';
 import { LockNotice } from '@/components/ui/LockNotice';
-import { Select } from '@/components/ui/Select';
+import { SearchSelect, type SearchSelectOption } from '@/components/ui/SearchSelect';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Textarea } from '@/components/ui/Textarea';
+import { VehicleLabel } from '@/components/vehicles/VehicleLabel';
 import { downloadAuthorizationConfirmation } from '@/lib/api/claims';
 import { ApiResponseError } from '@/lib/api/client';
+import type { Permission } from '@/lib/auth/permissions';
+import {
+  formatBoardDate,
+  isBoardIncomplete,
+  isBoardSettled,
+  isMissingDatesCollapsible,
+  missesLastDay,
+  sortMissingDates,
+  visibleMissingDates,
+} from '@/lib/claims/breakdownGuarantee';
+import { boardSumHintKm } from '@/lib/claims/boardSumHint';
+import { carrierNote, decisionNote } from '@/lib/claims/claimNotes';
+import { idleApplyState, selectIdleDays } from '@/lib/claims/idleDaysHint';
 import { verifierMovedAmount } from '@/lib/claims/money';
-import { formatDateFull, formatEur } from '@/lib/format/numbers';
+import {
+  selectAmountSource,
+  shortfallView,
+  type ShortfallView,
+} from '@/lib/claims/shortfall';
+import {
+  formatDateFull,
+  formatEur,
+  formatKm,
+  formatWallClockDate,
+} from '@/lib/format/numbers';
+import { useKmTextField } from '@/lib/hooks/useKmTextField';
 import {
   CLAIMS_KEY,
   useClaim,
@@ -137,6 +183,11 @@ interface FormValues {
   orderNumber: string;
   orderDate: string;
   amountApproved: number | undefined;
+  /**
+   * Wire field `comment`; the server maps it per branch (UWAGI #4, 2026-10-22):
+   * ZAAKCEPTOWANO / ODRZUCONO → `decisionComment`, REKLAMACJA_* →
+   * `reklamacjaResponse`. Never the carrier's own `claim.comment`.
+   */
   comment: string;
   /**
    * REKLAMACJA_ZAAKCEPTOWANO only — «Nr zlecenia» the uznana reklamacja is paid
@@ -159,11 +210,13 @@ interface ClaimModalProps {
    *  read-only roles the modal stays in `view` with no edit button. */
   canEdit?: boolean;
   /**
-   * The viewer's role. Passed EXPLICITLY (never inferred from `canEdit`, which
-   * collapses admin and pracownik into one boolean) because §6.5.13/§6.5.14
-   * gate whole sections on admin-vs-pracownik — see `deriveClaimPermissions`.
+   * The viewer's effective permissions (`usePermissions()`). Passed EXPLICITLY
+   * (never inferred from `canEdit`, which collapses admin and pracownik into
+   * one boolean) because §6.5.13/§6.5.14 gate whole sections on
+   * `claims.verify_pending_authorization` (admin) vs `claims.verify` — see
+   * `deriveClaimPermissions`.
    */
-  role?: Role;
+  permissions?: readonly Permission[];
   onClose: () => void;
 }
 
@@ -179,8 +232,9 @@ function buildPreviewBody(
   // honored for pracownik/admin, IGNORED for przewoznik and on the
   // delegationId-driven carrier path. We only send it when it's a finite,
   // non-negative number; while the input is empty/NaN we omit the field so
-  // the server falls back to Σ VehicleDailyKm (no crash, just a momentary
-  // fallback). The verifier's mileage edit ALSO still flows through the PATCH
+  // the server falls back to the claim's persisted mileage (no crash, just a
+  // momentary fallback — NOT the board sum; that is `boardSumKm` on the
+  // response). The verifier's mileage edit ALSO still flows through the PATCH
   // (UpdateClaimCorrectionFields.mileage) as before.
   const hoursAdjusted =
     v.hoursAdjusted !== undefined && Number.isFinite(v.hoursAdjusted)
@@ -203,11 +257,47 @@ function buildPreviewBody(
   };
 }
 
+/**
+ * Upper bound of the verifier's mileage field — the wniosek schema's own max
+ * (`MileageSchema`, 9 999 999), read off the shared schema rather than copied.
+ * The decimal field (docs/14 §23.2) uses it instead of the daily-km 999 999,9.
+ */
+const CLAIM_MILEAGE_MAX: number =
+  VerifyClaimSchema.shape.mileage.unwrap().maxValue ?? 9_999_999;
+
+/**
+ * The km field holds `NaN` while its text is not a valid km (docs/14 §23.2 —
+ * `useKmTextField`). NaN is never sent (`include()` drops non-finite numbers),
+ * so a save that would carry the corrections must be refused instead of
+ * silently keeping the old mileage.
+ */
+function isMileageInvalid(values: Pick<FormValues, 'mileage'>): boolean {
+  return typeof values.mileage === 'number' && Number.isNaN(values.mileage);
+}
+
 // Custom RHF resolver — see Phase 4 commentary: the form registers the
 // SUPERSET of all variants so `targetStatus` can switch without re-mounting
 // fields; `cleanUpdatePayload` strips sibling-variant keys before validating
 // against the strict discriminated union.
 const updateClaimResolver: Resolver<FormValues> = async (values) => {
+  // Only ZAAKCEPTOWANO carries the corrections (`cleanUpdatePayload`). The km
+  // field renders its own message, so this one stays empty.
+  if (values.targetStatus === 'ZAAKCEPTOWANO' && isMileageInvalid(values)) {
+    const rest = await validateUpdateClaim({ ...values, mileage: undefined });
+    return {
+      values: {},
+      errors: {
+        ...rest.errors,
+        mileage: { type: 'km_input', message: '' },
+      } as FieldErrors<FormValues>,
+    };
+  }
+  return validateUpdateClaim(values);
+};
+
+async function validateUpdateClaim(
+  values: FormValues,
+): Promise<ResolverResult<FormValues>> {
   if (!values.targetStatus) {
     return {
       values: {},
@@ -238,7 +328,7 @@ const updateClaimResolver: Resolver<FormValues> = async (values) => {
     values: {},
     errors: errors as FieldErrors<FormValues>,
   };
-};
+}
 
 /**
  * Drop empty / undefined values so Zod's `.strict()` doesn't choke.
@@ -356,6 +446,20 @@ function problemCode(err: ApiResponseError): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
+/**
+ * `extensions.missingDates` of a 422 `CLAIM_BOARD_INCOMPLETE` (ISO dates). `[]`
+ * when absent or malformed — the toast then takes its `=0` branch.
+ */
+function problemMissingDates(err: ApiResponseError): string[] {
+  const extensions = (err.data as { extensions?: unknown } | undefined)
+    ?.extensions;
+  if (!extensions || typeof extensions !== 'object') return [];
+  const dates = (extensions as { missingDates?: unknown }).missingDates;
+  return Array.isArray(dates)
+    ? dates.filter((d): d is string => typeof d === 'string')
+    : [];
+}
+
 // ── Public component ────────────────────────────────────────────────
 // Keeps the <Dialog> mounted across the whole modal lifetime so the
 // view↔edit morph never re-mounts; the inner <ModalBody> mounts the RHF
@@ -366,7 +470,7 @@ export function ClaimModal({
   nrZgl,
   initialMode = 'view',
   canEdit = false,
-  role,
+  permissions,
   onClose,
 }: ClaimModalProps) {
   const t = useTranslations('employee.claims.modal');
@@ -385,7 +489,7 @@ export function ClaimModal({
             claim={claim}
             initialMode={initialMode}
             canEdit={canEdit}
-            role={role}
+            permissions={permissions}
             onClose={onClose}
           />
         )}
@@ -424,7 +528,7 @@ interface ModalBodyProps {
   claim: ClaimDto;
   initialMode: ClaimModalMode;
   canEdit: boolean;
-  role: Role | undefined;
+  permissions: readonly Permission[] | undefined;
   onClose: () => void;
 }
 
@@ -432,7 +536,7 @@ function ModalBody({
   claim,
   initialMode,
   canEdit,
-  role,
+  permissions,
   onClose,
 }: ModalBodyProps) {
   const t = useTranslations('employee.claims.modal');
@@ -458,7 +562,7 @@ function ModalBody({
   );
 
   // ── THE permission object (§6.5.12–§6.5.14) ──
-  // Single derivation from (status, role, mode). Every section below reads from
+  // Single derivation from (status, permissions, mode). Every section below reads from
   // `perms` — fact-block editability, the verify button, the amountApproved
   // branch, and the submit payload shape. Do NOT reintroduce ad-hoc
   // `status === …` / `role === …` checks at the call sites; they are what let
@@ -467,10 +571,10 @@ function ModalBody({
     () =>
       deriveClaimPermissions({
         status: claim.status,
-        role,
+        permissions,
         mode,
       }),
-    [claim.status, role, mode],
+    [claim.status, permissions, mode],
   );
   const editButtonRef = useRef<HTMLButtonElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
@@ -482,6 +586,14 @@ function ModalBody({
 
   const targetStatus = form.watch('targetStatus');
 
+  // Unsaved corrections — RHF dirty state of the 6 fact fields, re-baselined by
+  // `form.reset(form.getValues())` on a successful «Zapisz weryfikację». Read
+  // by the verifier-checkpoint gate AND (mixed periods) the accept filter.
+  const dirtyFields = form.formState.dirtyFields as Partial<
+    Record<keyof FormValues, boolean>
+  >;
+  const correctionsDirty = CORRECTION_FIELDS.some((f) => dirtyFields[f]);
+
   // ── Live preview (debounced 300ms) — DECISION-INDEPENDENT (§6.5.4). ──
   // Recomputes whenever any of the 6 facts changes, regardless of the
   // selected targetStatus. Gated only on the vehicle being known (handled
@@ -491,7 +603,8 @@ function ModalBody({
   // recalc. It's honored server-side only for pracownik/admin (ignored for
   // przewoznik and on the delegationId carrier path); buildPreviewBody sends
   // it only while it's a finite non-negative number, otherwise omits it so the
-  // server falls back to Σ VehicleDailyKm. The PATCH still carries mileage too.
+  // server falls back to the claim's persisted mileage. The PATCH still
+  // carries mileage too.
   const watched = form.watch([
     'dateStart',
     'dateEnd',
@@ -538,9 +651,45 @@ function ModalBody({
           ? 'error'
           : 'success';
 
-  // The dopłata shown in the locked field: the live previewed value when
-  // available, else the persisted server value.
-  const liveDoplata = previewQ.data?.paymentEur ?? claim.paymentEur;
+  // ── Mixed period — settlement on the weryfikator's km board (docs/20 §0⁵,
+  //    docs/14 §16.5.5–§16.5.6) ──
+  //
+  // `claimBoard` — the LIVE board settlement from `GET /claims/:nrZgl`,
+  // computed from the claim's SAVED period / times / korekta (refetched on
+  // every open). It is the ONE board reading on this surface: the breakdown
+  // table (paired with `claim.breakdown`, the same DTO), the accept gate and
+  // the «brak danych» notice all read it — the server's accept gate prices the
+  // saved inputs against the board as it stands now. `null` for an all-active
+  // period. Money figures do NOT come from it: its `paymentEur` is never shown.
+  const claimBoard: ClaimBoardSettlement | null = claim.boardSettlement ?? null;
+  const boardIncomplete = isBoardIncomplete(claimBoard);
+  // The SAVED claim is a mixed period — only ever the server's flag, never the
+  // rows. (A board settlement is only ever sent for a mixed period.)
+  const mixedPeriod = claimBoard !== null || isBoardSettled(claim.breakdown);
+  // The web sends every correction field WITH the decision, and on a mixed
+  // period the server re-prices the accept on the board and answers 422
+  // `CLAIM_BOARD_CHANGED` when the dopłata moved from the saved one. So while
+  // corrections are unsaved, acceptance is not offered at all (same removal
+  // mechanism as `metGuarantee`). Only reachable where the decision is not
+  // already checkpoint-gated — admin @ OCZEKUJE_NA_AUTORYZACJE.
+  const boardDirtyGate =
+    mixedPeriod && perms.payloadIncludesCorrections && correctionsDirty;
+
+  // ── The amount source (§16.5.9 p.1, §16.5.10) ──
+  // ONE object feeds the dopłata field AND the niedojazd readout under it, so
+  // «niedojazd × stawka» always matches the amount shown:
+  //  - a DECIDED mixed period (mixed + ZAAKCEPTOWANO / ODRZUCONO) → the STORED
+  //    claim: the preview re-prices it on the board as it stands now, which
+  //    drifts from the decided dopłata once the weryfikator edits a day;
+  //  - otherwise the live preview once it exists (retained across refetches
+  //    by `placeholderData`), else the claim (before the first response and
+  //    on error).
+  const amountSrc = selectAmountSource(claim, previewQ.data);
+
+  // The dopłata shown in the locked field.
+  const liveDoplata = amountSrc.paymentEur;
+  // Niedojazd readout under the field — same source, pre-formatted.
+  const shortfall = shortfallView(amountSrc);
 
   // ── Próg autoryzacji — SOFT INFORMATIONAL hint (docs/01, getAuthThreshold) ──
   // Tracks the live recalc: dni jezdne come from the previewed breakdown when
@@ -553,7 +702,17 @@ function ModalBody({
     previewQ.data?.breakdown?.totalDays ?? claim.drivenDays;
   const prog = getAuthThreshold(liveDrivenDays);
   const exceedsProg = liveDoplata > prog;
-  const showExceedsHint = exceedsProg && claim.status === 'NA_WERYFIKACJI';
+  // Hidden while the km board has gaps: saving the verification then SKIPS the
+  // automatic move to `OCZEKUJE_NA_AUTORYZACJE` (docs/13, verification), so the
+  // hint's promise would be false. The hint itself is computed from the live
+  // preview (the verifier's current edits — what the save would price), so the
+  // preview's board counts as well as the saved one: either incomplete ⇒ no
+  // promise. (Not shown anywhere else; the table reads the claim's pair.)
+  const showExceedsHint =
+    exceedsProg &&
+    claim.status === 'NA_WERYFIKACJI' &&
+    !boardIncomplete &&
+    !isBoardIncomplete(previewQ.data?.boardSettlement);
 
   // ── Live hours readout source (§6.5.4 / Phase 3.1) ──
   // The edit-mode HoursReadout must reflect the verifier's CURRENT working
@@ -583,26 +742,32 @@ function ModalBody({
   // such reklamacja from ever being upheld.
   const liveKmDiff = previewQ.data?.kmDifference ?? claim.kmDifference;
   const metGuarantee = !isCompensationDue(liveKmDiff);
+  // Mixed-period acceptance gates (§16.5.6) — the SAME removal mechanism as
+  // `metGuarantee`: `ZAAKCEPTOWANO` is dropped from the options, never shown
+  // disabled. `REKLAMACJA_ZAAKCEPTOWANO` is untouched (an uznana reklamacja
+  // pays its own frozen kwota, the board plays no part); `ODRZUCONO` and
+  // «Zapisz weryfikację» stay available.
+  const acceptBlockedByBoard = boardIncomplete || boardDirtyGate;
   const availableTargets = useMemo(
     () =>
-      metGuarantee
+      metGuarantee || acceptBlockedByBoard
         ? targets.filter((target) => target !== 'ZAAKCEPTOWANO')
         : targets,
-    [metGuarantee, targets],
+    [metGuarantee, acceptBlockedByBoard, targets],
   );
 
-  // Clear a stale acceptance selection if an edit pushes recalc into
-  // "guarantee met". Guarded on the value of `targetStatus` (read via the
-  // watch above) and `metGuarantee` only — `form.setValue` is stable, so no
-  // loop. Skipped while a recalc is in flight to avoid flicker.
+  // Clear a stale acceptance selection once acceptance is no longer offered.
+  // Guarded on the value of `targetStatus` (read via the watch above) —
+  // `form.setValue` is stable, so no loop. The `metGuarantee` branch waits for
+  // an in-flight recalc to settle (avoids flicker); the board gates come from
+  // the claim DTO / the form's dirty state and clear at once.
   // Reklamacja targets are deliberately NOT cleared here (see above).
   useEffect(() => {
-    if (!metGuarantee) return;
-    if (recalcState === 'loading') return;
-    if (targetStatus === 'ZAAKCEPTOWANO') {
+    if (targetStatus !== 'ZAAKCEPTOWANO') return;
+    if (acceptBlockedByBoard || (metGuarantee && recalcState !== 'loading')) {
       form.setValue('targetStatus', '');
     }
-  }, [metGuarantee, recalcState, targetStatus, form]);
+  }, [acceptBlockedByBoard, metGuarantee, recalcState, targetStatus, form]);
 
   // Auto-populate `amountApproved` to the live dopłata for ZAAKCEPTOWANO
   // (decision-scoped — only fires when the accept branch is selected). The
@@ -620,6 +785,16 @@ function ModalBody({
   const tApprover = useTranslations('employee.claims.modal.approverGate');
   const tInTransit = useTranslations('employee.claims.modal.inTransitGate');
   const tLocked = useTranslations('employee.claims.modal.locked');
+  const tBoard = useTranslations('employee.claims.modal.boardGate');
+
+  // ── 422 CLAIM_BOARD_CHANGED latch (§16.5.6) ──
+  // The accept was refused because the live board dopłata no longer matches
+  // the one saved at verification. Without a latch the verifier repeats the
+  // same decision, gets the same 422, and the toast reads like a loop — so the
+  // decision stays closed (part of `decisionGated`) until a successful
+  // «Zapisz weryfikację» re-prices it (`verifyM.onSuccess`). Purely client
+  // state: the server still decides whether the next accept goes through.
+  const [boardChanged, setBoardChanged] = useState(false);
 
   // ── Linked-outing in-transit gate (in-transit-verifier-gate feature) ──
   // When the wniosek is filed against an outing that is still `w_trasie`, the
@@ -688,6 +863,38 @@ function ModalBody({
         toast.error(tInTransit('blockedToast'));
         return;
       }
+      // Mixed-period accept gates (docs/20 §0⁵) — same pattern: key on the
+      // machine code, refetch the claim detail, localized toast (the server
+      // `detail` is Polish only). INCOMPLETE: the fresh `boardSettlement`
+      // removes `ZAAKCEPTOWANO` (the effect above clears the stale choice),
+      // brings up the «brak danych» notice and refreshes the table's board
+      // columns. CHANGED: latch the decision closed until the verification is
+      // saved again.
+      if (
+        err instanceof ApiResponseError &&
+        problemCode(err) === CLAIM_BOARD_INCOMPLETE
+      ) {
+        qc.invalidateQueries({
+          queryKey: [...CLAIMS_KEY, 'detail', claim.nrZgl],
+        });
+        toast.error(
+          tBoard('incompleteToast', {
+            count: problemMissingDates(err).length,
+          }),
+        );
+        return;
+      }
+      if (
+        err instanceof ApiResponseError &&
+        problemCode(err) === CLAIM_BOARD_CHANGED
+      ) {
+        qc.invalidateQueries({
+          queryKey: [...CLAIMS_KEY, 'detail', claim.nrZgl],
+        });
+        setBoardChanged(true);
+        toast.error(tBoard('changedToast'));
+        return;
+      }
       const msg =
         err instanceof ApiResponseError && err.status >= 400 && err.status < 500
           ? err.message
@@ -718,10 +925,7 @@ function ModalBody({
   // the two into one `needsVerification` boolean was the original bug.
   const needsVerification = perms.requiresVerifiedCheckpoint;
   const isVerified = claim.verifiedAt != null;
-  const dirtyFields = form.formState.dirtyFields as Partial<
-    Record<keyof FormValues, boolean>
-  >;
-  const correctionsDirty = CORRECTION_FIELDS.some((f) => dirtyFields[f]);
+  // (`correctionsDirty` is derived near the top of the component.)
   // Gate is live only for NA_WERYFIKACJI; other statuses behave as before.
   // The in-transit gate is ADDITIVE: it blocks the verify + request-
   // authorization actions (both keyed off `verifyGated`) regardless of the
@@ -729,25 +933,58 @@ function ModalBody({
   // even once the checkpoint would otherwise clear.
   const verifyGated =
     inTransitGated || (needsVerification && (!isVerified || correctionsDirty));
-  const gateHint = inTransitGated
-    ? tInTransit('actionsBlockedHint')
-    : correctionsDirty
-      ? tEdit('verifyDirtyHint')
-      : tEdit('verifyRequiredHint');
 
   // The decyzja is blocked while ANY gate is armed: the verifier checkpoint
   // (verifyGated, which now also folds in the linked-outing in-transit gate) OR
   // the Approver over-threshold gate (approverGateActive, derived above from the
-  // DTO). The Approver gate only meaningfully arms once the claim is verified (the
-  // api arms it on the verification save), so all gates compose cleanly — each a
-  // HARD gate ADDITIVE to the checkpoint. `inTransitGated` is spelled out here
-  // too (belt-and-braces) so the accept/reject buttons stay disabled while the
-  // outing is `w_trasie` even if the `verifyGated` composition ever changes.
-  const decisionGated = inTransitGated || verifyGated || approverGateActive;
+  // DTO) OR the `CLAIM_BOARD_CHANGED` latch. The Approver gate only meaningfully
+  // arms once the claim is verified (the api arms it on the verification save),
+  // so all gates compose cleanly — each a HARD gate ADDITIVE to the checkpoint.
+  // `inTransitGated` is spelled out here too (belt-and-braces) so the
+  // accept/reject buttons stay disabled while the outing is `w_trasie` even if
+  // the `verifyGated` composition ever changes.
+  const decisionGated =
+    inTransitGated || verifyGated || approverGateActive || boardChanged;
+
+  // The ONE gate-hint line under the decyzja select — first match wins:
+  // in-transit → board changed (422 latch) → verifier checkpoint → Approver →
+  // unsaved corrections on a mixed period (accept removed, reject still open).
+  // `boardIncomplete` has no line here: its amber notice sits right above the
+  // select, a third repetition would be noise (§16.5.6).
+  // The latch's remedy is «Zapisz weryfikację» — so when THIS user has no such
+  // button (`perms.showVerifyButton`: pracownik @ OCZEKUJE_NA_AUTORYZACJE), the
+  // hint names who can do it instead of telling them to do the impossible.
+  const decisionHint: string | null = inTransitGated
+    ? tInTransit('actionsBlockedHint')
+    : boardChanged
+      ? perms.showVerifyButton
+        ? tBoard('changedHint')
+        : tBoard('changedHintNoEdit')
+      : verifyGated
+        ? correctionsDirty
+          ? tEdit('verifyDirtyHint')
+          : tEdit('verifyRequiredHint')
+        : approverGateActive
+          ? tApprover('decisionBlockedHint')
+          : boardDirtyGate
+            ? tBoard('changedHint')
+            : null;
+
+  // «Brak danych» notice on the km board (§16.5.6) — see the render site.
+  const showBoardGapNotice =
+    boardIncomplete &&
+    !metGuarantee &&
+    !inTransitGated &&
+    !isReklamacja &&
+    (claim.status === 'NA_WERYFIKACJI' ||
+      claim.status === 'OCZEKUJE_NA_AUTORYZACJE');
 
   const verifyM = useVerifyClaim(claim.nrZgl, {
     onSuccess: () => {
       toast.success(tEdit('verifiedToast'));
+      // The verification re-priced the board dopłata — the accept may be tried
+      // again (the server re-checks it).
+      setBoardChanged(false);
       // Re-baseline the form to its current values so the correction fields go
       // clean and the decyzja gate (correctionsDirty) unlocks. The detail-query
       // invalidation refetches the claim (now carrying the fresh verifiedAt),
@@ -797,31 +1034,50 @@ function ModalBody({
   });
 
   const handleVerifyClick = () => {
-    verifyM.mutate(buildVerifyPayload(form.getValues(), claim));
+    const values = form.getValues();
+    // An invalid km text would be dropped from the PATCH — the checkpoint would
+    // then confirm the OLD mileage. The field already shows why (the click
+    // blurred it); flag the form error too, and do not send.
+    if (isMileageInvalid(values)) {
+      form.setError('mileage', { type: 'km_input', message: '' });
+      return;
+    }
+    verifyM.mutate(buildVerifyPayload(values, claim));
   };
 
   // ── Board-sum hint (verifier-checkpoint feature) ──
-  // A SECOND lightweight preview with the SAME debounced body but WITHOUT
-  // `mileage` — the server responds with `mileage` = Σ VehicleDailyKm (board
-  // sum) over the dates. Lets the pracownik pull in daily-km rows the
-  // weryfikator added after submit. Distinct body ⇒ distinct query key ⇒ no
-  // collision with the main recalc preview above.
+  // «Wg tablicy przebiegów: N km» + «Zastosuj» under the km input. Source: the
+  // MAIN live preview's `boardSumKm` — the staff-only Σ `drove` km on the
+  // weryfikator's daily-km board over the period being edited (the preview
+  // body's `[dateStart, dateEnd]`), so it tracks date edits and picks up days
+  // the weryfikator filled after submit. It does not depend on `mileage`, so
+  // «Zastosuj» (→ `setValue('mileage')`) re-runs the preview without moving
+  // the hint. `null` (no vehicle / missing or invalid date / board
+  // unavailable) hides the hint; a real 0 shows «0 km».
   // Scoped to `perms.factsEditable` (not the raw status) — the hint exists to
   // feed the km INPUT, so it belongs wherever that input is actually editable,
-  // which now includes admin @ OCZEKUJE_NA_AUTORYZACJE.
-  const boardSumBody = useMemo<PreviewClaimDto | null>(() => {
-    if (!perms.factsEditable) return null;
-    if (debouncedPreviewBody === null) return null;
-    // Drop `mileage` so the server falls back to Σ VehicleDailyKm (board sum).
-    const rest: PreviewClaimDto = { ...debouncedPreviewBody };
-    delete rest.mileage;
-    return rest;
-  }, [perms.factsEditable, debouncedPreviewBody]);
+  // which includes admin @ OCZEKUJE_NA_AUTORYZACJE.
+  // (Replaces a second preview sent without `mileage`: for an existing claim
+  // the server answers that with the carrier's persisted mileage, not the
+  // board, so the hint went stale.)
+  const boardSum = boardSumHintKm(previewQ.data, perms.factsEditable);
 
-  const boardSumQ = useClaimPreviewExisting(claim.nrZgl, boardSumBody, {
-    enabled: boardSumBody !== null,
+  // ── Idle-days hint (docs/14 §20.8, docs/31 §5.6) ──
+  // «Przewoźnik nie jeździł N dni (…)» under the `hoursAdjusted` input, with
+  // «Wstaw korektę N × 24 h» where that input is editable. Same sourcing as the
+  // board figures above: editable fact block → the MAIN live preview's
+  // `boardIdleDays` (the period being edited, like `boardSumKm`); static block
+  // (view, or pracownik @ OCZEKUJE_NA_AUTORYZACJE) → the claim detail's (the
+  // saved period, like `boardSettlement`). Staff-only by construction — the
+  // api never sends the key to a carrier. Hidden once the wniosek is decided
+  // (history, not a hint), when `null` / absent, and at `count === 0`.
+  // A hint + prefill only: money stays with km-calc on the saved korekta.
+  const idleDays = selectIdleDays({
+    status: claim.status,
+    factsEditable: perms.factsEditable,
+    preview: previewQ.data,
+    claim,
   });
-  const boardSum = boardSumQ.data?.mileage;
 
   // ── Mode transitions — focus management (§6.5.6) ──
   const enterEdit = () => {
@@ -870,10 +1126,21 @@ function ModalBody({
           <StatusBadge status={claim.status} />
         </div>
         <p className="mt-1 text-sm text-text-sub">
-          {t('carrierAndPlate', {
+          {t.rich('carrierAndVehicle', {
             carrier:
               claim.carrier?.name ?? claim.carrier?.login ?? claim.carrierId,
-            plate: claim.vehiclePlateSnapshot,
+            // The snapshot plate (the claim's legal value) first, the side
+            // number (live) beside it.
+            vehicle: formatVehicleLabel({
+              plateNumber: claim.vehiclePlateSnapshot,
+              sideNumber: claim.vehicle?.sideNumber,
+            }),
+            // docs/14 §19.17.6 — right after the carrier's name, when it is
+            // in the archive (docs/39 decision 7).
+            archived: () =>
+              claim.carrierArchived ? (
+                <CarrierArchivedBadge className="ml-1.5 align-middle" />
+              ) : null,
           })}
         </p>
         <p className="mt-0.5 text-xs text-text-sub">
@@ -938,6 +1205,7 @@ function ModalBody({
           tLocked={tLocked}
           showBoardSum={perms.factsEditable}
           boardSum={boardSum}
+          idleDays={idleDays}
         />
 
         {/* ② Dopłata — locked / computed, live, ABOVE decyzja */}
@@ -945,11 +1213,20 @@ function ModalBody({
           claim={claim}
           recalcState={recalcState}
           liveDoplata={liveDoplata}
+          shortfall={shortfall}
           prog={prog}
           liveDrivenDays={liveDrivenDays}
           showExceedsHint={showExceedsHint}
+          showRecalcLimits={perms.showRecalcLimitsButton}
           tUnified={tUnified}
         />
+
+        {/* ②a Notes — the carrier's submit note and myfloat's decision
+            justification, each tagged with its author (UWAGI #4). Same in view
+            and edit; placed before the Approver gate so that gate stays directly
+            above Decyzja, and before the reklamacja so the record reads in
+            order: note → decision → dispute. */}
+        <ClaimNotesBlock claim={claim} />
 
         {/* ②b Approver authorization gate — POST-verification hard block. The
             banner (armed) or the confirmed affordance (cleared) sits directly
@@ -983,6 +1260,17 @@ function ModalBody({
               : tUnified('decyzjaSubtitle')
           }
         >
+          {/* «Brak danych» on the km board (§16.5.6) — FIRST inside the panel,
+              directly above the select that no longer offers acceptance, in
+              view AND edit (the reader learns why acceptance won't be offered
+              before morphing to edit). Gated on status, not role. Suppressed
+              when the guarantee is already met (missing days can only ADD km,
+              so "acceptable once filled" would be false), while the outing is
+              in transit (gaps are expected, the red banner already blocks
+              everything) and on a reklamacja (the board plays no part). */}
+          {showBoardGapNotice && claimBoard && (
+            <BoardGapNotice board={claimBoard} dateEnd={claim.dateEnd} />
+          )}
           {targets.length === 0 ? (
             <p className="rounded-md bg-input/40 p-3 text-sm text-text-sub">
               {/* A decided reklamacja is terminal too — say WHICH terminal
@@ -1009,19 +1297,14 @@ function ModalBody({
                 tEdit={tEdit}
                 tStatus={tStatus}
               />
-              {/* Gate hint under the disabled decyzja select. The verifier-
-                  checkpoint gate takes precedence (it's the first thing to
-                  clear); once verified, the Approver over-threshold gate is what
-                  keeps the decision blocked. */}
-              {verifyGated ? (
+              {/* Gate hint under the decyzja select — one line, priority in
+                  `decisionHint`. The verifier-checkpoint gate precedes the
+                  Approver gate (it's the first thing to clear). */}
+              {decisionHint && (
                 <p className="text-xs text-text-sub" role="status">
-                  {gateHint}
+                  {decisionHint}
                 </p>
-              ) : approverGateActive ? (
-                <p className="text-xs text-text-sub" role="status">
-                  {tApprover('decisionBlockedHint')}
-                </p>
-              ) : null}
+              )}
               {/* Acceptance gate hint — shown while recalc reports the
                   guarantee was met (no payout due ⇒ `ZAAKCEPTOWANO` removed).
                   Suppressed at REKLAMACJA: the gate does not apply there, so the
@@ -1131,7 +1414,8 @@ function ModalBody({
 // The outing detail (plan/fakt) is fetched by `delegationId`; the badge state is
 // read DIRECTLY from `claim.autoRecalcState` (REWORK 2026-06-20 #4 — the old
 // `resolveAutoRecalcState` heuristic is gone). Renders nothing when the claim
-// has no linked outing.
+// has no linked outing. Since docs/33 (stage 5b) it ends with the «Przerwa
+// przed wyjazdem» block (<DelegationBreakBlock>, docs/14 §22.6).
 
 function LinkedDelegationRow({ claim }: { claim: ClaimDto }) {
   const t = useTranslations('employee.claims.modal.linkedDelegation');
@@ -1141,12 +1425,17 @@ function LinkedDelegationRow({ claim }: { claim: ClaimDto }) {
 
   // Plan/fakt return are embedded on the ClaimDto (no separate
   // `GET /delegations/:id`, which pracownik may not read). See claims toDto.
-  const plate = claim.vehiclePlateSnapshot || '—';
+  const plate = claim.vehiclePlateSnapshot;
   const planned = claim.delegationPlannedReturnAt;
   const actual = claim.delegationActualReturnAt;
 
   const recalcState = claim.autoRecalcState;
 
+  // Display convention (docs/19 #16): `actual` is wall-clock LABELLED UTC
+  // (23:30 typed → `…T23:30:00Z`) and `dateEnd` / `origDateEnd` are UTC-midnight
+  // calendar days — all three print their UTC date part via the UTC-pinned
+  // `formatWallClockDate` (browser-local would show a 23:30 return as the next
+  // day in Warsaw). `planned` is a `YYYY-MM-DD` date and keeps `formatDateFull`.
   return (
     <section className="space-y-2 rounded-md border border-border bg-input/40 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1164,14 +1453,14 @@ function LinkedDelegationRow({ claim }: { claim: ClaimDto }) {
             title={
               recalcState === 'applied'
                 ? tRecalc('appliedTooltip', {
-                    origDateEnd: formatDateFull(
+                    origDateEnd: formatWallClockDate(
                       claim.origDateEnd ?? claim.dateEnd,
                     ),
-                    actualReturnAt: formatDateFull(actual),
+                    actualReturnAt: formatWallClockDate(actual),
                   })
                 : tRecalc('skippedTooltip', {
-                    actualReturnAt: formatDateFull(actual),
-                    dateEnd: formatDateFull(claim.dateEnd),
+                    actualReturnAt: formatWallClockDate(actual),
+                    dateEnd: formatWallClockDate(claim.dateEnd),
                   })
             }
           />
@@ -1183,7 +1472,18 @@ function LinkedDelegationRow({ claim }: { claim: ClaimDto }) {
           <dt className="text-[11px] font-medium uppercase tracking-wider text-text-sub">
             {t('vehicle')}
           </dt>
-          <dd className="font-mono font-semibold text-text">{plate}</dd>
+          {/* «WGM1234 · 117»: snapshot plate + side number (live). */}
+          <dd className="text-text">
+            {plate ? (
+              <VehicleLabel
+                layout="inline"
+                plateNumber={plate}
+                sideNumber={claim.vehicle?.sideNumber}
+              />
+            ) : (
+              '—'
+            )}
+          </dd>
         </div>
         <div className="flex items-baseline justify-between gap-2 sm:flex-col sm:items-start sm:justify-start">
           <dt className="text-[11px] font-medium uppercase tracking-wider text-text-sub">
@@ -1195,9 +1495,14 @@ function LinkedDelegationRow({ claim }: { claim: ClaimDto }) {
           <dt className="text-[11px] font-medium uppercase tracking-wider text-text-sub">
             {t('actual')}
           </dt>
-          <dd className="text-text tabular-nums">{formatDateFull(actual)}</dd>
+          <dd className="text-text tabular-nums">{formatWallClockDate(actual)}</dd>
         </div>
       </dl>
+
+      {/* docs/33 §4.4 / docs/14 §22.6 — the break before this trip (staff
+          only: the api sends `delegationBreak` to admin / pracownik). Every
+          mode and status; informational, never gates the decision. */}
+      <DelegationBreakBlock delegationBreak={claim.delegationBreak} />
     </section>
   );
 }
@@ -1228,9 +1533,12 @@ interface FactPairsProps {
   tLocked: ReturnType<typeof useTranslations<'employee.claims.modal.locked'>>;
   /** Show the board-sum hint under the km input (editable fact block only). */
   showBoardSum: boolean;
-  /** Server-computed Σ VehicleDailyKm over the current dates — `undefined`
-   *  until the board-sum preview query resolves. */
+  /** Live board sum (`boardSumKm` of the main preview) over the dates being
+   *  edited — `undefined` hides the hint (no preview yet / no board figure). */
   boardSum: number | undefined;
+  /** Idle guarantee days for the «Przewoźnik nie jeździł» hint under
+   *  `hoursAdjusted` (`selectIdleDays`) — `undefined` hides it. */
+  idleDays: ClaimBoardIdleDays | undefined;
 }
 
 function FactPairs({
@@ -1247,12 +1555,25 @@ function FactPairs({
   tLocked,
   showBoardSum,
   boardSum,
+  idleDays,
 }: FactPairsProps) {
   const isEdit = editable;
   const noticeId = useId();
   // Only the `locked` variant actually disables anything; `adminInfo` is a pure
   // explainer ("you CAN still edit"), so it must not claim aria-disabled.
   const isLocked = lockNotice === 'locked';
+
+  // Fact 5 — the decimal km field (docs/14 §23.2): `632,7` or `632.7`, one
+  // decimal, ≤ the wniosek schema max. The form keeps the NUMBER (`NaN` while
+  // the text is invalid — refused by the resolver and the verify click); the
+  // field keeps the text. «Zastosuj» / «Anuluj» re-seed the text from the value.
+  const mileageField = useKmTextField({
+    value: form.watch('mileage'),
+    onValueChange: (value) =>
+      form.setValue('mileage', value, { shouldDirty: true }),
+    max: CLAIM_MILEAGE_MAX,
+    forceShowError: form.formState.errors.mileage != null,
+  });
 
   // Declared (carrier) sources — fall back to the live value for legacy
   // claims where the orig* snapshot is null (§6.5.3).
@@ -1280,6 +1601,12 @@ function FactPairs({
     timeTo: hhMmFromIso(claim.delegationActualReturnAt),
     mileage: claim.verifierMileage ?? undefined,
   };
+  // Date display convention for rows 1–2 below (docs/19 #16): the weryfikator
+  // dates are wall-clock LABELLED UTC (their `HH:mm` is sliced off the same
+  // ISO by `hhMmFromIso`), and the declared / verified dates are UTC-midnight
+  // calendar days (the edit input is seeded with `.slice(0, 10)`). All print
+  // their UTC date part via the UTC-pinned `formatWallClockDate`, so a 23:30
+  // return never shows as the next day next to its own 23:30 time.
   const showWeryfikatorColumn = Object.values(weryfikator).some(
     (v) => v !== undefined,
   );
@@ -1352,12 +1679,14 @@ function FactPairs({
             label={tUnified('dateStart')}
             isEdit={isEdit}
             declaredCaption={tUnified('declaredCaption')}
-            declaredText={formatDateFull(declared.dateStart)}
+            declaredText={formatWallClockDate(declared.dateStart)}
             weryfikatorText={
-              weryfikator.dateStart ? formatDateFull(weryfikator.dateStart) : undefined
+              weryfikator.dateStart
+                ? formatWallClockDate(weryfikator.dateStart)
+                : undefined
             }
             weryfikatorCaption={tUnified('weryfikatorCaption')}
-            verifierDisplay={formatDateFull(claim.dateStart)}
+            verifierDisplay={formatWallClockDate(claim.dateStart)}
             input={(() => {
               // Merge RHF's `ref` with `firstInputRef` so enter-edit focus
               // lands here without overwriting register's own ref.
@@ -1382,12 +1711,14 @@ function FactPairs({
             label={tUnified('dateEnd')}
             isEdit={isEdit}
             declaredCaption={tUnified('declaredCaption')}
-            declaredText={formatDateFull(declared.dateEnd)}
+            declaredText={formatWallClockDate(declared.dateEnd)}
             weryfikatorText={
-              weryfikator.dateEnd ? formatDateFull(weryfikator.dateEnd) : undefined
+              weryfikator.dateEnd
+                ? formatWallClockDate(weryfikator.dateEnd)
+                : undefined
             }
             weryfikatorCaption={tUnified('weryfikatorCaption')}
-            verifierDisplay={formatDateFull(claim.dateEnd)}
+            verifierDisplay={formatWallClockDate(claim.dateEnd)}
             input={
               <Input
                 type="date"
@@ -1441,47 +1772,48 @@ function FactPairs({
             label={tUnified('mileage')}
             isEdit={isEdit}
             declaredCaption={tUnified('declaredCaption')}
-            declaredText={`${Math.round(declared.mileage).toLocaleString('pl-PL')} km`}
+            declaredText={`${formatKm(declared.mileage)} km`}
             weryfikatorText={
               weryfikator.mileage !== undefined
-                ? `${Math.round(weryfikator.mileage).toLocaleString('pl-PL')} km`
+                ? `${formatKm(weryfikator.mileage)} km`
                 : undefined
             }
             weryfikatorCaption={tUnified('weryfikatorCaption')}
             declaredNumeric
-            verifierDisplay={`${Math.round(claim.mileage).toLocaleString('pl-PL')} km`}
+            verifierDisplay={`${formatKm(claim.mileage)} km`}
             input={
               <Input
-                type="number"
-                step="1"
-                min={0}
                 aria-label={`${tUnified('verifiedHeader')} — ${tUnified('mileage')}`}
-                {...form.register('mileage', {
-                  setValueAs: (v) =>
-                    v === '' || v === null ? undefined : Number(v),
-                })}
+                {...mileageField.inputProps}
+                className={cn(
+                  'tabular-nums',
+                  mileageField.error &&
+                    'border-danger focus:border-danger focus:ring-danger/20',
+                )}
               />
             }
-            error={errMsg('mileage')}
+            error={mileageField.message ?? (errMsg('mileage') || undefined)}
             extra={
-              // Board-sum hint — Σ VehicleDailyKm from the server (board sum) over
-              // the current dates. Lets the pracownik pull in daily-km rows the
-              // weryfikator added after submit. Only in NA_WERYFIKACJI edit, and
-              // only once the query has data.
+              // Board-sum hint — the live board sum (`boardSumKm` of the main
+              // preview) over the dates being edited. Lets the pracownik pull in
+              // daily-km rows the weryfikator added after submit. Only where the
+              // km input is editable, and only when the server has a figure.
               showBoardSum && boardSum !== undefined ? (
                 <div className="flex flex-wrap items-center gap-2 text-xs text-text-sub">
                   <span className="tabular-nums">
                     {tEdit('boardSumHint', {
-                      km: Math.round(boardSum).toLocaleString('pl-PL'),
+                      km: formatKm(boardSum),
                     })}
                   </span>
+                  {/* Copies the EXACT board sum (fractional, docs/34) — no
+                      rounding; the field re-seeds its text from it. */}
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
                     className="h-7 px-2 text-[12px] font-semibold"
                     onClick={() =>
-                      form.setValue('mileage', Math.round(boardSum), {
+                      form.setValue('mileage', boardSum, {
                         shouldDirty: true,
                       })
                     }
@@ -1502,6 +1834,7 @@ function FactPairs({
             previewNotYetLoaded={previewNotYetLoaded}
             errMsg={errMsg}
             tUnified={tUnified}
+            idleDays={idleDays}
           />
         </div>
       </div>
@@ -1637,6 +1970,12 @@ function FactPairRow({
  * Fact #6 — hoursAdjusted. INPUT ONLY (no declared cell; never render `0`
  * as a declared value, §6.5.3). The live `HoursReadout` renders under the
  * input. In view mode it collapses to a static readout of the applied value.
+ *
+ * The idle-days note (docs/14 §20.8) sits directly under the input and above
+ * the readout in edit, with «Wstaw korektę» (replaces the value with the
+ * api's `suggestedHours`, dirty + validated like a keystroke, so the live
+ * dopłata follows). In view it is text only, under the readout — or alone
+ * when no correction was applied (the row itself is then omitted).
  */
 function HoursAdjustedFact({
   claim,
@@ -1646,6 +1985,7 @@ function HoursAdjustedFact({
   previewNotYetLoaded,
   errMsg,
   tUnified,
+  idleDays,
 }: {
   claim: ClaimDto;
   form: UseFormReturn<FormValues>;
@@ -1655,27 +1995,55 @@ function HoursAdjustedFact({
   previewNotYetLoaded: boolean;
   errMsg: (key: string) => string | undefined;
   tUnified: ReturnType<typeof useTranslations<'employee.claims.modal.unified'>>;
+  /** `selectIdleDays` — `undefined` hides the idle-days note. */
+  idleDays: ClaimBoardIdleDays | undefined;
 }) {
   const isEdit = editable;
   const error = errMsg('hoursAdjusted');
+  const idleHintId = useId();
+  // Isolated subscriptions for the note's button state (current value + RHF
+  // dirty) — they must run before the view-mode early return.
+  const currentHours = useWatch({ control: form.control, name: 'hoursAdjusted' });
+  const { dirtyFields } = useFormState({
+    control: form.control,
+    name: 'hoursAdjusted',
+  });
+  const idleApply = idleDays
+    ? idleApplyState(idleDays, {
+        editable,
+        current: currentHours,
+        dirty: Boolean(dirtyFields.hoursAdjusted),
+      })
+    : null;
 
   if (!isEdit) {
     // §6.5.3 / §6.5.10: in read-only `view` the stoppage row appears ONLY when
     // a correction was actually applied. The carrier never enters a stoppage,
     // so an empty row here is pure noise — omit label + value entirely.
-    if (claim.hoursAdjustedValue == null || claim.hoursAdjustedValue <= 0) {
-      return null;
-    }
+    const hasCorrection =
+      claim.hoursAdjustedValue != null && claim.hoursAdjustedValue > 0;
+    if (!hasCorrection && !idleDays) return null;
     return (
       <div className="grid grid-cols-1 gap-x-4 md:grid-cols-2">
         <div className="flex flex-col gap-1 py-1.5">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-text-sub">
-            {tUnified('hoursAdjusted')}
-          </span>
-          <HoursReadout
-            rawTotalDays={claim.breakdown?.rawTotalDays ?? null}
-            totalDays={claim.breakdown?.totalDays ?? null}
-          />
+          {hasCorrection && (
+            <>
+              <span className="text-[11px] font-medium uppercase tracking-wider text-text-sub">
+                {tUnified('hoursAdjusted')}
+              </span>
+              <HoursReadout
+                rawTotalDays={claim.breakdown?.rawTotalDays ?? null}
+                totalDays={claim.breakdown?.totalDays ?? null}
+              />
+            </>
+          )}
+          {idleDays && idleApply && (
+            <IdleDaysHint
+              idle={idleDays}
+              apply={idleApply}
+              className={hasCorrection ? 'mt-1' : undefined}
+            />
+          )}
         </div>
       </div>
     );
@@ -1695,10 +2063,29 @@ function HoursAdjustedFact({
           step="0.5"
           min={0}
           aria-label={tUnified('hoursAdjusted')}
+          aria-describedby={idleDays ? idleHintId : undefined}
           {...form.register('hoursAdjusted', {
             setValueAs: (v) => (v === '' || v === null ? undefined : Number(v)),
           })}
         />
+        {/* Idle-days note (docs/14 §20.8) — under the input, above the
+            readout. «Wstaw korektę» REPLACES the value (never adds) through
+            the same dirty + validate path as typing, so the debounced live
+            preview and the dopłata react as to a manual entry. */}
+        {idleDays && idleApply && (
+          <IdleDaysHint
+            className="mt-1"
+            idle={idleDays}
+            apply={idleApply}
+            titleId={idleHintId}
+            onApply={(hours) =>
+              form.setValue('hoursAdjusted', hours, {
+                shouldDirty: true,
+                shouldValidate: true,
+              })
+            }
+          />
+        )}
         <div className="mt-1">
           {(() => {
             // Both numbers come from the SAME live preview that drives the
@@ -1733,29 +2120,102 @@ function HoursAdjustedFact({
   );
 }
 
+// ── ② Niedojazd readout (§16.5.10) ─────────────────────────────────
+//
+// Two lines under the dopłata field: a plain sentence («pojazd przejechał o
+// 2 180 km mniej, niż gwarantowano») + the formula to check it. The sign is
+// always carried by words («mniej» / «więcej»), never by a minus. No semantic
+// colour and no icon (an amount due is not "bad", its absence not "good"), no
+// aria-live (it re-renders on every keystroke; <RecalcBadge> already announces
+// recalculation). Carrier screens never render this.
+
+function ShortfallReadout({ view }: { view: ShortfallView }) {
+  const t = useTranslations('employee.claims.modal.shortfall');
+
+  switch (view.kind) {
+    case 'none':
+      return null;
+    case 'shortfall':
+      return (
+        <div className="space-y-0.5">
+          <p className="text-sm text-text">
+            {t.rich('line', {
+              scope: view.scope,
+              km: view.km,
+              b: (chunks) => (
+                <strong className="font-semibold tabular-nums">{chunks}</strong>
+              ),
+            })}
+          </p>
+          <p className="text-xs tabular-nums text-text-sub">
+            {t('formula', {
+              scope: view.scope,
+              guaranteed: view.guaranteed,
+              driven: view.driven,
+              km: view.km,
+              rate: view.rate,
+            })}
+          </p>
+        </div>
+      );
+    case 'metEqual':
+      return (
+        <p className="text-sm text-text-sub">
+          {t('metEqual', { scope: view.scope, guaranteed: view.guaranteed })}
+        </p>
+      );
+    case 'metOver':
+      return (
+        <p className="text-sm text-text-sub">
+          {t('metOver', {
+            scope: view.scope,
+            driven: view.driven,
+            guaranteed: view.guaranteed,
+            km: view.km,
+          })}
+        </p>
+      );
+  }
+}
+
 // ── ② Dopłata block ─────────────────────────────────────────────────
 
 function DoplataBlock({
   claim,
   recalcState,
   liveDoplata,
+  shortfall,
   prog,
   liveDrivenDays,
   showExceedsHint,
+  showRecalcLimits,
   tUnified,
 }: {
   claim: ClaimDto;
   recalcState: 'idle' | 'loading' | 'success' | 'error';
   liveDoplata: number;
+  /** Niedojazd readout (§16.5.10) — from the SAME source as `liveDoplata`. */
+  shortfall: ShortfallView;
   /** Live authorization threshold (EUR) for this claim's driven-days band. */
   prog: number;
   /** Driven working days the threshold band is derived from (for the hint). */
   liveDrivenDays: number;
   /** `true` when dopłata > próg AND the claim is still pre-decision. */
   showExceedsHint: boolean;
+  /**
+   * §16.6 — «Przelicz wg aktualnych limitów» belongs to the AMOUNT, so it
+   * lives here and never in the footer (the footer belongs to the verdict; a
+   * third button next to Zaakceptuj / Odrzuć would read as a third verdict).
+   * Removed, never disabled, when the role or the status forbids it.
+   */
+  showRecalcLimits: boolean;
   tUnified: ReturnType<typeof useTranslations<'employee.claims.modal.unified'>>;
 }) {
   const tEdit = useTranslations('employee.claims.modal.edit');
+  const tRecalcLimits = useTranslations(
+    'employee.claims.modal.recalcLimits',
+  );
+  const [recalcLimitsOpen, setRecalcLimitsOpen] = useState(false);
 
   return (
     <section className="space-y-3 border-t border-border pt-5">
@@ -1763,11 +2223,28 @@ function DoplataBlock({
         <h3 className="text-xs font-bold uppercase tracking-wider text-text-sub">
           {tUnified('doplataSection')}
         </h3>
-        <RecalcBadge
-          state={recalcState}
-          baseAmount={claim.paymentEur}
-          previewAmount={liveDoplata}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          {/* The badge is the LIVE debounced recalc of the verifier's own
+              edits; the button pulls a DIFFERENT set of limits. They coexist
+              deliberately and never conflict. */}
+          <RecalcBadge
+            state={recalcState}
+            baseAmount={claim.paymentEur}
+            previewAmount={liveDoplata}
+          />
+          {showRecalcLimits && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              title={tRecalcLimits('buttonHint')}
+              onClick={() => setRecalcLimitsOpen(true)}
+            >
+              <RefreshCw size={14} aria-hidden />
+              {tRecalcLimits('button')}
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Locked / computed field — same recipe as amountApproved (§6.5.4):
@@ -1787,10 +2264,23 @@ function DoplataBlock({
           className="pointer-events-none absolute right-3 top-1/2 size-3.5 -translate-y-1/2 text-text-sub/70"
         />
       </div>
+      {/* Niedojazd (§16.5.10) — WHY the amount is what it is, directly under
+          it and above «wyliczana automatycznie»: amount → reason → automatic. */}
+      <ShortfallReadout view={shortfall} />
       <FormDescription className="flex items-center gap-1">
         <Lock aria-hidden className="size-3 shrink-0" />
         {tEdit('amountApprovedAuto')}
       </FormDescription>
+
+      {/* Without this line the button above is inexplicable: the amounts are a
+          SNAPSHOT of the limits in force at submission, not a live figure. */}
+      {showRecalcLimits && (
+        <p className="text-xs text-text-sub">
+          {tRecalcLimits('snapshotNote', {
+            date: formatDateFull(claim.createdAt),
+          })}
+        </p>
+      )}
 
       {/* Soft próg-autoryzacji hint — informational only, never blocks
           (matches legacy). Shown when the live dopłata exceeds the threshold
@@ -1811,10 +2301,24 @@ function DoplataBlock({
         </p>
       )}
 
+      {/* The claim's SAVED pair — breakdown and board settlement from the same
+          DTO, for every role and mode (§16.5.5). `boardSettlement` is `null` for
+          an all-active period, so that table is exactly the pre-feature one. */}
       {claim.breakdown && (
         <div className="pt-1">
-          <BreakdownTable breakdown={claim.breakdown} />
+          <BreakdownTable
+            breakdown={claim.breakdown}
+            boardSettlement={claim.boardSettlement ?? null}
+          />
         </div>
+      )}
+
+      {showRecalcLimits && (
+        <RecalcLimitsDialog
+          open={recalcLimitsOpen}
+          onOpenChange={setRecalcLimitsOpen}
+          claim={claim}
+        />
       )}
     </section>
   );
@@ -1860,6 +2364,98 @@ function InTransitGateBlock() {
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-bold text-danger">{t('bannerTitle')}</h3>
           <p className="mt-1 text-sm text-text">{t('bannerBody')}</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ── ③a «Brak danych» on the km board (mixed period, §16.5.6) ────────
+//
+// Warning, not danger: the action needed is someone else's (the weryfikator
+// fills the board), nothing is broken, and the claim can still be rejected. It
+// lives INSIDE the decision panel, directly above the select that no longer
+// offers `ZAAKCEPTOWANO` — it removes one option, it does not block the whole
+// decision like the Approver / in-transit blocks do. Surface recipe of
+// `progExceededHint` (0 new tokens). Dates come from the TOP-LEVEL
+// `missingDates` (guaranteed weeks only), sorted defensively, formatted as
+// LOCAL calendar days with the year.
+
+function BoardGapNotice({
+  board,
+  dateEnd,
+}: {
+  board: ClaimBoardSettlement;
+  /** The claim's (saved) period end — the return-day hint keys on it. */
+  dateEnd: string;
+}) {
+  const t = useTranslations('employee.claims.modal.boardGate');
+  const locale = useLocale();
+  const titleId = useId();
+  const listId = useId();
+  const [expanded, setExpanded] = useState(false);
+
+  const dates = sortMissingDates(board.missingDates ?? []);
+  const shown = visibleMissingDates(dates, expanded);
+  const collapsible = isMissingDatesCollapsible(dates.length);
+
+  return (
+    <section
+      role="status"
+      aria-labelledby={titleId}
+      className="rounded-md border border-warning/40 bg-warning-bg px-3 py-3 dark:bg-warning/15"
+    >
+      <div className="flex items-start gap-2">
+        <CalendarX
+          size={16}
+          aria-hidden
+          className="mt-0.5 shrink-0 text-warning-dark dark:text-warning"
+        />
+        <div className="min-w-0 flex-1">
+          {/* The count is always the full one, even while collapsed. `=0`
+              (incomplete but no dates — defensive) reads «Brak danych na
+              tablicy km». */}
+          <h4
+            id={titleId}
+            className="text-sm font-bold text-warning-dark dark:text-warning"
+          >
+            {t('title', { count: dates.length })}
+          </h4>
+          <p className="mt-1 text-sm text-text">{t('body')}</p>
+          {dates.length > 0 && (
+            <>
+              <ul
+                id={listId}
+                aria-label={t('datesLabel')}
+                className="mt-2 flex flex-wrap gap-1.5"
+              >
+                {shown.map((iso) => (
+                  <li
+                    key={iso}
+                    className="rounded border border-warning/40 bg-card px-1.5 py-0.5 text-xs tabular-nums text-text"
+                  >
+                    {formatBoardDate(iso, locale)}
+                  </li>
+                ))}
+              </ul>
+              {collapsible && (
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  aria-controls={listId}
+                  onClick={() => setExpanded((v) => !v)}
+                  className="mt-1.5 py-1 text-xs font-semibold text-text underline-offset-2 hover:underline"
+                >
+                  {expanded
+                    ? t('showLess')
+                    : t('showAll', { count: dates.length })}
+                </button>
+              )}
+            </>
+          )}
+          {missesLastDay(dates, dateEnd) && (
+            <p className="mt-2 text-xs text-text-sub">{t('returnDayHint')}</p>
+          )}
         </div>
       </div>
     </section>
@@ -2072,6 +2668,85 @@ function ApproverGateBlock({
         </div>
       </div>
     </section>
+  );
+}
+
+// ── ②a Notes — who wrote what (UWAGI #4, 2026-10-22) ────────────────
+//
+// The wniosek's two free-text fields, each tagged with its AUTHOR so the
+// verifier can never mistake one for the other:
+//   «Komentarz przewoźnika»  — `claim.comment`, the carrier's submit note.
+//   «Uzasadnienie decyzji» / «Powód odrzucenia» — `claim.decisionComment`,
+//     myfloat's justification; label by verdict (the pre-reklamacja verdict
+//     while the claim sits in REKLAMACJA, see `lib/claims/claimNotes.ts`).
+// The reklamacja answer (`reklamacjaResponse`) is NOT here — <ReklamacjaBlock>.
+//
+// Same flat chrome and the same muted quoted surface (`bg-input/40`) as the
+// reklamacja treść / odpowiedź rows, so free text reads as quoted reference,
+// never as an input. Rendered in BOTH modes: a decision note only exists on a
+// decided claim, and the only decided claim that can be in `edit` is one in
+// REKLAMACJA — exactly where the verifier deciding the dispute needs the
+// original justification in view (and the morph must not drop content).
+
+function ClaimNotesBlock({ claim }: { claim: ClaimDto }) {
+  const t = useTranslations('employee.claims.modal.notes');
+
+  const carrier = carrierNote(claim);
+  const decision = decisionNote(claim);
+  if (carrier == null && decision == null) return null;
+
+  return (
+    <section className="border-t border-border pt-5">
+      <dl className="grid grid-cols-1 gap-4 text-sm">
+        {carrier != null && (
+          <NoteRow
+            label={t('carrierComment')}
+            author={t('carrierAuthor')}
+            icon={<Truck size={12} aria-hidden className="shrink-0" />}
+            text={carrier}
+          />
+        )}
+        {decision != null && (
+          <NoteRow
+            label={t(decision.labelKey)}
+            author={t('myfloatAuthor')}
+            icon={<Gavel size={12} aria-hidden className="shrink-0" />}
+            text={decision.text}
+          />
+        )}
+      </dl>
+    </section>
+  );
+}
+
+/** One quoted free-text row: micro-label + author tag, then the text. */
+function NoteRow({
+  label,
+  author,
+  icon,
+  text,
+}: {
+  label: string;
+  /** Who wrote it — «przewoźnik» / «myfloat». */
+  author: string;
+  icon: React.ReactNode;
+  text: string;
+}) {
+  return (
+    <div>
+      <dt className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+        <span className="text-[11px] uppercase tracking-wider text-text-sub">
+          {label}
+        </span>
+        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-text-sub">
+          {icon}
+          {author}
+        </span>
+      </dt>
+      <dd className="mt-1 whitespace-pre-wrap rounded-md bg-input/40 p-3 text-text">
+        {text}
+      </dd>
+    </div>
   );
 }
 
@@ -2317,33 +2992,39 @@ function DecisionFields({
     targetStatus === 'REKLAMACJA_ZAAKCEPTOWANO' ||
     targetStatus === 'REKLAMACJA_ODRZUCONO';
 
+  // docs/41 stage 5a — the decision is required: «Wybierz decyzję» is the
+  // empty trigger, not a row (SS3). Memoized: the picker caches by identity.
+  const targetOptions = useMemo<SearchSelectOption[]>(
+    () => targets.map((target) => ({ value: target, label: tStatus(target) })),
+    [targets, tStatus],
+  );
+  const targetError = errMsg('targetStatus');
+
   return (
     <div className="space-y-4">
       <FormField
         label={tEdit('targetStatus')}
         required
-        error={errMsg('targetStatus')}
+        error={targetError}
+        errorId="claim-targetStatus-error"
         htmlFor="claim-targetStatus"
       >
         <Controller
           control={form.control}
           name="targetStatus"
           render={({ field }) => (
-            <Select
+            <SearchSelect
+              ref={field.ref}
               id="claim-targetStatus"
               value={field.value}
               disabled={decisionGated}
-              onChange={(e) =>
-                field.onChange(e.target.value as ClaimDecisionTarget)
-              }
-            >
-              <option value="">{tEdit('targetStatusPlaceholder')}</option>
-              {targets.map((target) => (
-                <option key={target} value={target}>
-                  {tStatus(target)}
-                </option>
-              ))}
-            </Select>
+              onChange={(value) => field.onChange(value as ClaimDecisionTarget)}
+              onBlur={field.onBlur}
+              options={targetOptions}
+              placeholder={tEdit('targetStatusPlaceholder')}
+              invalid={Boolean(targetError)}
+              describedBy={targetError ? 'claim-targetStatus-error' : undefined}
+            />
           )}
         />
       </FormField>
@@ -2408,8 +3089,11 @@ function DecisionFields({
               {tEdit('amountApprovedAuto')}
             </FormDescription>
           </FormField>
+          {/* myfloat's justification → `decisionComment` (the wire field is
+              still `comment`). Never the carrier's note: that is shown,
+              read-only and author-tagged, in <ClaimNotesBlock> above. */}
           <FormField
-            label={tEdit('comment')}
+            label={tEdit('decisionCommentAccepted')}
             error={errMsg('comment')}
             htmlFor="claim-comment-accept"
             className="col-span-2"
@@ -2417,8 +3101,16 @@ function DecisionFields({
             <Textarea
               id="claim-comment-accept"
               rows={3}
+              aria-describedby="claim-comment-accept-hint"
               {...form.register('comment')}
             />
+            <FormDescription
+              id="claim-comment-accept-hint"
+              className="flex items-center gap-1"
+            >
+              <Eye aria-hidden className="size-3 shrink-0" />
+              {tEdit('decisionCommentVisibleHint')}
+            </FormDescription>
           </FormField>
         </FormGrid>
       )}
@@ -2433,8 +3125,16 @@ function DecisionFields({
           <Textarea
             id="claim-comment-reject"
             rows={5}
+            aria-describedby="claim-comment-reject-hint"
             {...form.register('comment')}
           />
+          <FormDescription
+            id="claim-comment-reject-hint"
+            className="flex items-center gap-1"
+          >
+            <Eye aria-hidden className="size-3 shrink-0" />
+            {tEdit('decisionCommentVisibleHint')}
+          </FormDescription>
         </FormField>
       )}
 
@@ -2628,10 +3328,10 @@ function HistorySection({ claim }: { claim: ClaimDto }) {
               label={t('origMileage')}
               orig={
                 claim.origMileage != null
-                  ? `${Math.round(claim.origMileage).toLocaleString('pl-PL')} km`
+                  ? `${formatKm(claim.origMileage)} km`
                   : '—'
               }
-              current={`${Math.round(claim.mileage).toLocaleString('pl-PL')} km`}
+              current={`${formatKm(claim.mileage)} km`}
             />
             {claim.origHoursAdjusted !== null &&
               claim.origHoursAdjusted !== claim.hoursAdjustedValue && (
@@ -2799,10 +3499,14 @@ function getDefaults(claim: ClaimDto): FormValues {
     // «kwota przełożonego» override). The ZAAKCEPTOWANO effect keeps it in sync with
     // the live dopłata; `paymentEur` is the prefill / fallback.
     amountApproved: claim.amountApproved ?? claim.paymentEur ?? undefined,
-    // On a REKLAMACJA the `comment` field feeds `reklamacjaResponse`, NOT the
-    // wniosek's own comment — prefilling it with the old decision comment would
-    // silently republish that text to the carrier as the reklamacja answer.
-    comment: claim.status === 'REKLAMACJA' ? '' : (claim.comment ?? ''),
+    // The decision textarea writes myfloat's justification (`decisionComment`),
+    // so it is seeded from THAT — never from `claim.comment`, the carrier's own
+    // note (UWAGI #4: prefilling it re-sent the carrier's words as myfloat's
+    // decision). On a REKLAMACJA the field feeds `reklamacjaResponse` instead —
+    // prefilling it with the old decision text would silently republish it to
+    // the carrier as the reklamacja answer, so it starts empty there.
+    comment:
+      claim.status === 'REKLAMACJA' ? '' : (claim.decisionComment ?? ''),
     // Seeded ONCE (mount / «Anuluj» re-baseline) from the wniosek's own order
     // number, per §6.5.15 B: a convenience prefill, never a lock, and
     // legitimately empty when the wniosek was rejected.

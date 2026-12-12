@@ -6,7 +6,9 @@ import {
   assertLegalDelegationTransition,
   CANCELLABLE_DELEGATION_STATUSES,
   isLegalDelegationTransition,
+  isRestorableAutoCancel,
   legalDelegationTargets,
+  RESTORED_DELEGATION_STATUS,
 } from './delegation-state-machine';
 
 // Phase 7 REWORK (2026-06-20 #4) — delegation lifecycle:
@@ -94,5 +96,37 @@ describe('delegation-state-machine — cancellable statuses', () => {
     ]);
     expect(CANCELLABLE_DELEGATION_STATUSES).not.toContain('zjechal');
     expect(CANCELLABLE_DELEGATION_STATUSES).not.toContain('anulowany');
+  });
+});
+
+describe('delegation-state-machine — «Przywróć» is an exception, not an edge (docs/33 §4.2)', () => {
+  const STAMP = new Date('2026-11-10T06:00:00.000Z');
+
+  it('anulowany stays terminal in the table — no anulowany → zgloszony edge', () => {
+    expect(isLegalDelegationTransition('anulowany', 'zgloszony')).toBe(false);
+    expect(() => assertLegalDelegationTransition('anulowany', 'zgloszony')).toThrow(
+      UnprocessableEntityException,
+    );
+  });
+
+  it('restores to zgloszony', () => {
+    expect(RESTORED_DELEGATION_STATUS).toBe('zgloszony');
+  });
+
+  it('an auto-cancelled, never-restored wyjazd is restorable', () => {
+    expect(
+      isRestorableAutoCancel({ status: 'anulowany', cancelReason: 'auto_stale', restoredAt: null }),
+    ).toBe(true);
+  });
+
+  it.each([
+    ['a manual cancel', { status: 'anulowany', cancelReason: 'manual', restoredAt: null }],
+    ['an unknown-reason cancel', { status: 'anulowany', cancelReason: null, restoredAt: null }],
+    ['a second restore', { status: 'anulowany', cancelReason: 'auto_stale', restoredAt: STAMP }],
+    ['an already restored zgloszony', { status: 'zgloszony', cancelReason: 'auto_stale', restoredAt: STAMP }],
+    ['a live zgloszony', { status: 'zgloszony', cancelReason: null, restoredAt: null }],
+    ['a zjechal', { status: 'zjechal', cancelReason: null, restoredAt: null }],
+  ] as const)('%s is not restorable', (_label, row) => {
+    expect(isRestorableAutoCancel(row)).toBe(false);
   });
 });

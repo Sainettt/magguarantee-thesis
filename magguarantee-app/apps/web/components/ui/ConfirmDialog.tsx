@@ -8,8 +8,13 @@
 // Behaviour mirrors the reason variant: `await onConfirm()`, close on resolve,
 // stay OPEN on reject so the parent can surface an error toast and the user can
 // retry. The confirm button is `<Button variant="destructive">`.
+//
+// Additive slots (Teams T2, docs/14 §7.9.20 B / G — both default to the old
+// behaviour): `details` — computed consequences under the body (a list of the
+// vehicles a save moves, a count, its skeleton or error); `confirmDisabled` —
+// keeps the confirm button off until those consequences are known.
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/ui/Button';
 import {
@@ -26,9 +31,17 @@ export interface ConfirmDialogProps {
   onOpenChange: (open: boolean) => void;
   title: string;
   body: string;
+  /**
+   * Extra content under `body` — a consequence the dialog computed (list,
+   * count, its loading skeleton or `role="alert"` error). Not part of the
+   * dialog's accessible description: give an error `role="alert"`.
+   */
+  details?: ReactNode;
   /** Confirm button label, e.g. «Wyczyść». */
   confirmLabel: string;
   cancelLabel: string;
+  /** Keeps the confirm button disabled (e.g. while `details` is still loading). */
+  confirmDisabled?: boolean;
   /**
    * Runs the action. Awaited — the dialog closes on resolve and stays open on
    * reject (parent toasts). May be sync or async.
@@ -41,8 +54,10 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   body,
+  details,
   confirmLabel,
   cancelLabel,
+  confirmDisabled = false,
   onConfirm,
 }: ConfirmDialogProps) {
   const [busy, setBusy] = useState(false);
@@ -65,6 +80,7 @@ export function ConfirmDialog({
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{body}</DialogDescription>
+          {details ? <div className="mt-2">{details}</div> : null}
         </DialogHeader>
         <DialogFooter>
           <Button
@@ -81,7 +97,7 @@ export function ConfirmDialog({
             variant="destructive"
             size="sm"
             onClick={handleConfirm}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
           >
             {confirmLabel}
           </Button>

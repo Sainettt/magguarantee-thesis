@@ -43,8 +43,9 @@ export function getPlanistaFleet(): Promise<PlanistaFleetResponse> {
 
 /**
  * `GET /fleet/dyspozytor` (dyspozytor / admin) — the read-only fleet the
- * dispatcher operates: vehicles assigned to the dispatcher's TEAM
- * (`Vehicle.dispatchTeamId === user.teamId`; Phase 11), plus
+ * dispatcher operates: vehicles assigned to ANY of the dispatcher's TEAMS
+ * (`Vehicle.dispatchTeamId ∈` his teams; Phase 11, several teams since T3 —
+ * none → an empty fleet), plus
  * drivers/trailers of the owning carriers, a KPI `stats` block and the
  * `stojaceList` idle-vehicle highlight rows. Scope is server-side (JWT
  * identity); there is no client filter param.

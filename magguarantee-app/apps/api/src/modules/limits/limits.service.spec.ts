@@ -1,11 +1,11 @@
-// Phase 4.5 — `LimitsService` unit tests.
+// `LimitsService` unit tests — km limits per ISO week (2026-10-29).
 //
 // Hand-rolled fakes over `jest.fn`, mirrors the style used in
 // `lookups.service.spec.ts` and `claims.service.update.spec.ts`. The repo
-// is stubbed; we only exercise the service's translation layer + the audit
-// `before` snapshot capture.
+// is stubbed; we only exercise the service's translation layer, the week-key
+// handling and the audit `before` / `metadata` capture.
 
-import { UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 
 import type { Prisma } from '@magguarantee/database';
 
@@ -15,18 +15,18 @@ import {
 } from '../../common/audit/audit-context';
 import {
   LimitsRepository,
-  type MonthlyLimitRow,
-  type UpsertMonthlyLimitData,
+  type WeeklyLimitRow,
+  type WeeklyLimitValues,
 } from './limits.repository';
 import { LimitsService } from './limits.service';
 
 const NOW = new Date('2026-05-01T10:00:00.000Z');
 
-function makeRow(overrides: Partial<MonthlyLimitRow> = {}): MonthlyLimitRow {
+function makeRow(overrides: Partial<WeeklyLimitRow> = {}): WeeklyLimitRow {
   return {
     id: '00000000-0000-0000-0000-000000000001',
-    year: 2026,
-    month: 5,
+    isoYear: 2026,
+    isoWeek: 23,
     kmPerDay: 220,
     ratePerKm: 0.85,
     kmPerSaturday: null,
@@ -36,35 +36,69 @@ function makeRow(overrides: Partial<MonthlyLimitRow> = {}): MonthlyLimitRow {
   };
 }
 
+interface Captured {
+  list?: { isoYear: number };
+  find?: { isoYear: number; isoWeek: number };
+  upsert?: { isoYear: number; isoWeek: number; values: WeeklyLimitValues };
+  listWeeks?: { isoYear: number; weeks: number[] };
+  upsertMany?: { isoYear: number; weeks: number[]; values: WeeklyLimitValues };
+}
+
 function makeRepo(opts: {
-  listRows?: MonthlyLimitRow[];
-  existing?: MonthlyLimitRow | null;
-  upsertResult?: MonthlyLimitRow;
-  captured?: {
-    upsert?: UpsertMonthlyLimitData;
-    list?: { year: number };
-    find?: { year: number; month: number };
-  };
-}): LimitsRepository {
+  rows?: WeeklyLimitRow[];
+  existing?: WeeklyLimitRow | null;
+  upsertResult?: WeeklyLimitRow;
+  captured?: Captured;
+}): LimitsRepository & { [K in keyof LimitsRepository]: jest.Mock } {
+  const captured = opts.captured ?? {};
   return {
-    listForYear: jest.fn(async (year: number) => {
-      if (opts.captured) opts.captured.list = { year };
-      return opts.listRows ?? [];
+    listForIsoYear: jest.fn(async (isoYear: number) => {
+      captured.list = { isoYear };
+      return opts.rows ?? [];
     }),
-    findByYearMonth: jest.fn(async (year: number, month: number) => {
-      if (opts.captured) opts.captured.find = { year, month };
+    findByWeek: jest.fn(async (isoYear: number, isoWeek: number) => {
+      captured.find = { isoYear, isoWeek };
       return opts.existing ?? null;
     }),
-    upsert: jest.fn(async (data: UpsertMonthlyLimitData) => {
-      if (opts.captured) opts.captured.upsert = data;
-      return opts.upsertResult ?? makeRow({
-        year: data.year,
-        month: data.month,
-        kmPerDay: data.kmPerDay ?? null,
-        ratePerKm: data.ratePerKm ?? null,
-      });
+    upsert: jest.fn(
+      async (isoYear: number, isoWeek: number, values: WeeklyLimitValues) => {
+        captured.upsert = { isoYear, isoWeek, values };
+        return (
+          opts.upsertResult ??
+          makeRow({
+            isoYear,
+            isoWeek,
+            kmPerDay: values.kmPerDay ?? null,
+            ratePerKm: values.ratePerKm ?? null,
+            kmPerSaturday: values.kmPerSaturday ?? null,
+          })
+        );
+      },
+    ),
+    listForWeeks: jest.fn(async (isoYear: number, weeks: readonly number[]) => {
+      captured.listWeeks = { isoYear, weeks: [...weeks] };
+      return (opts.rows ?? []).filter(
+        (r) => r.isoYear === isoYear && weeks.includes(r.isoWeek),
+      );
     }),
-  } as unknown as LimitsRepository;
+    upsertMany: jest.fn(
+      async (isoYear: number, weeks: readonly number[], values: WeeklyLimitValues) => {
+        captured.upsertMany = { isoYear, weeks: [...weeks], values };
+        return [...weeks]
+          .sort((a, b) => a - b)
+          .map((isoWeek) =>
+            makeRow({
+              id: `row-${isoYear}-${isoWeek}`,
+              isoYear,
+              isoWeek,
+              kmPerDay: values.kmPerDay ?? null,
+              ratePerKm: values.ratePerKm ?? null,
+              kmPerSaturday: values.kmPerSaturday ?? null,
+            }),
+          );
+      },
+    ),
+  } as unknown as LimitsRepository & { [K in keyof LimitsRepository]: jest.Mock };
 }
 
 /**
@@ -84,30 +118,29 @@ async function withAuditContext<T>(
   return { result, store };
 }
 
-describe('LimitsService.listForYear', () => {
-  it('maps repository rows to DTO and forwards the year filter', async () => {
+describe('LimitsService.listForIsoYear', () => {
+  it('maps repository rows to DTOs and forwards the ISO year', async () => {
     const rows = [
-      makeRow({ year: 2026, month: 1, kmPerDay: 200, ratePerKm: 0.8 }),
+      makeRow({ isoWeek: 1, kmPerDay: 200, ratePerKm: 0.8 }),
       makeRow({
         id: '00000000-0000-0000-0000-000000000002',
-        year: 2026,
-        month: 2,
+        isoWeek: 53,
         kmPerDay: null,
         ratePerKm: 0.9,
+        kmPerSaturday: 0,
       }),
     ];
-    const captured: { list?: { year: number } } = {};
-    const repo = makeRepo({ listRows: rows, captured });
-    const svc = new LimitsService(repo);
+    const captured: Captured = {};
+    const svc = new LimitsService(makeRepo({ rows, captured }));
 
-    const out = await svc.listForYear(2026);
+    const out = await svc.listForIsoYear(2026);
 
-    expect(captured.list).toEqual({ year: 2026 });
+    expect(captured.list).toEqual({ isoYear: 2026 });
     expect(out).toEqual([
       {
         id: '00000000-0000-0000-0000-000000000001',
-        year: 2026,
-        month: 1,
+        isoYear: 2026,
+        isoWeek: 1,
         kmPerDay: 200,
         ratePerKm: 0.8,
         kmPerSaturday: null,
@@ -116,140 +149,214 @@ describe('LimitsService.listForYear', () => {
       },
       {
         id: '00000000-0000-0000-0000-000000000002',
-        year: 2026,
-        month: 2,
+        isoYear: 2026,
+        isoWeek: 53,
         kmPerDay: null,
         ratePerKm: 0.9,
-        kmPerSaturday: null,
+        // `0` (switched off) is NOT collapsed into `null` (not configured).
+        kmPerSaturday: 0,
         createdAt: NOW.toISOString(),
         updatedAt: NOW.toISOString(),
       },
     ]);
   });
 
-  it('returns an empty array when the year has no rows', async () => {
-    const repo = makeRepo({ listRows: [] });
-    const svc = new LimitsService(repo);
-    const out = await svc.listForYear(1999);
-    expect(out).toEqual([]);
+  it('returns an empty array when the ISO year has no rows', async () => {
+    const svc = new LimitsService(makeRepo({ rows: [] }));
+    await expect(svc.listForIsoYear(2031)).resolves.toEqual([]);
   });
 });
 
 describe('LimitsService.upsert', () => {
-  it('INSERT path: creates a new row when none exists, no before snapshot', async () => {
-    const captured: {
-      upsert?: UpsertMonthlyLimitData;
-      find?: { year: number; month: number };
-    } = {};
-    const repo = makeRepo({
-      existing: null,
-      upsertResult: makeRow({ year: 2026, month: 7, kmPerDay: 230, ratePerKm: 0.92 }),
-      captured,
-    });
-    const svc = new LimitsService(repo);
+  it('INSERT path: parses the key, writes only the sent keys, no before snapshot', async () => {
+    const captured: Captured = {};
+    const svc = new LimitsService(makeRepo({ existing: null, captured }));
 
     const { result, store } = await withAuditContext(() =>
-      svc.upsert('2026-07', { kmPerDay: 230, ratePerKm: 0.92 }),
+      svc.upsert('2026-W07', { kmPerDay: 230, ratePerKm: 0.92 }),
     );
 
-    expect(captured.find).toEqual({ year: 2026, month: 7 });
+    expect(captured.find).toEqual({ isoYear: 2026, isoWeek: 7 });
     expect(captured.upsert).toEqual({
-      year: 2026,
-      month: 7,
-      kmPerDay: 230,
-      ratePerKm: 0.92,
+      isoYear: 2026,
+      isoWeek: 7,
+      values: { kmPerDay: 230, ratePerKm: 0.92 },
     });
-    expect(result.year).toBe(2026);
-    expect(result.month).toBe(7);
-    expect(result.kmPerDay).toBe(230);
-    expect(result.ratePerKm).toBe(0.92);
+    expect('kmPerSaturday' in captured.upsert!.values).toBe(false);
+    expect(result).toMatchObject({ isoYear: 2026, isoWeek: 7, kmPerDay: 230, ratePerKm: 0.92 });
     // INSERT path → no pre-mutation row to snapshot.
     expect(store.before).toBeUndefined();
   });
 
-  it('UPDATE path: captures a before snapshot when the row exists', async () => {
-    const existing = makeRow({
-      id: 'row-existing',
-      year: 2026,
-      month: 5,
-      kmPerDay: 200,
-      ratePerKm: 0.8,
-    });
-    const captured: { upsert?: UpsertMonthlyLimitData } = {};
-    const repo = makeRepo({
-      existing,
-      upsertResult: makeRow({
-        id: 'row-existing',
-        year: 2026,
-        month: 5,
-        kmPerDay: 250,
-        ratePerKm: 0.8,
-      }),
-      captured,
-    });
-    const svc = new LimitsService(repo);
+  it('UPDATE path: captures a before snapshot of the existing row', async () => {
+    const existing = makeRow({ id: 'row-existing', isoWeek: 23, kmPerDay: 200, ratePerKm: 0.8 });
+    const captured: Captured = {};
+    const svc = new LimitsService(makeRepo({ existing, captured }));
 
     const { result, store } = await withAuditContext(() =>
-      svc.upsert('2026-05', { kmPerDay: 250 }),
+      svc.upsert('2026-W23', { kmPerDay: 250 }),
     );
 
     expect(store.before).toEqual({
       id: 'row-existing',
-      year: 2026,
-      month: 5,
+      isoYear: 2026,
+      isoWeek: 23,
       kmPerDay: 200,
       ratePerKm: 0.8,
       kmPerSaturday: null,
     });
-    // `ratePerKm` omitted → not written by upsert (Prisma keeps existing value).
-    expect(captured.upsert).toEqual({
-      year: 2026,
-      month: 5,
-      kmPerDay: 250,
-    });
+    // `ratePerKm` omitted → not written (the column keeps its value).
+    expect(captured.upsert).toEqual({ isoYear: 2026, isoWeek: 23, values: { kmPerDay: 250 } });
     expect(result.kmPerDay).toBe(250);
   });
 
-  it('writes kmPerSaturday through to the repository and DTO', async () => {
-    const captured: { upsert?: UpsertMonthlyLimitData } = {};
-    const repo = makeRepo({
-      existing: null,
-      upsertResult: makeRow({
-        year: 2026,
-        month: 8,
-        kmPerDay: 540,
-        ratePerKm: 0.5,
-        kmPerSaturday: 270,
-      }),
-      captured,
-    });
-    const svc = new LimitsService(repo);
+  it('writes `0` as a value ("switched off"), not as an omission', async () => {
+    const captured: Captured = {};
+    const svc = new LimitsService(makeRepo({ captured }));
 
     const { result } = await withAuditContext(() =>
-      svc.upsert('2026-08', { kmPerDay: 540, ratePerKm: 0.5, kmPerSaturday: 270 }),
+      svc.upsert('2026-W10', { kmPerDay: 0, ratePerKm: 0, kmPerSaturday: 0 }),
     );
 
-    expect(captured.upsert).toEqual({
-      year: 2026,
-      month: 8,
-      kmPerDay: 540,
-      ratePerKm: 0.5,
-      kmPerSaturday: 270,
-    });
-    expect(result.kmPerSaturday).toBe(270);
+    expect(captured.upsert!.values).toEqual({ kmPerDay: 0, ratePerKm: 0, kmPerSaturday: 0 });
+    expect(result).toMatchObject({ kmPerDay: 0, ratePerKm: 0, kmPerSaturday: 0 });
   });
 
-  it('rejects an invalid yearMonth (422)', async () => {
+  it('drops keys present as `undefined` (absent ⇒ column untouched)', async () => {
+    const captured: Captured = {};
+    const svc = new LimitsService(makeRepo({ captured }));
+
+    await withAuditContext(() =>
+      svc.upsert('2026-W10', { kmPerDay: undefined, kmPerSaturday: 270 }),
+    );
+
+    expect(captured.upsert!.values).toEqual({ kmPerSaturday: 270 });
+    expect('kmPerDay' in captured.upsert!.values).toBe(false);
+  });
+
+  it('accepts W53 of a 53-week ISO year and the year-boundary W01', async () => {
+    const captured: Captured = {};
+    const svc = new LimitsService(makeRepo({ captured }));
+
+    await withAuditContext(() => svc.upsert('2026-W53', { kmPerDay: 1 }));
+    expect(captured.upsert).toMatchObject({ isoYear: 2026, isoWeek: 53 });
+
+    await withAuditContext(() => svc.upsert('2026-W01', { kmPerDay: 1 }));
+    expect(captured.upsert).toMatchObject({ isoYear: 2026, isoWeek: 1 });
+  });
+
+  it.each([
+    ['2027-W53', 'W53 of a 52-week ISO year'],
+    ['2026-W54', 'week 54'],
+    ['2026-W00', 'week 0'],
+    ['2026-W5', 'one-digit week'],
+    ['2026-05', 'the old YYYY-MM month key'],
+    ['2026w05', 'missing dash, lower-case w'],
+    ['', 'empty'],
+  ])('rejects %s (%s) with 400 before touching the repository', async (key) => {
     const repo = makeRepo({});
     const svc = new LimitsService(repo);
-    await expect(svc.upsert('not-a-date', { kmPerDay: 1 })).rejects.toBeInstanceOf(
-      UnprocessableEntityException,
+
+    await expect(svc.upsert(key, { kmPerDay: 1 })).rejects.toBeInstanceOf(BadRequestException);
+    expect(repo.findByWeek).not.toHaveBeenCalled();
+    expect(repo.upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe('LimitsService.bulkUpsert', () => {
+  it('writes every selected week with the same partial payload, sorted', async () => {
+    const captured: Captured = {};
+    const svc = new LimitsService(makeRepo({ rows: [], captured }));
+
+    const { result } = await withAuditContext(() =>
+      svc.bulkUpsert({ isoYear: 2026, weeks: [12, 10, 11], kmPerDay: 0, kmPerSaturday: 0 }),
     );
-    await expect(svc.upsert('2026-13', { kmPerDay: 1 })).rejects.toBeInstanceOf(
-      UnprocessableEntityException,
+
+    // Weeks are normalised (sorted) before they reach the repository.
+    expect(captured.upsertMany).toEqual({
+      isoYear: 2026,
+      weeks: [10, 11, 12],
+      // `ratePerKm` NOT supplied ⇒ absent ⇒ column left untouched.
+      values: { kmPerDay: 0, kmPerSaturday: 0 },
+    });
+    expect(result.map((r) => r.isoWeek)).toEqual([10, 11, 12]);
+    expect(result.every((r) => r.kmPerDay === 0 && r.kmPerSaturday === 0)).toBe(true);
+  });
+
+  it('omits unspecified fields entirely (no accidental NULL/0 write)', async () => {
+    const captured: Captured = {};
+    const svc = new LimitsService(makeRepo({ rows: [], captured }));
+
+    await withAuditContext(() =>
+      svc.bulkUpsert({ isoYear: 2026, weeks: [6], ratePerKm: 0.52 }),
     );
-    await expect(svc.upsert('2026-00', { kmPerDay: 1 })).rejects.toBeInstanceOf(
-      UnprocessableEntityException,
+
+    expect(captured.upsertMany!.values).toEqual({ ratePerKm: 0.52 });
+    expect('kmPerDay' in captured.upsertMany!.values).toBe(false);
+    expect('kmPerSaturday' in captured.upsertMany!.values).toBe(false);
+  });
+
+  it('snapshots ONLY the affected rows into the audit `before`', async () => {
+    const rows = [
+      makeRow({ id: 'r1', isoWeek: 1, kmPerDay: 540, ratePerKm: 0.5 }),
+      makeRow({ id: 'r2', isoWeek: 2, kmPerDay: 500, ratePerKm: 0.5 }),
+      // Week 9 is NOT in the payload — must not appear in `before`.
+      makeRow({ id: 'r9', isoWeek: 9, kmPerDay: 400, ratePerKm: 0.5 }),
+    ];
+    const captured: Captured = {};
+    const svc = new LimitsService(makeRepo({ rows, captured }));
+
+    const { store } = await withAuditContext(() =>
+      svc.bulkUpsert({ isoYear: 2026, weeks: [2, 1], kmPerDay: 0 }),
     );
+
+    expect(captured.listWeeks).toEqual({ isoYear: 2026, weeks: [1, 2] });
+    expect(store.before).toEqual({
+      isoYear: 2026,
+      weeks: [1, 2],
+      rows: [
+        { id: 'r1', isoYear: 2026, isoWeek: 1, kmPerDay: 540, ratePerKm: 0.5, kmPerSaturday: null },
+        { id: 'r2', isoYear: 2026, isoWeek: 2, kmPerDay: 500, ratePerKm: 0.5, kmPerSaturday: null },
+      ],
+    });
+  });
+
+  it('records the request payload in the audit metadata (intent, not just diff)', async () => {
+    const svc = new LimitsService(makeRepo({ rows: [] }));
+
+    const { store } = await withAuditContext(() =>
+      svc.bulkUpsert({ isoYear: 2026, weeks: [53, 52], kmPerDay: 0 }),
+    );
+
+    expect(store.metadata).toEqual({
+      payload: { isoYear: 2026, weeks: [52, 53], kmPerDay: 0 },
+    });
+  });
+
+  it('a week with no existing row simply has no `before` entry (INSERT path)', async () => {
+    const svc = new LimitsService(makeRepo({ rows: [] }));
+
+    const { result, store } = await withAuditContext(() =>
+      svc.bulkUpsert({ isoYear: 2026, weeks: [4, 5], kmPerSaturday: 270 }),
+    );
+
+    expect((store.before as { rows: unknown[] }).rows).toEqual([]);
+    expect(result.map((r) => r.kmPerSaturday)).toEqual([270, 270]);
+  });
+
+  it('rejects W53 of a 52-week ISO year with 400 and writes nothing (defence in depth)', async () => {
+    const repo = makeRepo({ rows: [] });
+    const svc = new LimitsService(repo);
+
+    const { store } = await withAuditContext(async () => {
+      await expect(
+        svc.bulkUpsert({ isoYear: 2027, weeks: [52, 53], kmPerDay: 0 }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    expect(repo.listForWeeks).not.toHaveBeenCalled();
+    expect(repo.upsertMany).not.toHaveBeenCalled();
+    expect(store.before).toBeUndefined();
+    expect(store.metadata).toBeUndefined();
   });
 });

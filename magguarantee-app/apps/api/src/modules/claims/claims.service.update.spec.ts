@@ -24,6 +24,7 @@ import {
 
 import type { Prisma } from '@magguarantee/database';
 import type {
+  BoardDay,
   ClaimStatus,
   KmCalcBreakdown,
   KmCalcResult,
@@ -45,6 +46,7 @@ import type { KmCalcService } from '../km-calc/km-calc.service';
 import type { MailService } from '../mail/mail.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { TrailersRepository } from '../trailers/trailers.repository';
+import type { VehicleDailyKmRepository } from '../vehicles/vehicle-daily-km.repository';
 import type { VehiclesRepository } from '../vehicles/vehicles.repository';
 import { ClaimsService } from './claims.service';
 import type {
@@ -53,6 +55,8 @@ import type {
   UpdateClaimData,
 } from './claims.repository';
 import type { NrZglService } from './nr-zgl.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
+import { makeWeekRow } from '../../common/testing/week-breakdown';
 
 /**
  * Open an `AuditContext` around a service call so the service's
@@ -81,14 +85,13 @@ async function withAuditContext<T>(
 const NOW = new Date('2026-05-15T10:00:00.000Z');
 
 function makeAuth(role: AuthUser['role'], sub = 'u-actor'): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'actor',
     email: 'actor@example.com',
     name: 'Actor',
-    role,
     mustChangePassword: false,
-  };
+  });
 }
 
 function makeBreakdown(): KmCalcBreakdown {
@@ -100,23 +103,20 @@ function makeBreakdown(): KmCalcBreakdown {
     rawTotalDays: 20,
     kmGuaranteed: 10_800,
     ratePerKmEffective: 0.5,
+    // One row per ISO week of 01.04–20.04.2026 (W14 … W17), 540 km/day, no
+    // Saturday guarantee. Hand-rolled: 5 counted days each keeps the round 20.
     breakdown: [
-      {
-        yearMonth: '2026-04',
-        workingDays: 20,
-        kmPerDay: 540,
-        ratePerKm: 0.5,
-        // Odd-Saturday feature OFF in this fixture (no kmPerSaturday).
-        saturdaysCounted: 0,
-        kmPerSaturday: 0,
-        kmFromSaturdays: 0,
-        kmInMonth: 10_800,
-        saturdayDays: [],
-        excludedDays: [],
-      },
+      makeWeekRow('2026-W14', { periodStart: '2026-04-01' }),
+      makeWeekRow('2026-W15'),
+      makeWeekRow('2026-W16'),
+      makeWeekRow('2026-W17', { periodEnd: '2026-04-20' }),
     ],
     firstDay: null,
     lastDay: null,
+    // Settlement fields (2026-09-20): every week of this fixture has its
+    // guarantee ON, so the active day count equals the total.
+    daysActive: 20,
+    daysTotal: 20,
   };
 }
 
@@ -127,7 +127,7 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     carrierId: 'c-1',
     carrier: { id: 'c-1', login: 'pwz1', name: 'Pwz One' },
     vehicleId: 'v-1',
-    vehicle: { id: 'v-1', plateNumber: 'WX12345' },
+    vehicle: { id: 'v-1', plateNumber: 'WX12345', sideNumber: null },
     vehiclePlateSnapshot: 'WX12345',
     dateStart: new Date('2026-04-01T00:00:00.000Z'),
     dateEnd: new Date('2026-04-20T00:00:00.000Z'),
@@ -145,6 +145,9 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     statusChangedAt: new Date('2026-04-21T08:00:00.000Z'),
     decidedById: null,
     decidedBy: null,
+    // docs/42 stage 2 — the first decision stamp (null until decided).
+    decidedAt: null,
+    decidedFromAuthorization: false,
     // NA_WERYFIKACJI fixtures now carry a verification stamp so the decision
     // gate (`_assertVerifiedIfNaWeryfikacji`) passes by default; the dedicated
     // gate tests override `verifiedAt: null` to assert the 422.
@@ -152,6 +155,7 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     verifiedById: 'u-verifier',
     verifiedBy: { id: 'u-verifier', login: 'ver', name: 'Verifier' },
     comment: null,
+    decisionComment: null,
     orderNumber: null,
     orderDate: null,
     amountApproved: null,
@@ -189,6 +193,8 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     delegationPlannedReturnAt: null,
     delegationActualReturnAt: null,
     delegationStatus: null,
+    delegationBreakAnchorAt: null,
+    delegationBreakDeadlineAt: null,
     periodAdjustedByVerifier: false,
     autoRecalcState: 'none',
     createdAt: new Date('2026-04-21T08:00:00.000Z'),
@@ -228,6 +234,11 @@ function makeClaimsRepo(seed: ClaimRow[] = []): ClaimsRepoFake {
           ...(data.decidedById !== undefined
             ? { decidedById: data.decidedById }
             : {}),
+          // docs/42 stage 2 — the first decision stamp.
+          ...(data.decidedAt !== undefined ? { decidedAt: data.decidedAt } : {}),
+          ...(data.decidedFromAuthorization !== undefined
+            ? { decidedFromAuthorization: data.decidedFromAuthorization }
+            : {}),
           ...(data.verifiedAt !== undefined
             ? { verifiedAt: data.verifiedAt }
             : {}),
@@ -235,6 +246,9 @@ function makeClaimsRepo(seed: ClaimRow[] = []): ClaimsRepoFake {
             ? { verifiedById: data.verifiedById }
             : {}),
           ...(data.comment !== undefined ? { comment: data.comment } : {}),
+          ...(data.decisionComment !== undefined
+            ? { decisionComment: data.decisionComment }
+            : {}),
           ...(data.orderNumber !== undefined
             ? { orderNumber: data.orderNumber }
             : {}),
@@ -384,6 +398,8 @@ function makePrismaService(): PrismaService {
     user: { findFirst: jest.fn(async () => null) },
     carrier: { findFirst: jest.fn(async () => null) },
     vehicle: { findFirst: jest.fn(async () => null) },
+    delegation: { findFirst: jest.fn(async () => null) },
+    vehiclePlannerAssignment: { findMany: jest.fn(async () => []) },
     appConfig: { findMany: jest.fn(async () => []) },
     claim: { update: jest.fn(), findFirst: jest.fn() },
     claimSequence: { upsert: jest.fn() },
@@ -424,6 +440,8 @@ function makeNotifyingPrismaService(): PrismaService {
       })),
     },
     vehicle: { findFirst: jest.fn(async () => null) },
+    delegation: { findFirst: jest.fn(async () => null) },
+    vehiclePlannerAssignment: { findMany: jest.fn(async () => []) },
     appConfig: { findMany: jest.fn(async () => []) },
     claim: { update: jest.fn(), findFirst: jest.fn() },
     claimSequence: { upsert: jest.fn() },
@@ -498,6 +516,7 @@ function makeService(
   km: KmCalcService,
   audit: AuditWriter,
   prisma: PrismaService,
+  dailyKm?: VehicleDailyKmRepository,
 ): ClaimsService {
   // The four ownership repos and NrZglService are not exercised in this
   // verifier-side path. Bare `{}` casts are fine because the methods we hit
@@ -513,6 +532,9 @@ function makeService(
     noop as NrZglService,
     prisma,
     audit,
+    undefined,
+    undefined,
+    dailyKm,
   );
 }
 
@@ -624,7 +646,11 @@ describe('ClaimsService.update — Phase 4 sub-slice 4.1', () => {
     const out = await svc.update(makeAuth('pracownik'), seeded.nrZgl, dto);
 
     expect(out.status).toBe('ODRZUCONO');
-    expect(out.comment).toBe('Brak podstaw — niepoprawne dane.');
+    // UWAGI #4 — the reason is the verifier's `decisionComment`; the
+    // carrier's `comment` (null in this fixture) is not written.
+    expect(out.decisionComment).toBe('Brak podstaw — niepoprawne dane.');
+    expect(out.comment).toBeNull();
+    expect(repoFake.updateWithinCalls[0]!.data).not.toHaveProperty('comment');
     // KmCalcService MUST NOT have been touched — no correction fields.
     expect(km.calls).toHaveLength(0);
 
@@ -1792,12 +1818,7 @@ describe('ClaimsService — hours-adjusted Decimal split (submit + reklamacja)',
     } as unknown as ClaimsRepository;
 
     const carriersRepo = {
-      list: jest.fn(async () => [
-        {
-          id: 'c-1',
-          userId: 'u-carrier-1',
-        },
-      ]),
+      findIdByUserId: jest.fn(async (userId: string) => (userId === 'u-carrier-1' ? 'c-1' : null)),
     } as unknown as CarriersRepository;
     const vehiclesRepo = {
       findById: jest.fn(async () => ({
@@ -1830,6 +1851,8 @@ describe('ClaimsService — hours-adjusted Decimal split (submit + reklamacja)',
       user: { findFirst: jest.fn(async () => null) },
       carrier: { findFirst: jest.fn(async () => null) },
       vehicle: { findFirst: jest.fn(async () => null) },
+      delegation: { findFirst: jest.fn(async () => null) },
+      vehiclePlannerAssignment: { findMany: jest.fn(async () => []) },
     };
     const prisma = {
       client: prismaClient,
@@ -1855,9 +1878,14 @@ describe('ClaimsService — hours-adjusted Decimal split (submit + reklamacja)',
         vehicle: {
           id: 'v-1',
           plateNumber: 'WX12345',
-          // Guarantee gate — eager relation carries `agreement`; `true` so the
-          // submit clears `_resolveDelegationContext`.
+          // Guarantee gate — eager relation carries `agreement` + the live
+          // porozumienie scans (docs/33 `isAgreementEffective`) so the submit
+          // clears `_resolveDelegationContext`.
           agreement: true,
+          agreementScans: [
+            { category: 'agreement', status: 'approved', expiresAt: null, deletedAt: null },
+          ],
+          gpsDeviceNumber: null,
           plannerId: null,
           dispatchTeamId: null,
           dispatchTeam: null,
@@ -1874,6 +1902,9 @@ describe('ClaimsService — hours-adjusted Decimal split (submit + reklamacja)',
         plannedReturnAt: new Date('2026-05-12T00:00:00.000Z'),
         actualReturnAt: new Date('2026-05-13T00:00:00.000Z'),
         claimId: null,
+        // docs/33 gates — GPS snapshot present, reported in time.
+        gpsDeviceNumberAtDeparture: 'GPS-1',
+        lateNotice: false,
       })),
     } as unknown as import('../delegations/delegations.repository').DelegationsRepository;
     // Phase 7 §0″ finish — mileage is ALWAYS the daily-km sum (no body
@@ -1960,9 +1991,7 @@ describe('ClaimsService — hours-adjusted Decimal split (submit + reklamacja)',
       } as unknown as ClaimsRepository;
     }
     const carriersRepo = {
-      list: jest.fn(async () => [
-        { id: 'c-1', userId: 'u-carrier-1' },
-      ]),
+      findIdByUserId: jest.fn(async (userId: string) => (userId === 'u-carrier-1' ? 'c-1' : null)),
     } as unknown as CarriersRepository;
     const driversRepo = {} as DriversRepository;
     const trailersRepo = {} as TrailersRepository;
@@ -1974,6 +2003,8 @@ describe('ClaimsService — hours-adjusted Decimal split (submit + reklamacja)',
       user: { findFirst: jest.fn(async () => null) },
       carrier: { findFirst: jest.fn(async () => null) },
       vehicle: { findFirst: jest.fn(async () => null) },
+      delegation: { findFirst: jest.fn(async () => null) },
+      vehiclePlannerAssignment: { findMany: jest.fn(async () => []) },
     };
     const prisma = {
       client: prismaReklamacjaClient,
@@ -2049,5 +2080,702 @@ describe('ClaimsService — hours-adjusted Decimal split (submit + reklamacja)',
     expect(updates).toHaveLength(1);
     // No prior snapshot → fall back to the current applied value (3).
     expect(updates[0]!.data.origHoursAdjusted).toBe(3);
+  });
+});
+
+// ── ACCEPT of a mixed period — board gates (docs/20 §0⁵) ─────────────
+//
+// A period with a switched-off week is paid on the weryfikator's daily-km
+// board AS IT STANDS AT THE DECISION. The accept therefore always re-prices
+// (forced recalc) and is refused while a counted day is missing
+// (CLAIM_BOARD_INCOMPLETE) or the live amount is not the one the verification
+// saved and — over threshold — Approver cleared (CLAIM_BOARD_CHANGED). Rejection
+// and reklamacja paths are never gated.
+
+describe('ClaimsService.update — accept of a mixed period (board gates)', () => {
+  beforeAll(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  // 21.08–18.09.2025 per ISO week: W34 (from Thu 21.08) and W35 off — the 7
+  // counted August days; W36, W37 and W38 (to Thu 18.09) on — 14 × 540 =
+  // 7560 km. drivenDays 21 ⇒ Approver threshold 500 €.
+  const MIXED_WEEKS = [
+    makeWeekRow('2025-W34', { periodStart: '2025-08-21', workingDays: 2, kmPerDay: 0 }),
+    makeWeekRow('2025-W35', { kmPerDay: 0 }),
+    makeWeekRow('2025-W36'),
+    makeWeekRow('2025-W37'),
+    makeWeekRow('2025-W38', { periodEnd: '2025-09-18', workingDays: 4 }),
+  ];
+  const MIXED_CALC: Partial<KmCalcResult> = {
+    totalDays: 21,
+    rawTotalDays: 21,
+    kmGuaranteed: 7_560,
+    ratePerKmEffective: 0.5,
+    breakdown: MIXED_WEEKS,
+  };
+
+  /** Verified mixed-period wniosek whose saved dopłata is `paymentEur`. */
+  function mixedClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
+    return makeClaim({
+      dateStart: new Date('2025-08-21T00:00:00.000Z'),
+      dateEnd: new Date('2025-09-18T00:00:00.000Z'),
+      drivenDays: 21,
+      mileage: 6_000,
+      kmGuaranteed: 7_560,
+      kmDifference: 5_560,
+      paymentEur: 2_780,
+      hoursAdjustedValue: 2,
+      breakdown: {
+        totalDays: 21,
+        rawTotalDays: 21,
+        kmGuaranteed: 7_560,
+        ratePerKmEffective: 0.5,
+        breakdown: MIXED_WEEKS,
+        firstDay: null,
+        lastDay: null,
+        daysActive: 14,
+        daysTotal: 21,
+        mileageEffective: 2_000,
+        mileageSource: 'board',
+      },
+      ...overrides,
+    });
+  }
+
+  /** Every September day 01..18: `km` on the 1st, the rest idle, minus `missing`. */
+  function septemberBoard(km: number, missing: readonly string[] = []): BoardDay[] {
+    const rows: BoardDay[] = [];
+    for (let d = 1; d <= 18; d += 1) {
+      const date = `2025-09-${d < 10 ? `0${d}` : d}`;
+      if (missing.includes(date)) continue;
+      rows.push(
+        d === 1 ? { date, state: 'drove', km } : { date, state: 'idle', km: null },
+      );
+    }
+    return rows;
+  }
+
+  function makeBoardRepo(board: BoardDay[]): {
+    repo: VehicleDailyKmRepository;
+    boardSpy: jest.Mock;
+  } {
+    const boardSpy = jest.fn(async () => board);
+    return {
+      repo: { listBoardDays: boardSpy } as unknown as VehicleDailyKmRepository,
+      boardSpy,
+    };
+  }
+
+  function accept(amountApproved = 2_780): UpdateClaimDto {
+    return {
+      targetStatus: 'ZAAKCEPTOWANO',
+      orderNumber: 'ZL-1',
+      orderDate: '2025-09-30',
+      amountApproved,
+    };
+  }
+  const ACCEPT = accept();
+
+  async function catchUpdate(
+    svc: ClaimsService,
+    nrZgl: string,
+    dto: UpdateClaimDto,
+  ): Promise<unknown> {
+    try {
+      await withAuditContext(() => svc.update(makeAuth('pracownik'), nrZgl, dto));
+    } catch (e) {
+      return e;
+    }
+    return undefined;
+  }
+
+  it('B1. gaps in an active week ⇒ 422 CLAIM_BOARD_INCOMPLETE with the dates, no writes', async () => {
+    const seeded = mixedClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const svc = makeService(
+      repoFake,
+      makeKmCalcService(MIXED_CALC).svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+      makeBoardRepo(septemberBoard(2_000, ['2025-09-06', '2025-09-18'])).repo,
+    );
+
+    const caught = await catchUpdate(svc, seeded.nrZgl, ACCEPT);
+
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    const body = (caught as UnprocessableEntityException).getResponse() as {
+      code?: string;
+      message?: string;
+      extensions?: { code?: string; missingDates?: string[] };
+    };
+    expect(body.code).toBe('CLAIM_BOARD_INCOMPLETE');
+    expect(body.extensions).toEqual({
+      code: 'CLAIM_BOARD_INCOMPLETE',
+      missingDates: ['2025-09-06', '2025-09-18'],
+    });
+    expect(body.message).toBe(
+      'Nie można zaakceptować wniosku — brak przebiegu na tablicy km za 2 dni ' +
+        'w tygodniach z gwarancją: 06.09.2025, 18.09.2025. ' +
+        'Poczekaj, aż weryfikator uzupełni dane.',
+    );
+    expect(repoFake.updateWithinCalls).toHaveLength(0);
+  });
+
+  it('B1b. a single missing day reads «1 dzień»', async () => {
+    const seeded = mixedClaim();
+    const svc = makeService(
+      makeClaimsRepo([seeded]),
+      makeKmCalcService(MIXED_CALC).svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+      makeBoardRepo(septemberBoard(2_000, ['2025-09-18'])).repo,
+    );
+
+    const caught = await catchUpdate(svc, seeded.nrZgl, ACCEPT);
+
+    const body = (caught as UnprocessableEntityException).getResponse() as {
+      message?: string;
+    };
+    expect(body.message).toContain('za 1 dzień w tygodniach z gwarancją: 18.09.2025.');
+  });
+
+  it('B2. ODRZUCONO with gaps is NOT gated (and does not even re-price)', async () => {
+    const seeded = mixedClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const km = makeKmCalcService(MIXED_CALC);
+    const board = makeBoardRepo(septemberBoard(2_000, ['2025-09-18']));
+    const svc = makeService(
+      repoFake,
+      km.svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+      board.repo,
+    );
+
+    await withAuditContext(() =>
+      svc.update(makeAuth('pracownik'), seeded.nrZgl, {
+        targetStatus: 'ODRZUCONO',
+        comment: 'Brak podstaw.',
+      }),
+    );
+
+    expect(repoFake.updateWithinCalls[0]!.data.status).toBe('ODRZUCONO');
+    expect(km.calls).toHaveLength(0);
+    expect(board.boardSpy).not.toHaveBeenCalled();
+  });
+
+  it('B3. the board moved since verification (live 1_030 € ≠ saved 2_780 €) ⇒ 422 CLAIM_BOARD_CHANGED', async () => {
+    const seeded = mixedClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const svc = makeService(
+      repoFake,
+      makeKmCalcService(MIXED_CALC).svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+      makeBoardRepo(septemberBoard(5_500)).repo,
+    );
+
+    const caught = await catchUpdate(svc, seeded.nrZgl, ACCEPT);
+
+    expect(caught).toBeInstanceOf(UnprocessableEntityException);
+    const body = (caught as UnprocessableEntityException).getResponse() as {
+      code?: string;
+      message?: string;
+      extensions?: { code?: string };
+    };
+    expect(body.code).toBe('CLAIM_BOARD_CHANGED');
+    expect(body.extensions?.code).toBe('CLAIM_BOARD_CHANGED');
+    expect(body.message).toBe(
+      'Kwota dopłaty różni się od zapisanej przy weryfikacji — zmieniła się ' +
+        'tablica km albo dane wniosku. Zapisz weryfikację ponownie, a następnie ' +
+        'podejmij decyzję.',
+    );
+    expect(repoFake.updateWithinCalls).toHaveLength(0);
+  });
+
+  it('B4. same amount but over threshold with the gate never armed (verified with gaps) ⇒ 422 CLAIM_BOARD_CHANGED', async () => {
+    const seeded = mixedClaim({ approverGateRequired: false });
+    const repoFake = makeClaimsRepo([seeded]);
+    const svc = makeService(
+      repoFake,
+      makeKmCalcService(MIXED_CALC).svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+      makeBoardRepo(septemberBoard(2_000)).repo,
+    );
+
+    const caught = await catchUpdate(svc, seeded.nrZgl, ACCEPT);
+
+    const body = (caught as UnprocessableEntityException).getResponse() as {
+      code?: string;
+    };
+    expect(body.code).toBe('CLAIM_BOARD_CHANGED');
+    expect(repoFake.updateWithinCalls).toHaveLength(0);
+  });
+
+  it('B5. complete board, unchanged amount, gate cleared at that amount ⇒ accepted on the live board', async () => {
+    const seeded = mixedClaim({
+      status: 'OCZEKUJE_NA_AUTORYZACJE' as ClaimStatus,
+      approverGateRequired: true,
+      approverGateNotifiedAt: new Date('2026-05-14T10:00:00.000Z'),
+      approverGateNotifiedAmount: 2_780,
+      approverGateClearedAt: new Date('2026-05-14T12:00:00.000Z'),
+      approverGateClearedById: 'u-clearer',
+    });
+    const repoFake = makeClaimsRepo([seeded]);
+    const km = makeKmCalcService(MIXED_CALC);
+    const board = makeBoardRepo(septemberBoard(2_000));
+    const svc = makeService(
+      repoFake,
+      km.svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+      board.repo,
+    );
+
+    await withAuditContext(() =>
+      svc.update(makeAuth('pracownik'), seeded.nrZgl, ACCEPT),
+    );
+
+    // Forced re-pricing with the stored inputs (applied korekta included).
+    expect(km.calls).toHaveLength(1);
+    expect((km.calls[0]!.input as { hoursAdjusted: number }).hoursAdjusted).toBe(2);
+    expect(board.boardSpy).toHaveBeenCalledWith(
+      'v-1',
+      new Date('2025-08-21T00:00:00.000Z'),
+      new Date('2025-09-19T00:00:00.000Z'),
+    );
+    const patch = repoFake.updateWithinCalls[0]!.data;
+    expect(patch.status).toBe('ZAAKCEPTOWANO');
+    expect(patch.paymentEur).toBe(2_780);
+    expect(patch.breakdown?.mileageSource).toBe('board');
+    expect(patch.breakdown?.mileageEffective).toBe(2_000);
+  });
+
+  it('B6. under threshold, complete, unchanged ⇒ accepted without any Approver gate', async () => {
+    const seeded = mixedClaim({ paymentEur: 80, kmDifference: 160 });
+    const repoFake = makeClaimsRepo([seeded]);
+    const svc = makeService(
+      repoFake,
+      makeKmCalcService(MIXED_CALC).svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+      makeBoardRepo(septemberBoard(7_400)).repo,
+    );
+
+    await withAuditContext(() =>
+      svc.update(makeAuth('pracownik'), seeded.nrZgl, accept(80)),
+    );
+
+    expect(repoFake.updateWithinCalls[0]!.data.status).toBe('ZAAKCEPTOWANO');
+  });
+
+  it('B6b. only the Sundays of the guaranteed weeks have no row ⇒ not a gap, accepted (docs/34 §11)', async () => {
+    const seeded = mixedClaim({ paymentEur: 80, kmDifference: 160 });
+    const repoFake = makeClaimsRepo([seeded]);
+    const svc = makeService(
+      repoFake,
+      makeKmCalcService(MIXED_CALC).svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+      // W36 / W37 Sundays 07.09 and 14.09 — no row; 0 km by default.
+      makeBoardRepo(septemberBoard(7_400, ['2025-09-07', '2025-09-14'])).repo,
+    );
+
+    await withAuditContext(() =>
+      svc.update(makeAuth('pracownik'), seeded.nrZgl, accept(80)),
+    );
+
+    const patch = repoFake.updateWithinCalls[0]!.data;
+    expect(patch.status).toBe('ZAAKCEPTOWANO');
+    expect(patch.paymentEur).toBe(80);
+  });
+
+  it('B7. a reklamacja decision on a mixed period is never gated, never re-priced', async () => {
+    const seeded = mixedClaim({
+      status: 'REKLAMACJA' as ClaimStatus,
+      statusBeforeReklamacja: 'ZAAKCEPTOWANO',
+      reklamacjaSubmitted: true,
+      reklamacjaAmount: 100,
+      amountApproved: 2_780,
+      orderNumber: 'ZL-ORIG',
+      orderDate: new Date('2025-09-30T00:00:00.000Z'),
+    });
+    const repoFake = makeClaimsRepo([seeded]);
+    const km = makeKmCalcService(MIXED_CALC);
+    const board = makeBoardRepo(septemberBoard(2_000, ['2025-09-18']));
+    const svc = makeService(
+      repoFake,
+      km.svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+      board.repo,
+    );
+
+    await withAuditContext(() =>
+      svc.update(makeAuth('pracownik'), seeded.nrZgl, {
+        targetStatus: 'REKLAMACJA_ZAAKCEPTOWANO',
+        reklamacjaOrderNumber: 'ZL-REK-1',
+      }),
+    );
+
+    expect(repoFake.updateWithinCalls[0]!.data.reklamacjaResolution).toBe('UZNANA');
+    expect(km.calls).toHaveLength(0);
+    expect(board.boardSpy).not.toHaveBeenCalled();
+  });
+
+  it('B8. an all-active accept keeps the old flow: no forced re-pricing, no board read', async () => {
+    const seeded = makeClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const km = makeKmCalcService();
+    const board = makeBoardRepo([]);
+    const svc = makeService(
+      repoFake,
+      km.svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+      board.repo,
+    );
+
+    await withAuditContext(() =>
+      svc.update(makeAuth('pracownik'), seeded.nrZgl, accept(1_400)),
+    );
+
+    expect(km.calls).toHaveLength(0);
+    expect(board.boardSpy).not.toHaveBeenCalled();
+    expect(repoFake.updateWithinCalls[0]!.data.status).toBe('ZAAKCEPTOWANO');
+  });
+});
+
+// ─── UWAGI #4 + #2 (2026-10-22) ──────────────────────────────
+//
+// #4 — the verifier's decision text lands in `decisionComment`. `comment` is the
+// carrier's submit note: no staff PATCH writes it, and the decision mails never
+// pass it off as myfloat's text (the internal mail shows it as its own block).
+// #2 — the internal decision mail deeplinks `/employee/claims?nrZgl=…`, the only
+// employee claim page (`/employee/claims/{nrZgl}` does not exist).
+
+describe('ClaimsService.update — decision text vs carrier note (UWAGI #4) + deeplink (UWAGI #2)', () => {
+  const CARRIER_NOTE = 'Kierowca czekał 3 dni na załadunek.';
+  const REASON = 'Brak podstaw do dopłaty.';
+  const ENCODED_NR = 'GWA%2F001%2F04%2F26';
+
+  beforeAll(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  /** Notifying prisma whose staff (admin + pracownik) query yields one pracownik. */
+  function makePrismaWithStaff(): PrismaService {
+    const prisma = makeNotifyingPrismaService();
+    (prisma.client.user.findMany as unknown as jest.Mock).mockImplementation(
+      async (args: { where?: { role?: unknown } }) =>
+        args.where?.role ? [{ email: 'pracownik@example.com' }] : [],
+    );
+    return prisma;
+  }
+
+  /** The decision mail is a fire-and-forget continuation with several awaits. */
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 200; i += 1) await Promise.resolve();
+  }
+
+  async function decide(
+    dto: UpdateClaimDto,
+    seed: Partial<ClaimRow> = {},
+  ): Promise<{
+    out: Awaited<ReturnType<ClaimsService['update']>>;
+    patch: UpdateClaimData;
+    mail: ReturnType<typeof makeMailServiceSpy>;
+  }> {
+    const seeded = makeClaim({ comment: CARRIER_NOTE, ...seed });
+    const repoFake = makeClaimsRepo([seeded]);
+    const mail = makeMailServiceSpy();
+    const svc = makeServiceWithMail(
+      repoFake,
+      makeKmCalcService().svc,
+      makeAuditWriter().writer,
+      makePrismaWithStaff(),
+      mail.service,
+    );
+    const out = await svc.update(makeAuth('pracownik'), seeded.nrZgl, dto);
+    await settle();
+    return { out, patch: repoFake.updateWithinCalls[0]!.data, mail };
+  }
+
+  const ACCEPT_BASE = {
+    targetStatus: 'ZAAKCEPTOWANO',
+    orderNumber: 'ZL-1',
+    orderDate: '2026-04-30',
+    amountApproved: 1_400,
+  } as const;
+
+  /** `[to, props]` of the first call of a mail spy. */
+  function firstCall(spy: jest.Mock): [string, Record<string, unknown>] {
+    return spy.mock.calls[0] as unknown as [string, Record<string, unknown>];
+  }
+
+  it('D1. ODRZUCONO writes the reason to decisionComment and leaves the carrier comment untouched', async () => {
+    const { out, patch } = await decide({ targetStatus: 'ODRZUCONO', comment: REASON });
+
+    expect(patch.decisionComment).toBe(REASON);
+    expect(patch).not.toHaveProperty('comment');
+    expect(out.decisionComment).toBe(REASON);
+    expect(out.comment).toBe(CARRIER_NOTE);
+  });
+
+  it('D2. ZAAKCEPTOWANO with a comment writes decisionComment and leaves the carrier comment untouched', async () => {
+    const { out, patch } = await decide({
+      ...ACCEPT_BASE,
+      comment: 'Dopłata zgodna z umową.',
+    });
+
+    expect(out.status).toBe('ZAAKCEPTOWANO');
+    expect(patch.decisionComment).toBe('Dopłata zgodna z umową.');
+    expect(patch).not.toHaveProperty('comment');
+    expect(out.decisionComment).toBe('Dopłata zgodna z umową.');
+    expect(out.comment).toBe(CARRIER_NOTE);
+  });
+
+  it('D3. ZAAKCEPTOWANO without a comment writes neither column', async () => {
+    const { out, patch } = await decide({ ...ACCEPT_BASE });
+
+    expect(patch).not.toHaveProperty('decisionComment');
+    expect(patch).not.toHaveProperty('comment');
+    expect(out.decisionComment).toBeNull();
+    expect(out.comment).toBe(CARRIER_NOTE);
+  });
+
+  it('D4. a reklamacja decision writes reklamacjaResponse only (neither comment nor decisionComment)', async () => {
+    const { out, patch } = await decide(
+      { targetStatus: 'REKLAMACJA_ODRZUCONO', comment: 'Bez podstaw.' },
+      {
+        status: 'REKLAMACJA',
+        statusBeforeReklamacja: 'ODRZUCONO',
+        decisionComment: 'Pierwotny powód odrzucenia.',
+        decidedById: 'u-original-decider',
+        reklamacjaSubmitted: true,
+        reklamacjaText: 'Za mało wypłacono.',
+        reklamacjaAmount: 250,
+        reklamacjaSubmittedAt: new Date('2026-05-14T08:00:00.000Z'),
+      },
+    );
+
+    expect(patch.reklamacjaResponse).toBe('Bez podstaw.');
+    expect(patch).not.toHaveProperty('comment');
+    expect(patch).not.toHaveProperty('decisionComment');
+    // The wniosek's own decision text survives the reklamacja decision.
+    expect(out.decisionComment).toBe('Pierwotny powód odrzucenia.');
+    expect(out.comment).toBe(CARRIER_NOTE);
+  });
+
+  it('D5. the carrier decision mail carries decisionComment and NOT the carrier note', async () => {
+    const { mail } = await decide({ targetStatus: 'ODRZUCONO', comment: REASON });
+
+    expect(mail.carrierDecision).toHaveBeenCalledTimes(1);
+    const [to, props] = firstCall(mail.carrierDecision);
+    expect(to).toBe('carrier@example.com');
+    expect(props.decisionLabel).toBe('ODRZUCONO');
+    expect(props.decisionComment).toBe(REASON);
+    expect(props).not.toHaveProperty('comment');
+    expect(props).not.toHaveProperty('carrierComment');
+    expect(JSON.stringify(props)).not.toContain(CARRIER_NOTE);
+    // The carrier link is untouched: the carrier detail page exists.
+    expect(props.deeplink).toBe(`http://localhost:3000/carrier/claims/${ENCODED_NR}`);
+  });
+
+  it('D6. ZAAKCEPTOWANO without a comment: the carrier mail does NOT fall back to the carrier note', async () => {
+    const { mail } = await decide({ ...ACCEPT_BASE });
+
+    expect(mail.carrierDecision).toHaveBeenCalledTimes(1);
+    const [, props] = firstCall(mail.carrierDecision);
+    expect(props.decisionComment).toBeUndefined();
+    expect(JSON.stringify(props)).not.toContain(CARRIER_NOTE);
+  });
+
+  it('D7. the internal decision mail carries both texts, each in its own prop', async () => {
+    const { mail } = await decide({ targetStatus: 'ODRZUCONO', comment: REASON });
+
+    expect(mail.internalDecision).toHaveBeenCalledTimes(1);
+    const [to, props] = firstCall(mail.internalDecision);
+    expect(to).toBe('pracownik@example.com');
+    expect(props.decisionComment).toBe(REASON);
+    expect(props.carrierComment).toBe(CARRIER_NOTE);
+    expect(props).not.toHaveProperty('comment');
+  });
+
+  it('D8. no carrier note: the internal mail gets no carrierComment', async () => {
+    const { mail } = await decide(
+      { targetStatus: 'ODRZUCONO', comment: REASON },
+      { comment: null },
+    );
+
+    const [, props] = firstCall(mail.internalDecision);
+    expect(props.decisionComment).toBe(REASON);
+    expect(props.carrierComment).toBeUndefined();
+  });
+
+  it('D9. the internal decision deeplink is /employee/claims?nrZgl=<encoded> (UWAGI #2)', async () => {
+    const { mail } = await decide({ ...ACCEPT_BASE });
+
+    const [, props] = firstCall(mail.internalDecision);
+    expect(props.deeplink).toBe(
+      `http://localhost:3000/employee/claims?nrZgl=${ENCODED_NR}`,
+    );
+    expect(props.deeplink).not.toContain('/employee/claims/');
+  });
+});
+
+// ─── docs/42 stage 2 — the first decision stamp ──────────────
+
+describe('ClaimsService.update — first decision stamp (docs/42 stage 2, docs/14 §27.8)', () => {
+  beforeAll(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  const ACCEPT: UpdateClaimDto = {
+    targetStatus: 'ZAAKCEPTOWANO',
+    orderNumber: 'ZL-1',
+    orderDate: '2026-04-30',
+    amountApproved: 1_400,
+  };
+  const REJECT: UpdateClaimDto = { targetStatus: 'ODRZUCONO', comment: 'Brak podstaw.' };
+
+  async function decide(seeded: ClaimRow, dto: UpdateClaimDto) {
+    const repoFake = makeClaimsRepo([seeded]);
+    const svc = makeService(
+      repoFake,
+      makeKmCalcService().svc,
+      makeAuditWriter().writer,
+      makePrismaService(),
+    );
+    const out = await svc.update(makeAuth('pracownik'), seeded.nrZgl, dto);
+    return { out, patch: repoFake.updateWithinCalls[0]!.data, row: repoFake.rows.get(seeded.nrZgl)! };
+  }
+
+  it.each([
+    ['NA_WERYFIKACJI', 'ZAAKCEPTOWANO', ACCEPT, false],
+    ['NA_WERYFIKACJI', 'ODRZUCONO', REJECT, false],
+    ['OCZEKUJE_NA_AUTORYZACJE', 'ZAAKCEPTOWANO', ACCEPT, true],
+    ['OCZEKUJE_NA_AUTORYZACJE', 'ODRZUCONO', REJECT, true],
+  ] as const)('%s → %s stamps decidedAt = statusChangedAt, decidedFromAuthorization = %s', async (from, _to, dto, fromAuth) => {
+    const { out, patch } = await decide(makeClaim({ status: from }), dto);
+    // ONE Date instance, like `reklamacjaDecidedAt` (the patch's single `now`).
+    expect(patch.decidedAt).toBe(patch.statusChangedAt);
+    expect(patch.decidedAt).toEqual(NOW);
+    expect(patch.decidedFromAuthorization).toBe(fromAuth);
+    expect(out).toMatchObject({
+      decidedAt: NOW.toISOString(),
+      decidedFromAuthorization: fromAuth,
+    });
+  });
+
+  it.each([
+    ['REKLAMACJA_ZAAKCEPTOWANO', { targetStatus: 'REKLAMACJA_ZAAKCEPTOWANO', reklamacjaOrderNumber: 'ZL-REK-1', comment: 'Uznanie.' }],
+    ['REKLAMACJA_ODRZUCONO', { targetStatus: 'REKLAMACJA_ODRZUCONO', comment: 'Odmowa.' }],
+  ] as const)('a reklamacja decision (%s) leaves decidedAt / decidedFromAuthorization untouched', async (_label, dto) => {
+    const firstDecision = new Date('2026-04-25T09:00:00.000Z');
+    const seeded = makeClaim({
+      status: 'REKLAMACJA',
+      statusBeforeReklamacja: 'ZAAKCEPTOWANO',
+      reklamacjaSubmitted: true,
+      reklamacjaText: 'Kwota za niska.',
+      reklamacjaAmount: 200,
+      amountApproved: 1_200,
+      decidedAt: firstDecision,
+      decidedFromAuthorization: true,
+    });
+    const { out, patch, row } = await decide(seeded, dto as UpdateClaimDto);
+    expect(patch).not.toHaveProperty('decidedAt');
+    expect(patch).not.toHaveProperty('decidedFromAuthorization');
+    // `statusChangedAt` moves with the rollback — the reason `decidedAt` exists.
+    expect(patch.statusChangedAt).toEqual(NOW);
+    expect(row.decidedAt).toBe(firstDecision);
+    expect(out).toMatchObject({
+      status: 'ZAAKCEPTOWANO',
+      decidedAt: firstDecision.toISOString(),
+      decidedFromAuthorization: true,
+    });
+  });
+
+  it('a stamped decidedAt is never overwritten', async () => {
+    const earlier = new Date('2026-04-22T08:00:00.000Z');
+    const { patch } = await decide(
+      makeClaim({ status: 'NA_WERYFIKACJI', decidedAt: earlier, decidedFromAuthorization: true }),
+      ACCEPT,
+    );
+    expect(patch).not.toHaveProperty('decidedAt');
+    expect(patch).not.toHaveProperty('decidedFromAuthorization');
+  });
+
+  it('a refused decision (gate 422) writes nothing at all', async () => {
+    const seeded = makeClaim({ verifiedAt: null, verifiedById: null });
+    const repoFake = makeClaimsRepo([seeded]);
+    const svc = makeService(repoFake, makeKmCalcService().svc, makeAuditWriter().writer, makePrismaService());
+    await expect(svc.update(makeAuth('pracownik'), seeded.nrZgl, ACCEPT)).rejects.toThrow(
+      UnprocessableEntityException,
+    );
+    expect(repoFake.updateWithinCalls).toHaveLength(0);
+  });
+});
+
+describe('ClaimsService mappers — docs/42 stage 2 fields', () => {
+  const svc = makeService(
+    makeClaimsRepo(),
+    makeKmCalcService().svc,
+    makeAuditWriter().writer,
+    makePrismaService(),
+  );
+
+  it('toDto: decidedAt (ISO or null) and decidedFromAuthorization', () => {
+    expect(svc.toDto(makeClaim())).toMatchObject({ decidedAt: null, decidedFromAuthorization: false });
+    expect(
+      svc.toDto(makeClaim({ decidedAt: new Date('2026-04-25T09:00:00.000Z'), decidedFromAuthorization: true })),
+    ).toMatchObject({ decidedAt: '2026-04-25T09:00:00.000Z', decidedFromAuthorization: true });
+  });
+
+  it('toListItem: delegationId and decidedAt', () => {
+    expect(svc.toListItem(makeClaim())).toMatchObject({ delegationId: null, decidedAt: null });
+    const item = svc.toListItem(
+      makeClaim({
+        delegationId: '6f1d3c1e-0000-4000-8000-000000000001',
+        decidedAt: new Date('2026-04-25T09:00:00.000Z'),
+      }),
+    );
+    expect(item).toMatchObject({
+      delegationId: '6f1d3c1e-0000-4000-8000-000000000001',
+      decidedAt: '2026-04-25T09:00:00.000Z',
+    });
+    // Not leaked onto the list item.
+    expect(item).not.toHaveProperty('decidedFromAuthorization');
+  });
+
+  // docs/42 stage 7 — the carrier CSV adds the uznana reklamacja to «Kwota
+  // zatwierdzona» like the claim page (docs/14 §27.25, decision 1).
+  it('toListItem: reklamacjaAmount — null when never filed, the same number as toDto otherwise', () => {
+    expect(svc.toListItem(makeClaim()).reklamacjaAmount).toBeNull();
+    const row = makeClaim({
+      status: 'ZAAKCEPTOWANO',
+      amountApproved: 800,
+      reklamacjaSubmitted: true,
+      reklamacjaAmount: 150.5,
+      reklamacjaResolution: 'UZNANA',
+    });
+    const item = svc.toListItem(row);
+    expect(item).toMatchObject({
+      amountApproved: 800,
+      reklamacjaResolution: 'UZNANA',
+      reklamacjaAmount: 150.5,
+    });
+    expect(item.reklamacjaAmount).toBe(svc.toDto(row).reklamacjaAmount);
   });
 });

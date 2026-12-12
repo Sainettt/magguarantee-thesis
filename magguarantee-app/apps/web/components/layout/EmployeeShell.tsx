@@ -17,6 +17,7 @@ import { Menu } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useState } from 'react';
 
+import { DataFillModeBanner } from '@/components/layout/DataFillModeBanner';
 import { Header } from '@/components/layout/Header';
 import { EmployeeSidebar, type NavItem } from '@/components/layout/EmployeeSidebar';
 import { cn } from '@/lib/utils';
@@ -60,7 +61,11 @@ export function EmployeeShell({ navItems, children }: EmployeeShellProps) {
           mobileOpen={mobileNavOpen}
           onMobileOpenChange={setMobileNavOpen}
         />
-        <main className="flex-1 min-w-0">{children}</main>
+        <main className="flex-1 min-w-0">
+          {/* docs/14 §19.12.2 — «Tryb uzupełniania danych» (creators only). */}
+          <DataFillModeBanner />
+          {children}
+        </main>
       </div>
     </div>
   );

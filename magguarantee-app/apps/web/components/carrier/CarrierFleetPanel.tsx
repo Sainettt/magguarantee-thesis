@@ -4,7 +4,7 @@
 // surface (docs/14-design-system.md «Carrier fleet panel (unified,
 // planista-style)»). Replaces the three cramped route-based pages
 // (`/carrier/fleet/{vehicles,drivers,trailers}`) + the retired `<FleetSubTabs>`
-// with ONE full-width page: a 5-tile KPI strip + an optional «stojące > 7 dni»
+// with ONE full-width page: a KPI strip + an optional «Długo stojące»
 // highlight + in-page `<Tabs>` (Auta / Kierowcy / Naczepy) over read-only
 // `<DataTable>`s, mirroring the planista panel (§6.3) as its visual reference.
 //
@@ -14,56 +14,136 @@
 // mutations, so no create/edit/delete affordance appears here.
 //
 // The carrier already holds its FULL `VehicleDto` / `DriverDto` / `TrailerDto`
-// payload (the existing carrier-scoped hooks), so the five KPI counts are
+// payload (the existing carrier-scoped hooks), so the KPI counts are
 // computed CLIENT-SIDE — no API change, no new endpoint.
+//
+// docs/14 §19.13.3 (docs/37 decision 7, 2026-11-20) — an ACTIVE record with
+// `departureBlocked` gets `<RecordUnavailableBadge>` in all three tabs: next
+// to the tractor's other badges (before «Czeka na przypisanie» — both show,
+// BR1), after the driver's name and the trailer's plate. Never which data.
+//
+// ONE exception to read-only (docs/38, docs/14 §19.14.3): trailer MATS are the
+// carrier's field. With `fleet.carrier_fields.write` an active trailer never
+// answered shows «Uzupełnij maty» on its row (info, not a block), the
+// «Naczepy» tab counts them, and the trailer card's «Maty» row opens
+// `<TrailerMatsDialog>`. Every other trailer field stays view-only.
+//
+// docs/42 stage 3 (docs/14 §27.10, §27.15.2) — the page lives in the address:
+// `?tab=` (the tab; «Ciągniki» = no parameter), `?q=` (the new «Ciągniki»
+// search, §25.3 over the plate and the side number, on the client — the list
+// is whole) and `?vehicle={id}` (the tractor card: opening writes it, closing
+// removes it, a direct link opens it, an unknown id is dropped silently —
+// `useOpenVehicleParam`). Writes are `history.replaceState` (no history
+// entry, no scroll, no round trip); empty values leave the address.
+//
+// docs/42 stage 4 (docs/14 §27.3, §27.10): the page frame is <CarrierPage>
+// (the route's `page.tsx`), the panel has none. Each tab is a table from `md`
+// and cards below it (`CarrierFleetCards.tsx`), the same rows switched by CSS
+// (<ResponsiveList>); loading, errors and empty states exist once. The cell
+// pieces a row and its card share live in `CarrierFleetCards.tsx`.
+//
+// docs/42 stage 6 (docs/14 §27.10, §27.14; owner decisions §6.1 пп. 6, 8;
+// P7, P9) — the carrier's words:
+//   - FOUR tiles: Ciągniki · Z wyjazdem · Stojące · Długo stojące, where
+//     «Długo stojące» counts and filters `nieaktywna ∪ do_usuniecia`
+//     (`lib/carrier/fleetBuckets.ts`); no «Do usunięcia» tile;
+//   - the red «Do usunięcia» banner is gone; ONE yellow «Długo stojące
+//     ciągniki (15 dni i dłużej)» list, its 29+ entries with «Stoi od 29+ dni»;
+//   - the status badge everywhere here (table, card, filter bar, list, the
+//     `?vehicle=` card) is `audience="carrier"`;
+//   - the watchdog column is «Porozumienie» (`carrier.fleet.porozumienie.*`);
+//   - the label legend (<CarrierLegend kind="fleet">) under the «Ciągniki»
+//     search.
+//
+// docs/42 stage 7 (docs/14 §27.13, decision Y6): «Skontaktuj się z opiekunem»
+// is <ContactOpiekunLink> — the carrier's REAL opiekun — in the header and
+// under the empty «Ciągniki» / «Kierowcy» / «Naczepy»; the shared
+// `opiekun@example.com` box is gone. Without an opiekun there is no link (the
+// empty texts stay as they are).
 
 import {
   CircleParking,
   Container,
-  Mail,
   PauseCircle,
   SearchX,
-  Trash2,
   Truck,
   UserRound,
   Users,
 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useSearchParams } from 'next/navigation';
-import { useMemo, useState } from 'react';
-import type {
-  DriverDto,
-  GuaranteeComplianceItem,
-  TrailerDto,
-  VehicleDto,
-  VehicleLifecycleStatus,
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  formatVehicleLabel,
+  type DriverDto,
+  type GuaranteeComplianceItem,
+  type TrailerDto,
+  type VehicleDto,
 } from '@magguarantee/shared';
 
-import { GuaranteeCountdownBadge } from '@/components/carrier/GuaranteeCountdownBadge';
+import {
+  ActiveStatusBadge,
+  CarrierDriverCard,
+  CarrierFuelCardBadge,
+  CarrierPorozumienieCell,
+  CarrierTrailerCard,
+  CarrierTrailerMarks,
+  CarrierVehicleCard,
+  CarrierVehicleMarks,
+  CarrierVehicleStatus,
+  trailerTypeText,
+} from '@/components/carrier/CarrierFleetCards';
+import { CarrierLegend } from '@/components/carrier/CarrierLegend';
+import { ContactOpiekunLink } from '@/components/carrier/ContactOpiekunLink';
+import { ResponsiveList } from '@/components/carrier/ResponsiveList';
 import { VehicleStatusBadge } from '@/components/carrier/VehicleStatusBadge';
 import { DriverDetailModal } from '@/components/drivers/DriverDetailModal';
 import { PermitCell } from '@/components/fleet/PermitCell';
+import { RecordUnavailableBadge } from '@/components/fleet/RecordUnavailableBadge';
+import { showsRecordUnavailable } from '@/components/fleet/recordUnavailableModel';
 import { VehicleStatusFilterBar } from '@/components/fleet/VehicleStatusFilterBar';
 import { TrailerDetailModal } from '@/components/trailers/TrailerDetailModal';
+import { TrailerMatsDialog } from '@/components/trailers/TrailerMatsDialog';
 import { KpiCard } from '@/components/dashboard/KpiCard';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
-import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
+import { type DataTableColumn } from '@/components/ui/DataTable';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/Input';
-import { Select } from '@/components/ui/Select';
+import { SearchSelect, type SearchSelectOption } from '@/components/ui/SearchSelect';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
 import { VehicleDetailModal } from '@/components/vehicles/VehicleDetailModal';
-import { formatDateFull } from '@/lib/format/numbers';
+import { VehicleLabel } from '@/components/vehicles/VehicleLabel';
+import {
+  CARRIER_FLEET_BUCKET_STATUSES,
+  carrierFleetCounts,
+  carrierLongIdleList,
+  filterCarrierFleetByBucket,
+  type CarrierFleetBucket,
+} from '@/lib/carrier/fleetBuckets';
+import {
+  FLEET_SEARCH_PARAM,
+  FLEET_TAB_PARAM,
+  filterFleetVehicles,
+  fleetTabParam,
+  parseFleetTab,
+  type FleetTab,
+} from '@/lib/carrier/fleetUrl';
+import { formatWallClockDate } from '@/lib/format/numbers';
 import { useDrivers } from '@/lib/hooks/useDrivers';
 import { useMyGuaranteeCompliance } from '@/lib/hooks/useGuarantee';
+import { useCan } from '@/lib/hooks/useCan';
 import { useTrailers } from '@/lib/hooks/useTrailers';
 import { useTrailerTypes } from '@/lib/hooks/useTrailerTypes';
+import { matsHintCount } from '@/lib/trailers/carrierMatsDialog';
+import { useOpenVehicleParam } from '@/lib/hooks/useOpenVehicleParam';
+import { useUrlSearchTerm } from '@/lib/hooks/useUrlSearchTerm';
 import { useVehicles } from '@/lib/hooks/useVehicles';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
+import { replaceUrlParams } from '@/lib/url/urlParams';
 
-/** Valid in-page tab ids; also the values honoured via `?tab=`. */
-type FleetTab = 'vehicles' | 'drivers' | 'trailers';
-const TAB_VALUES: readonly FleetTab[] = ['vehicles', 'drivers', 'trailers'];
+/** The «Ciągniki» search reaches the address 300 ms after the last keystroke. */
+const VEHICLE_SEARCH_DEBOUNCE_MS = 300;
 
 export function CarrierFleetPanel() {
   const t = useTranslations('carrier.fleet');
@@ -76,31 +156,44 @@ export function CarrierFleetPanel() {
   const tDrvCols = useTranslations('carrier.fleet.drivers.columns');
   const tTrailers = useTranslations('carrier.fleet.trailers');
   const tTrlCols = useTranslations('carrier.fleet.trailers.columns');
+  const tMats = useTranslations('trailers.carrierMats');
   const tCommon = useTranslations('common');
   const tA11y = useTranslations('fleet.a11y');
-  const tGuarantee = useTranslations('guarantee.fleet');
+  // docs/38 — the carrier fills in his trailers' mats (§19.14.3).
+  const canWriteMats = useCan('fleet.carrier_fields.write');
+  const tPorozumienie = useTranslations('carrier.fleet.porozumienie');
   const tVeh = useTranslations('vehicles');
 
   const tFilter = useTranslations('fleet.statusFilter');
 
-  // Honour `?tab=drivers|trailers` (set by the redirecting old sub-routes), else
-  // default to «Auta». Controlled from here on: a KPI-tile filter (§15) pulls
-  // the user back onto «Auta» so the click always has a visible effect.
+  // `?tab=drivers|trailers` (also set by the redirecting old sub-routes), else
+  // «Auta». A KPI-tile filter (§15) pulls the user back onto «Auta» so the
+  // click always has a visible effect. The tab is local state written to the
+  // address on every change (§27.15.2); an outside change of `?tab=` (back /
+  // forward, a link to the same page) is taken over.
   const searchParams = useSearchParams();
-  const tabParam = searchParams.get('tab');
-  const [tab, setTab] = useState<FleetTab>(
-    TAB_VALUES.includes(tabParam as FleetTab)
-      ? (tabParam as FleetTab)
-      : 'vehicles',
-  );
+  const urlTab = parseFleetTab(searchParams.get(FLEET_TAB_PARAM));
+  const [tab, setTabState] = useState<FleetTab>(urlTab);
+  const writtenTabRef = useRef<FleetTab>(urlTab);
+  useEffect(() => {
+    if (urlTab === writtenTabRef.current) return;
+    writtenTabRef.current = urlTab;
+    setTabState(urlTab);
+  }, [urlTab]);
+  const setTab = (next: FleetTab) => {
+    setTabState(next);
+    if (writtenTabRef.current === next) return;
+    writtenTabRef.current = next;
+    replaceUrlParams({ [FLEET_TAB_PARAM]: fleetTabParam(next) });
+  };
 
   // ── KPI-tile drill-down (§15) — in-page filter over the «Auta» table. The
   //    carrier has no admin vehicles route to link out to, so the tile toggles;
-  //    pressing the applied tile again clears it. ─────────────────────────────
-  const [statusFilter, setStatusFilter] =
-    useState<VehicleLifecycleStatus | null>(null);
-  const toggleStatus = (status: VehicleLifecycleStatus) => {
-    setStatusFilter((prev) => (prev === status ? null : status));
+  //    pressing the applied tile again clears it. A tile is a BUCKET (§27.10):
+  //    «Długo stojące» is two statuses. ──────────────────────────────────────
+  const [statusFilter, setStatusFilter] = useState<CarrierFleetBucket | null>(null);
+  const toggleStatus = (bucket: CarrierFleetBucket) => {
+    setStatusFilter((prev) => (prev === bucket ? null : bucket));
     setTab('vehicles');
   };
 
@@ -135,56 +228,28 @@ export function CarrierFleetPanel() {
     [trailersAllQ.data],
   );
 
-  // ── KPI buckets (client-computed) — the delegation-driven 5-state ramp
-  //    (§6.3.6). Each vehicle already carries a server-computed
-  //    `lifecycleStatus` + `daysSinceReturn`, so the carrier strip counts by
-  //    status (no `lastDroveAt` arithmetic). AUTA = the ENABLED fleet (the four
-  //    idle-clock buckets); `wylaczona` is excluded. The needs-attention set is
-  //    split into «Do usunięcia» (≥29 dni) + «Długo stojące» (15–28 dni). ─────
-  const kpi = useMemo(() => {
-    let aktywne = 0;
-    let stojace = 0;
-    let nieaktywne = 0;
-    let doUsuniecia = 0;
-    const removeList: { plateNumber: string; days: number }[] = [];
-    const longIdleList: { plateNumber: string; days: number }[] = [];
-    for (const v of vehicles) {
-      switch (v.lifecycleStatus) {
-        case 'aktywna':
-          aktywne += 1;
-          break;
-        case 'stojaca':
-          stojace += 1;
-          break;
-        case 'nieaktywna':
-          nieaktywne += 1;
-          longIdleList.push({
-            plateNumber: v.plateNumber,
-            days: v.daysSinceReturn ?? 0,
-          });
-          break;
-        case 'do_usuniecia':
-          doUsuniecia += 1;
-          removeList.push({
-            plateNumber: v.plateNumber,
-            days: v.daysSinceReturn ?? 0,
-          });
-          break;
-        // `wylaczona` — excluded from the enabled counts + idle clock.
-      }
-    }
-    removeList.sort((a, b) => b.days - a.days);
-    longIdleList.sort((a, b) => b.days - a.days);
-    const total = aktywne + stojace + nieaktywne + doUsuniecia;
-    return { total, aktywne, stojace, nieaktywne, doUsuniecia, removeList, longIdleList };
-  }, [vehicles]);
+  // ── KPI buckets (client-computed) — the delegation-driven status ramp
+  //    (§6.3.6) in the carrier's four tiles (§27.10): each vehicle carries a
+  //    server-computed `lifecycleStatus` + `daysSinceReturn`. «Ciągniki» = the
+  //    ENABLED fleet (tiles + `bez_wyjazdu`, which has no tile); «Długo
+  //    stojące» = `nieaktywna ∪ do_usuniecia`, its list longest idle first
+  //    (`lib/carrier/fleetBuckets.ts`). ───────────────────────────────────────
+  const kpi = useMemo(() => carrierFleetCounts(vehicles), [vehicles]);
+  const longIdleList = useMemo(() => carrierLongIdleList(vehicles), [vehicles]);
+
+  // «Ciągniki» search (§27.10) — the table follows every keystroke; `?q=`
+  // follows after the debounce.
+  const vehicleSearch = useUrlSearchTerm({
+    param: FLEET_SEARCH_PARAM,
+    minLength: 1,
+    delay: VEHICLE_SEARCH_DEBOUNCE_MS,
+  });
+  const vehicleSearchActive = vehicleSearch.term.trim() !== '';
 
   const shownVehicles = useMemo(
     () =>
-      statusFilter
-        ? vehicles.filter((v) => v.lifecycleStatus === statusFilter)
-        : vehicles,
-    [vehicles, statusFilter],
+      filterFleetVehicles(filterCarrierFleetByBucket(vehicles, statusFilter), vehicleSearch.term),
+    [vehicles, statusFilter, vehicleSearch.term],
   );
 
   // ── Per-tab filter controls (preserve the legacy per-entity search/filter) ─
@@ -192,6 +257,19 @@ export function CarrierFleetPanel() {
   const [trailerSearch, setTrailerSearch] = useState('');
   const [trailerTypeId, setTrailerTypeId] = useState('');
   const typesQ = useTrailerTypes({ active: true });
+  // docs/41 stage 5b (docs/14 §26.9) — the «Typ» filter of «Naczepy» is a
+  // <SearchSelect>: «Wszystkie typy» a pinned row with `value=""` (SS3), the
+  // types «[SC] name» as in the trailer form, the state local as before.
+  const trailerTypeOptions = useMemo<SearchSelectOption[]>(
+    () => [
+      { value: '', label: tTrailers('allTypes'), pinned: true },
+      ...(typesQ.data ?? []).map((tt) => ({
+        value: tt.id,
+        label: tt.shortCode ? `[${tt.shortCode}] ${tt.name}` : tt.name,
+      })),
+    ],
+    [typesQ.data, tTrailers],
+  );
 
   const driverQ = driverSearch.trim().toLowerCase();
   const filteredDrivers = useMemo(() => {
@@ -212,22 +290,31 @@ export function CarrierFleetPanel() {
   }, [trailers, trailerQ, trailerTypeId]);
 
   // ── Read-only detail modals (vehicles / drivers / trailers) ──────────────
-  const [vehicleTarget, setVehicleTarget] = useState<VehicleDto | null>(null);
+  // The tractor card is `?vehicle={id}` (§27.10) — the current row of the fleet.
+  const vehicleCard = useOpenVehicleParam<VehicleDto>(vehiclesQ.data?.items);
+  const vehicleTarget = vehicleCard.target;
   const [driverTarget, setDriverTarget] = useState<DriverDto | null>(null);
   const [trailerTarget, setTrailerTarget] = useState<TrailerDto | null>(null);
+  // §19.14.4 — the mats dialog on top of the trailer card.
+  const [matsTarget, setMatsTarget] = useState<TrailerDto | null>(null);
+  // §19.14 D8 — the «Naczepy» tab counts the active trailers never answered.
+  const matsHints = matsHintCount(trailers, canWriteMats);
 
   // ── «Auta» columns — enriched, the carrier holds the full VehicleDto ─────
   const vehicleColumns = useMemo<DataTableColumn<VehicleDto>[]>(
     () => [
       {
+        // «Ciągnik»: the plate, the side number under it (carriers see the
+        // side number too, docs/32 D5).
         id: 'plate',
-        header: tVehCols('plate'),
+        header: tVehCols('vehicle'),
+        // The marks (scan, «czeka na uzupełnienie…» — §19.13.3, first of the
+        // two waits, BR1 — and «Czeka na przypisanie», §7.9.22 C): which data
+        // / why is not the carrier's business. Shared with the phone card.
         cell: (row) => (
           <span className="flex flex-wrap items-center gap-2">
-            <span className="font-mono font-semibold">{row.plateNumber}</span>
-            {row.agreementScanMissing && (
-              <Badge variant="warning">{tVeh('agreementScanMissing')}</Badge>
-            )}
+            <VehicleLabel plateNumber={row.plateNumber} sideNumber={row.sideNumber} />
+            <CarrierVehicleMarks vehicle={row} />
           </span>
         ),
       },
@@ -237,11 +324,7 @@ export function CarrierFleetPanel() {
         align: 'center',
         cell: (row) =>
           row.fuelCard ? (
-            row.fuelCardBlocked ? (
-              <Badge variant="danger">{tVeh('fuelCardStatus.blocked')}</Badge>
-            ) : (
-              <Badge variant="success">{tVeh('fuelCardStatus.active')}</Badge>
-            )
+            <CarrierFuelCardBadge vehicle={row} />
           ) : (
             <span className="text-text-sub">—</span>
           ),
@@ -289,46 +372,32 @@ export function CarrierFleetPanel() {
       {
         id: 'lastDroveAt',
         header: tVehCols('lastDroveAt'),
+        // `lastDroveAt` is a copied wall-clock-labelled-UTC `actualReturnAt` or a
+        // UTC-midnight km day — UTC-pinned date helper (docs/19 #16).
         cell: (row) => (
-          <span className="tabular-nums">{formatDateFull(row.lastDroveAt)}</span>
+          <span className="tabular-nums">{formatWallClockDate(row.lastDroveAt)}</span>
         ),
       },
       {
         // Vehicle-status rework §6.3.6 — delegation-driven lifecycle badge
         // (the old active/inactive flag is retired; `active=false` surfaces as
-        // «Wyłączona»). Numer boczny stays hidden — the badge exposes no
-        // internal designation.
+        // «Wyłączona»), in the carrier's words (§27.10 — shared with the card).
         id: 'status',
         header: tVehCols('status'),
-        cell: (row) => (
-          <VehicleStatusBadge
-            status={row.lifecycleStatus}
-            daysSinceReturn={row.daysSinceReturn}
-          />
-        ),
+        cell: (row) => <CarrierVehicleStatus vehicle={row} />,
       },
       {
-        // Phase 12 — GWARANCJA watchdog cell (§12.3). Right-most, grouped with
-        // STATUS as an oversight signal. Information-only: the row click still
-        // opens the read-only detail modal; the actionable CTA lives in the
-        // banner. Non-guaranteed vehicles (absent from `/me`) show a dash.
+        // Phase 12 — the porozumienie watchdog cell (§12.3), «Porozumienie»
+        // since §27.10 (was «Gwarancja»). Right-most, grouped with STATUS as an
+        // oversight signal. Information-only: the row click still opens the
+        // read-only detail modal. Vehicles outside the porozumienie (absent
+        // from `/me`) show a dash.
         id: 'guarantee',
-        header: tGuarantee('column'),
-        cell: (row) => {
-          const g = guaranteeByVehicle.get(row.id);
-          if (!g) return <span className="text-text-sub">—</span>;
-          if (g.state === 'inactive') {
-            return <Badge variant="muted">{tGuarantee('inactive')}</Badge>;
-          }
-          if (g.state === 'ok_active') {
-            return <Badge variant="success">{tGuarantee('active')}</Badge>;
-          }
-          // counting / violated → worded countdown chip (its own tone).
-          return <GuaranteeCountdownBadge daysLeft={g.daysLeft ?? 0} />;
-        },
+        header: tPorozumienie('column'),
+        cell: (row) => <CarrierPorozumienieCell item={guaranteeByVehicle.get(row.id)} />,
       },
     ],
-    [tVehCols, tVeh, tGuarantee, guaranteeByVehicle],
+    [tVehCols, tVeh, tPorozumienie, guaranteeByVehicle],
   );
 
   const driverColumns = useMemo<DataTableColumn<DriverDto>[]>(
@@ -337,8 +406,12 @@ export function CarrierFleetPanel() {
         id: 'name',
         header: tDrvCols('name'),
         cell: (row) => (
-          <span className="font-semibold">
-            {row.firstName} {row.lastName}
+          // §19.13.3 — the name + the badge; one 20 px line on `≥ sm`.
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold">
+              {row.firstName} {row.lastName}
+            </span>
+            {showsRecordUnavailable(row) && <RecordUnavailableBadge kind="driver" />}
           </span>
         ),
       },
@@ -355,15 +428,10 @@ export function CarrierFleetPanel() {
       {
         id: 'active',
         header: tDrvCols('status'),
-        cell: (row) =>
-          row.active ? (
-            <Badge variant="success">{tCommon('active')}</Badge>
-          ) : (
-            <Badge variant="muted">{tCommon('inactive')}</Badge>
-          ),
+        cell: (row) => <ActiveStatusBadge active={row.active} />,
       },
     ],
-    [tDrvCols, tCommon],
+    [tDrvCols],
   );
 
   const trailerColumns = useMemo<DataTableColumn<TrailerDto>[]>(
@@ -371,36 +439,35 @@ export function CarrierFleetPanel() {
       {
         id: 'plate',
         header: tTrlCols('plate'),
+        // §19.13.3 — the plate + the «unavailable» badge; §13.4.1 — the red
+        // shortfall (the carrier sees its own too, docs/37 §5.3 decision 2);
+        // §19.14.3 (D6, D7) — «Uzupełnij maty»: info, not a block; the row
+        // click still opens the card.
         cell: (row) => (
-          <span className="font-mono font-semibold">{row.plateNumber}</span>
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="font-mono font-semibold">{row.plateNumber}</span>
+            {showsRecordUnavailable(row) && <RecordUnavailableBadge kind="trailer" />}
+            <CarrierTrailerMarks trailer={row} canWriteMats={canWriteMats} />
+          </span>
         ),
       },
       {
         id: 'type',
         header: tTrlCols('type'),
-        cell: (row) =>
-          row.trailerType?.shortCode
-            ? `[${row.trailerType.shortCode}] ${row.trailerType.name}`
-            : (row.trailerType?.name ?? '—'),
+        cell: (row) => trailerTypeText(row),
       },
       {
         id: 'active',
         header: tTrlCols('status'),
-        cell: (row) =>
-          row.active ? (
-            <Badge variant="success">{tCommon('active')}</Badge>
-          ) : (
-            <Badge variant="muted">{tCommon('inactive')}</Badge>
-          ),
+        cell: (row) => <ActiveStatusBadge active={row.active} />,
       },
     ],
-    [tTrlCols, tCommon],
+    [tTrlCols, canWriteMats],
   );
 
-  const mailtoSubject = encodeURIComponent(t('contactOpiekunSubject'));
-
+  // No frame of its own — <CarrierPage> of the route frames it (§27.3).
   return (
-    <section className="mx-auto max-w-screen-2xl px-4 sm:px-6 lg:px-10 xl:px-12 py-8">
+    <section>
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-extrabold tracking-tight text-text">
@@ -408,27 +475,24 @@ export function CarrierFleetPanel() {
           </h1>
           <p className="text-sm text-text-sub">{t('subtitle')}</p>
         </div>
-        <a
-          href={`mailto:opiekun@example.com?subject=${mailtoSubject}`}
-          className="inline-flex items-center gap-1.5 self-start text-sm font-semibold text-brand hover:text-brand-dark"
-        >
-          <Mail size={14} aria-hidden />
-          {t('contactOpiekun')}
-        </a>
+        <ContactOpiekunLink className="self-start" />
       </div>
 
       {/* Inert resource sub-line — kierowcy / naczepy moved OUT of the hero KPI
-          strip (§6.3.6); the strip is now a focused 5-state vehicle ramp. */}
+          strip (§6.3.6); the strip is now a focused vehicle-status ramp. */}
       <p className="mb-4 flex items-center gap-1.5 text-xs text-text-sub">
         <Users size={13} aria-hidden />
         {t('resources', { drivers: drivers.length, trailers: trailers.length })}
       </p>
 
-      {/* KPI strip — the delegation-driven 5-state vehicle ramp (§6.3.6), 100%
-          client-computed from the full VehicleDto payload the carrier holds.
-          Two neutral tiles (AUTA total + STOJĄCE calm); only problem states pop
-          — DŁUGO STOJĄCE amber, DO USUNIĘCIA red, AKTYWNE green. */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-6">
+      {/* KPI strip — the delegation-driven vehicle ramp (§6.3.6) in four tiles
+          (§27.10), 100% client-computed from the full VehicleDto payload the
+          carrier holds. Two neutral tiles (CIĄGNIKI total + STOJĄCE calm);
+          Z WYJAZDEM green, DŁUGO STOJĄCE amber (15–28 AND 29+ days, P7). No
+          tile for `bez_wyjazdu` (2026-11-12, rollout-only state) — those
+          trucks show their badge in the table and count in CIĄGNIKI. Phone:
+          2 × 2. */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
         {/* AUTA doubles as the reset tile (§15). */}
         <KpiCard
           label={tKpi('vehicles')}
@@ -444,21 +508,21 @@ export function CarrierFleetPanel() {
           ariaLabel={tFilter('showAllAria', { count: kpi.total })}
         />
         <KpiCard
-          label={tVehStatus('aktywna.tile')}
-          value={kpi.aktywne}
+          label={t('withTrip.label')}
+          value={kpi.aktywna}
           tone="green"
           icon={Truck}
           loading={vehiclesQ.isLoading}
           onClick={() => toggleStatus('aktywna')}
           selected={statusFilter === 'aktywna'}
           ariaLabel={tFilter('toggleAria', {
-            label: tVehStatus('aktywna.tile'),
-            count: kpi.aktywne,
+            label: t('withTrip.label'),
+            count: kpi.aktywna,
           })}
         />
         <KpiCard
           label={tVehStatus('stojaca.tile')}
-          value={kpi.stojace}
+          value={kpi.stojaca}
           tone="neutral"
           icon={CircleParking}
           loading={vehiclesQ.isLoading}
@@ -466,76 +530,54 @@ export function CarrierFleetPanel() {
           selected={statusFilter === 'stojaca'}
           ariaLabel={tFilter('toggleAria', {
             label: tVehStatus('stojaca.tile'),
-            count: kpi.stojace,
+            count: kpi.stojaca,
           })}
         />
         <KpiCard
           label={tVehStatus('nieaktywna.tile')}
-          value={kpi.nieaktywne}
+          value={kpi.longIdle}
           tone="orange"
           icon={PauseCircle}
           loading={vehiclesQ.isLoading}
-          onClick={() => toggleStatus('nieaktywna')}
-          selected={statusFilter === 'nieaktywna'}
+          onClick={() => toggleStatus('longIdle')}
+          selected={statusFilter === 'longIdle'}
           ariaLabel={tFilter('toggleAria', {
             label: tVehStatus('nieaktywna.tile'),
-            count: kpi.nieaktywne,
-          })}
-        />
-        <KpiCard
-          label={tVehStatus('do_usuniecia.tile')}
-          value={kpi.doUsuniecia}
-          tone="red"
-          icon={Trash2}
-          loading={vehiclesQ.isLoading}
-          onClick={() => toggleStatus('do_usuniecia')}
-          selected={statusFilter === 'do_usuniecia'}
-          ariaLabel={tFilter('toggleAria', {
-            label: tVehStatus('do_usuniecia.tile'),
-            count: kpi.doUsuniecia,
+            count: kpi.longIdle,
           })}
         />
       </div>
 
-      {/* «Do usunięcia» highlight (§6.3.6) — removal-eligible set (≥29 dni),
-          danger-toned; inert chips, meaning carried by icon + «X dni» text. */}
-      {kpi.removeList.length > 0 && (
-        <div className="mb-6 rounded-lg border border-danger/40 bg-danger/10 px-4 py-3">
-          <p className="flex items-center gap-1.5 text-sm font-semibold text-danger">
-            <Trash2 size={15} aria-hidden />
-            {t('needsAttention.removeTitle')}
-          </p>
-          <ul className="mt-2 flex flex-wrap gap-1.5">
-            {kpi.removeList.map((v) => (
-              <li key={v.plateNumber}>
-                <span className="inline-flex items-center gap-1 rounded-sm border border-danger/40 bg-card px-2 py-0.5 text-xs font-medium text-text">
-                  <span className="font-mono">{v.plateNumber}</span>
-                  <span className="text-text-sub">
-                    · {t('needsAttention.days', { days: v.days })}
-                  </span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* «Długo stojące» secondary watchlist (§6.3.6) — 15–28 dni, warning. */}
-      {kpi.longIdleList.length > 0 && (
+      {/* «Długo stojące» watchlist (§6.3.6, §27.10) — 15 days and more, ONE
+          warning list (the red «Do usunięcia» banner is gone, §6.1 п. 6);
+          inert chips, meaning carried by icon + «X dni» text; a 29+ entry
+          carries «Stoi od 29+ dni». */}
+      {longIdleList.length > 0 && (
         <div className="mb-6 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3">
           <p className="flex items-center gap-1.5 text-sm font-semibold text-warning">
             <PauseCircle size={15} aria-hidden />
-            {t('needsAttention.longIdleTitle')}
+            {t('needsAttention.longIdleTitleCarrier')}
           </p>
           <ul className="mt-2 flex flex-wrap gap-1.5">
-            {kpi.longIdleList.map((v) => (
-              <li key={v.plateNumber}>
+            {longIdleList.map((v) => (
+              <li key={v.plateNumber} className="inline-flex flex-wrap items-center gap-1">
                 <span className="inline-flex items-center gap-1 rounded-sm border border-warning/40 bg-card px-2 py-0.5 text-xs font-medium text-text">
-                  <span className="font-mono">{v.plateNumber}</span>
+                  <VehicleLabel
+                    layout="inline"
+                    plateNumber={v.plateNumber}
+                    sideNumber={v.sideNumber}
+                  />
                   <span className="text-text-sub">
                     · {t('needsAttention.days', { days: v.days })}
                   </span>
                 </span>
+                {v.idle29 ? (
+                  <VehicleStatusBadge
+                    status="do_usuniecia"
+                    daysSinceReturn={v.days}
+                    audience="carrier"
+                  />
+                ) : null}
               </li>
             ))}
           </ul>
@@ -550,39 +592,94 @@ export function CarrierFleetPanel() {
         <TabsList aria-label={tTabs('ariaLabel')} className="mb-4">
           <TabsTrigger value="vehicles">{tTabs('vehicles')}</TabsTrigger>
           <TabsTrigger value="drivers">{tTabs('drivers')}</TabsTrigger>
-          <TabsTrigger value="trailers">{tTabs('trailers')}</TabsTrigger>
+          <TabsTrigger value="trailers">
+            {tTabs('trailers')}
+            {matsHints > 0 && (
+              <Badge
+                variant="info"
+                className="ml-1.5 rounded-full px-1.5 py-0 text-[11px] tabular-nums"
+                aria-label={tMats('tabCount', { count: matsHints })}
+              >
+                {matsHints}
+              </Badge>
+            )}
+          </TabsTrigger>
         </TabsList>
 
         {/* ── Auta ──────────────────────────────────────────────────────── */}
         <TabsContent value="vehicles">
+          <div className="flex flex-col sm:flex-row gap-3 mb-4">
+            <Input
+              type="search"
+              className="h-10 sm:max-w-xs"
+              placeholder={tVehicles('searchPlaceholder')}
+              aria-label={tVehicles('searchPlaceholder')}
+              value={vehicleSearch.term}
+              onChange={(e) => vehicleSearch.setTerm(e.target.value)}
+            />
+          </div>
+          {/* §27.14 — what the badges and the GB / IT / FR / ADR / EURO marks
+              mean; closed by default. */}
+          <CarrierLegend kind="fleet" />
           {statusFilter && (
             <VehicleStatusFilterBar
-              status={statusFilter}
+              status={CARRIER_FLEET_BUCKET_STATUSES[statusFilter]}
               count={shownVehicles.length}
               onClear={() => setStatusFilter(null)}
+              audience="carrier"
             />
           )}
-          <DataTable
+          <ResponsiveList
             rows={shownVehicles}
             columns={vehicleColumns}
             rowKey={(r) => r.id}
-            onRowClick={setVehicleTarget}
-            rowAriaLabel={(r) => tA11y('showDetails', { name: r.plateNumber })}
+            onRowClick={vehicleCard.open}
+            rowAriaLabel={(r) => tA11y('showDetails', { name: formatVehicleLabel(r) })}
+            renderCard={(row) => (
+              <CarrierVehicleCard
+                vehicle={row}
+                guarantee={guaranteeByVehicle.get(row.id)}
+                onOpen={() => vehicleCard.open(row)}
+              />
+            )}
             isLoading={vehiclesQ.isLoading}
-            hasActiveFilters={statusFilter !== null}
+            {...queryErrorProps(vehiclesQ)}
+            hasActiveFilters={statusFilter !== null || vehicleSearchActive}
             empty={
               <EmptyState
                 icon={Truck}
                 title={tVehicles('emptyTitle')}
                 message={tVehicles('emptyMessage')}
+                action={<ContactOpiekunLink />}
               />
             }
             emptyFiltered={
-              <EmptyState
-                icon={SearchX}
-                title={tFilter('emptyTitle')}
-                message={tFilter('emptyMessage')}
-              />
+              vehicleSearchActive ? (
+                <EmptyState
+                  icon={SearchX}
+                  title={tVehicles('emptyFiltered.title')}
+                  message={tVehicles('emptyFiltered.message')}
+                  action={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        vehicleSearch.clear();
+                        setStatusFilter(null);
+                      }}
+                    >
+                      {tCommon('clearFilters')}
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  icon={SearchX}
+                  title={tFilter('emptyTitle')}
+                  message={tFilter('emptyMessage')}
+                />
+              )
             }
           />
         </TabsContent>
@@ -598,7 +695,7 @@ export function CarrierFleetPanel() {
               onChange={(e) => setDriverSearch(e.target.value)}
             />
           </div>
-          <DataTable
+          <ResponsiveList
             rows={filteredDrivers}
             columns={driverColumns}
             rowKey={(r) => r.id}
@@ -606,13 +703,18 @@ export function CarrierFleetPanel() {
             rowAriaLabel={(r) =>
               tA11y('showDetails', { name: `${r.firstName} ${r.lastName}` })
             }
+            renderCard={(row) => (
+              <CarrierDriverCard driver={row} onOpen={() => setDriverTarget(row)} />
+            )}
             isLoading={driversAllQ.isLoading}
+            {...queryErrorProps(driversAllQ)}
             hasActiveFilters={driverQ.length >= 2}
             empty={
               <EmptyState
                 icon={UserRound}
                 title={tDrivers('emptyTitle')}
                 message={tDrivers('emptyMessage')}
+                action={<ContactOpiekunLink />}
               />
             }
             emptyFiltered={
@@ -645,34 +747,40 @@ export function CarrierFleetPanel() {
               value={trailerSearch}
               onChange={(e) => setTrailerSearch(e.target.value)}
             />
-            <Select
+            <SearchSelect
+              id="carrier-fleet-trailer-type-filter"
+              ariaLabel={tTrailers('filterByType')}
               className="sm:max-w-xs"
               value={trailerTypeId}
-              onChange={(e) => setTrailerTypeId(e.target.value)}
-              aria-label={tTrailers('filterByType')}
-            >
-              <option value="">{tTrailers('allTypes')}</option>
-              {(typesQ.data ?? []).map((tt) => (
-                <option key={tt.id} value={tt.id}>
-                  {tt.shortCode ? `[${tt.shortCode}] ` : ''}
-                  {tt.name}
-                </option>
-              ))}
-            </Select>
+              onChange={setTrailerTypeId}
+              options={trailerTypeOptions}
+              loading={typesQ.isLoading}
+              error={typesQ.isError && !typesQ.data}
+              onRetry={() => void typesQ.refetch()}
+            />
           </div>
-          <DataTable
+          <ResponsiveList
             rows={filteredTrailers}
             columns={trailerColumns}
             rowKey={(r) => r.id}
             onRowClick={setTrailerTarget}
             rowAriaLabel={(r) => tA11y('showDetails', { name: r.plateNumber })}
+            renderCard={(row) => (
+              <CarrierTrailerCard
+                trailer={row}
+                canWriteMats={canWriteMats}
+                onOpen={() => setTrailerTarget(row)}
+              />
+            )}
             isLoading={trailersAllQ.isLoading}
+            {...queryErrorProps(trailersAllQ)}
             hasActiveFilters={Boolean(trailerQ.length >= 2 || trailerTypeId)}
             empty={
               <EmptyState
                 icon={Container}
                 title={tTrailers('emptyTitle')}
                 message={tTrailers('emptyMessage')}
+                action={<ContactOpiekunLink />}
               />
             }
             emptyFiltered={
@@ -703,10 +811,11 @@ export function CarrierFleetPanel() {
       <VehicleDetailModal
         open={vehicleTarget !== null}
         onOpenChange={(o) => {
-          if (!o) setVehicleTarget(null);
+          if (!o) vehicleCard.close();
         }}
         vehicle={vehicleTarget}
         hideCarrier
+        audience="carrier"
       />
       <DriverDetailModal
         open={driverTarget !== null}
@@ -721,6 +830,18 @@ export function CarrierFleetPanel() {
           if (!o) setTrailerTarget(null);
         }}
         trailer={trailerTarget}
+        onEditMats={
+          canWriteMats && trailerTarget ? () => setMatsTarget(trailerTarget) : undefined
+        }
+      />
+      <TrailerMatsDialog
+        open={matsTarget !== null}
+        onOpenChange={(o) => {
+          if (!o) setMatsTarget(null);
+        }}
+        trailer={matsTarget}
+        onSaved={(saved) => setTrailerTarget(saved)}
+        onGone={() => setTrailerTarget(null)}
       />
     </section>
   );

@@ -1,0 +1,71 @@
+-- Vehicle documents lose their expiry date (user decision 2026-11-12, package
+-- of 2026-11-12, stage 2). docs/12 «VehicleAttachment» («Пересмотрено
+-- 2026-11-12»), docs/30 §3 row 1.
+--
+-- Neither vehicle document has a validity period: umowa GPS (`gps`) and
+-- porozumienie (`agreement`) are valid until replaced or deleted. Since this
+-- release the shared `DOCUMENT_EXPIRY_RULE` is `none` for both categories — the
+-- api never stores a date (one sent with an upload is ignored, the expiry-edit
+-- route refuses it), the UI no longer asks for one, alerts and the
+-- document-expiry cron skip vehicle files. The dates that exist on prod were
+-- typed in by mistake (the old rule made the field mandatory) and are not
+-- needed (user, 2026-11-12), so they are cleared rather than kept as dead data
+-- that a later rule change could resurrect.
+--
+-- DATA ONLY — no DDL, `prisma migrate diff` stays empty. One UPDATE on
+-- "vehicle_attachments":
+--   * "expiresAt"         → NULL (the date itself);
+--   * "expiryNoticeStage" → NULL } expiry-cron dedup (docs/30 §3 row 9); with
+--   * "expiryNoticeFor"   → NULL } no date there is nothing left to dedup.
+-- EVERY row: both categories (`gps` / `agreement` — the enum has no other
+-- value), every status (pending / approved / rejected), soft-deleted rows
+-- included — a restored file must not bring a date back. Other columns,
+-- the other three attachment tables and the MinIO objects are not touched.
+-- `updatedAt` is NOT bumped (a data-migration write, not a user edit — same as
+-- 20261029120000 / 20261106120000); nothing goes to audit_log, the pre-check
+-- output below is the only record of the cleared dates.
+--
+-- KEPT on purpose: the columns "expiresAt" / "expiryNoticeStage" /
+-- "expiryNoticeFor" and the partial index
+-- "VehicleAttachment_live_approved_expiresAt_idx" — the shared document
+-- lifecycle code reads the same columns on all four attachment tables. No
+-- CHECK ("expiresAt" IS NULL) either: per docs/30 the date rule lives in code
+-- (`DOCUMENT_EXPIRY_RULE`), never in the DB.
+--
+-- Idempotent: the WHERE skips rows that are already clean, a re-run is
+-- `UPDATE 0`. Runs in Postgres' implicit transaction (no BEGIN / COMMIT).
+-- Safe on a filled database; no guard needed — clearing a nullable column
+-- cannot fail on any value.
+--
+-- ── Rollback of this release ────────────────────────────────────────────────
+-- The previous api image has rule `required` for `gps` / `agreement`: after a
+-- rollback every vehicle document shows «brak daty» until staff type a date.
+-- The cleared dates can only be restored from the pre-deploy backup — by
+-- decision they are not needed, so nothing to do in the DB.
+--
+-- ── Pre-check on prod — read-only, BEFORE the deploy ────────────────────────
+-- (via preprod-parity-agent, a row in docs/27). Save the output: it is the
+-- record of what was cleared. `with_date` / `with_notice` are the rows this
+-- migration changes; `files` must be the same after the deploy.
+--
+--   SELECT "category", "status", ("deletedAt" IS NOT NULL)          AS deleted,
+--          count(*)                                                 AS files,
+--          count(*) FILTER (WHERE "expiresAt" IS NOT NULL)          AS with_date,
+--          count(*) FILTER (WHERE "expiryNoticeStage" IS NOT NULL
+--                              OR "expiryNoticeFor" IS NOT NULL)    AS with_notice
+--     FROM "vehicle_attachments"
+--    GROUP BY 1, 2, 3
+--    ORDER BY 1, 2, 3;
+--
+-- ── Post-deploy check (staging, then prod) ──────────────────────────────────
+-- Expected: 0. Re-run the pre-check: same `files` per group, `with_date` and
+-- `with_notice` all 0.
+--
+--   SELECT count(*) FROM "vehicle_attachments"
+--    WHERE "expiresAt" IS NOT NULL
+--       OR "expiryNoticeStage" IS NOT NULL
+--       OR "expiryNoticeFor" IS NOT NULL;
+
+UPDATE "vehicle_attachments"
+   SET "expiresAt" = NULL, "expiryNoticeStage" = NULL, "expiryNoticeFor" = NULL
+ WHERE "expiresAt" IS NOT NULL OR "expiryNoticeStage" IS NOT NULL OR "expiryNoticeFor" IS NOT NULL;

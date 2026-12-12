@@ -1,13 +1,14 @@
 'use client';
 
 // Phase 4.4 — admin user-management list view. Mirrors the
-// CarriersPage layout (server-component page → client list view), with
+// carriers screen layout (server-component page → client list view), with
 // three row-actions: Edit / Reset password / Deactivate-reactivate.
 // Bulk actions are out of scope.
 
 import {
   Check,
   Copy,
+  CornerDownRight,
   KeyRound,
   Pencil,
   Plus,
@@ -23,6 +24,7 @@ import type { ResetPasswordModeDto, Role, UserDtoFull } from '@magguarantee/shar
 
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { RowActionsMenu } from '@/components/ui/RowActionsMenu';
 import {
@@ -35,8 +37,9 @@ import {
 } from '@/components/ui/Dialog';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/Input';
-import { Select } from '@/components/ui/Select';
+import { SearchSelect, type SearchSelectOption } from '@/components/ui/SearchSelect';
 import { ResetPasswordDialog } from '@/components/users/ResetPasswordDialog';
+import { displayEmail } from '@/lib/format/email';
 import { formatDateShort } from '@/lib/format/numbers';
 import { useCopyToClipboard } from '@/lib/hooks/useCopyToClipboard';
 import {
@@ -45,6 +48,9 @@ import {
   useResetUserPassword,
   useUsers,
 } from '@/lib/hooks/useUsers';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
+import { roleLabelKey } from '@/lib/roles';
+import { overridesMarker } from '@/lib/users/permissionOverrides';
 
 import { UserSheet } from './UserSheet';
 
@@ -84,18 +90,42 @@ export function UsersListView() {
   const t = useTranslations('users');
   const tCommon = useTranslations('common');
   const tRoles = useTranslations('roles');
+  const tAll = useTranslations();
 
   const [search, setSearch] = useState('');
   const [role, setRole] = useState<Role | ''>('');
   const [activeFilter, setActiveFilter] = useState<'' | 'true' | 'false'>('');
+  const [onlyLiders, setOnlyLiders] = useState(false);
+  // docs/41 stage 5c (docs/14 §26.9) — the role and «Aktywność» filters are
+  // <SearchSelect>s; «Wszystkie role» / «Wszyscy» a pinned row with
+  // `value=""` (SS3), the local state unchanged.
+  const roleOptions = useMemo<SearchSelectOption[]>(
+    () => [
+      { value: '', label: t('filters.allRoles'), pinned: true },
+      ...FILTERABLE_ROLES.map((r) => ({ value: r, label: tRoles(r) })),
+    ],
+    [t, tRoles],
+  );
+  const activeOptions = useMemo<SearchSelectOption[]>(
+    () => [
+      { value: '', label: t('filters.allActive'), pinned: true },
+      { value: 'true', label: t('filters.onlyActive') },
+      { value: 'false', label: t('filters.onlyInactive') },
+    ],
+    [t],
+  );
 
-  const { data, isLoading } = useUsers({
+  const listQ = useUsers({
     // The UserFiltersSchema doesn't support `q`, so we filter client-side.
     role: (role || undefined) as Role | undefined,
     active:
       activeFilter === '' ? undefined : activeFilter === 'true',
+    // Off = no filter at all (`undefined`), never `false` — `?lider=false`
+    // would mean "everyone EXCEPT the leaders".
+    lider: onlyLiders ? true : undefined,
     limit: 200,
   });
+  const { data, isLoading } = listQ;
 
   // Client-side substring filter — list endpoint doesn't expose `q` per the
   // current schema, but 200 rows is comfortable to filter in-memory.
@@ -111,12 +141,13 @@ export function UsersListView() {
   }, [data, search]);
 
   const hasActiveFilters = Boolean(
-    search.trim().length >= 2 || role || activeFilter,
+    search.trim().length >= 2 || role || activeFilter || onlyLiders,
   );
   const clearFilters = () => {
     setSearch('');
     setRole('');
     setActiveFilter('');
+    setOnlyLiders(false);
   };
 
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -205,7 +236,22 @@ export function UsersListView() {
         width: 'flex',
         className: 'min-w-[200px]',
         cell: (row) => (
-          <span className="font-semibold truncate">{row.name ?? '—'}</span>
+          <div className="flex min-w-0 flex-col">
+            <span className="font-semibold truncate">{row.name ?? '—'}</span>
+            {/* docs/14 §17.7 (optional) — a planista's «Przełożony (lider)»
+                as a second line, so the admin sees the hierarchy that decides
+                who approves this planista's vehicle transfers. */}
+            {row.liderUser ? (
+              <span
+                className="flex items-center gap-1 truncate text-xs text-text-sub"
+                title={t('fields.liderId')}
+              >
+                <CornerDownRight size={12} aria-hidden className="shrink-0" />
+                <span className="sr-only">{t('fields.liderId')}: </span>
+                {row.liderUser.name ?? row.liderUser.login}
+              </span>
+            ) : null}
+          </div>
         ),
       },
       {
@@ -214,17 +260,56 @@ export function UsersListView() {
         width: 'flex',
         className: 'min-w-[200px]',
         truncate: 'ellipsis',
-        cell: (row) => row.email,
+        // docs/14 §19.10.1 — an imported carrier's placeholder address is never
+        // shown (the row has no `pendingFields`): «—» like any missing value.
+        cell: (row) => displayEmail(row.email) ?? '—',
       },
       {
         id: 'role',
         header: t('fields.role'),
         width: 'tight',
-        cell: (row) => (
-          <Badge variant={ROLE_VARIANT[row.role]}>
-            {tRoles(row.role)}
-          </Badge>
-        ),
+        cell: (row) => {
+          // docs/14 A.11 — «+1 −2» when the account has per-user permission
+          // overrides (docs/25 B6), e.g. which carriers see their documents.
+          const extraCount = row.extraPermissions?.length ?? 0;
+          const deniedCount = row.deniedPermissions?.length ?? 0;
+          const marker = overridesMarker(extraCount, deniedCount);
+          const markerLabel = marker
+            ? t('permissions.listMarkerAria', { extra: extraCount, denied: deniedCount })
+            : '';
+          return (
+            <div className="flex items-center gap-1.5">
+              <Badge variant={ROLE_VARIANT[row.role]}>{tRoles(row.role)}</Badge>
+              {/* Leader flag over the role (docs/28): the role chip stays the
+                  base role — lider is not a role — and a neutral chip marks the
+                  flag, its tooltip spelling the full label («Lider planistów»).
+                  Not `info`: that is the «ręcznie» chip right next to it. */}
+              {row.lider && (
+                <span title={tAll(roleLabelKey(row.role, true))}>
+                  <Badge variant="muted">{t('fields.lider')}</Badge>
+                </span>
+              )}
+              {/* A hand-granted role is worth flagging: it is the one thing the
+                  directory will NOT re-derive, so an admin looking for "why does
+                  this person have this role" needs to see it here. */}
+              {row.roleOverride !== null && (
+                <span title={t('fields.roleOverrideHintShort')}>
+                  <Badge variant="info">{t('fields.roleOverrideShort')}</Badge>
+                </span>
+              )}
+              {marker && (
+                // The digits are decoration; the sentence is what a screen
+                // reader hears (an `aria-label` on a plain <span> is not read).
+                <span title={markerLabel}>
+                  <Badge variant="muted" className="tabular-nums">
+                    <span aria-hidden>{marker}</span>
+                    <span className="sr-only">{markerLabel}</span>
+                  </Badge>
+                </span>
+              )}
+            </div>
+          );
+        },
       },
       {
         id: 'active',
@@ -235,6 +320,24 @@ export function UsersListView() {
             <Badge variant="success">{tCommon('active')}</Badge>
           ) : (
             <Badge variant="muted">{tCommon('inactive')}</Badge>
+          ),
+      },
+      {
+        id: 'managedBy',
+        header: t('fields.managedBy'),
+        width: 'tight',
+        cell: (row) =>
+          row.managedBy === 'magspace' ? (
+            <div className="flex flex-col gap-0.5">
+              <Badge variant="info">{t('fields.magspace')}</Badge>
+              <span className="text-[11px] text-text-sub tabular-nums">
+                {row.directorySyncedAt
+                  ? formatDateShort(row.directorySyncedAt)
+                  : '—'}
+              </span>
+            </div>
+          ) : (
+            <Badge variant="muted">{t('fields.local')}</Badge>
           ),
       },
       {
@@ -285,7 +388,7 @@ export function UsersListView() {
         ),
       },
     ],
-    [t, tCommon, tRoles, openEdit],
+    [t, tCommon, tRoles, tAll, openEdit],
   );
 
   return (
@@ -308,31 +411,29 @@ export function UsersListView() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <Select
+        <SearchSelect
+          id="users-role-filter"
+          ariaLabel={t('filters.role')}
           className="sm:max-w-xs"
           value={role}
-          onChange={(e) => setRole(e.target.value as Role | '')}
-          aria-label={t('filters.role')}
-        >
-          <option value="">{t('filters.allRoles')}</option>
-          {FILTERABLE_ROLES.map((r) => (
-            <option key={r} value={r}>
-              {tRoles(r)}
-            </option>
-          ))}
-        </Select>
-        <Select
+          onChange={(next) => setRole(next as Role | '')}
+          options={roleOptions}
+        />
+        <SearchSelect
+          id="users-active-filter"
+          ariaLabel={t('filters.activeLabel')}
           className="sm:max-w-xs"
           value={activeFilter}
-          onChange={(e) =>
-            setActiveFilter(e.target.value as '' | 'true' | 'false')
-          }
-          aria-label={t('filters.activeLabel')}
-        >
-          <option value="">{t('filters.allActive')}</option>
-          <option value="true">{t('filters.onlyActive')}</option>
-          <option value="false">{t('filters.onlyInactive')}</option>
-        </Select>
+          onChange={(next) => setActiveFilter(next as '' | 'true' | 'false')}
+          options={activeOptions}
+        />
+        <label className="flex items-center gap-2 text-sm text-text sm:px-1 whitespace-nowrap">
+          <Checkbox
+            checked={onlyLiders}
+            onChange={(e) => setOnlyLiders(e.target.checked)}
+          />
+          {t('filters.onlyLiders')}
+        </label>
       </div>
 
       <DataTable
@@ -341,6 +442,7 @@ export function UsersListView() {
         rowKey={(r) => r.id}
         onRowClick={openEdit}
         isLoading={isLoading}
+        {...queryErrorProps(listQ)}
         hasActiveFilters={hasActiveFilters}
         empty={
           <EmptyState

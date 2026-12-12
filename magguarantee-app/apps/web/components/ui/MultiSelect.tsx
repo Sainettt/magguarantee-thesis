@@ -11,9 +11,17 @@
 // Selected values render two synced ways: removable chips inside the closed
 // trigger, and ticked rows in the open list. Removing works via the chip `x`,
 // via un-ticking a row, and (nice-to-have) via Backspace on an empty search.
+//
+// Search (docs/14 Phase 5 §2.3 amendment 2026-12-01, docs/41 п. 6): the common
+// rule of `lib/search/` over `label` + `description` (+ the hidden
+// `keywords`, docs/41 stage 5a) — case and diacritics
+// ignored, every word a substring, glued twins — instead of cmdk's fuzzy
+// filter («pl» no longer finds «Polska» by scattered letters, rows are no
+// longer re-ranked). The order stays the (sorted) option order. The search
+// row is always there (the `<SearchSelect>` SS1 threshold does not apply).
 
 import { Check, ChevronDown, X } from 'lucide-react';
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 
 import {
   Command,
@@ -23,12 +31,31 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/Popover';
+import {
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
+  type PopoverCloseReason,
+} from '@/components/ui/Popover';
+import { matchesSearch, normalizeSearch, searchHaystack } from '@/lib/search/searchText';
 import { cn } from '@/lib/utils';
 
 export interface MultiSelectOption {
   value: string;
   label: string;
+  /**
+   * Optional second line of the row in the OPEN list (docs/14 Phase 5.2 §2.5,
+   * 2026-11-12 — e.g. «obecnie: 1.2.3» of a planista). Not shown in the trigger
+   * chip, not used for sorting; searched with the label (2026-12-01, §26.7);
+   * part of the row text, so a screen reader reads it with the label.
+   */
+  description?: string;
+  /**
+   * Hidden search texts (docs/41 stage 5a, Phase 5 §2.5) — searched like
+   * `description`, never shown. A country passes its code here («PL», «DE»)
+   * when the label does not carry it (`countryCodeKeywords`).
+   */
+  keywords?: readonly string[];
 }
 
 export interface MultiSelectProps {
@@ -54,6 +81,8 @@ export interface MultiSelectProps {
   selectionSummary?: (count: number) => string;
   /** Wired to the field for htmlFor / aria. */
   id?: string;
+  /** `aria-describedby` of the trigger (e.g. the «Do uzupełnienia» badge, docs/14 §19.10.1). */
+  describedBy?: string;
   /** Mirrors RHF onBlur so the field registers as touched. */
   onBlur?: () => void;
 }
@@ -70,6 +99,7 @@ export function MultiSelect({
   removeAriaLabel,
   selectionSummary,
   id,
+  describedBy,
   onBlur,
 }: MultiSelectProps) {
   const [open, setOpen] = useState(false);
@@ -88,6 +118,20 @@ export function MultiSelect({
     [sortedOptions, value],
   );
 
+  // The rows left by the search (`lib/search/`, docs/14 §26.7) — in the
+  // sorted order, never re-ranked.
+  const haystacks = useMemo(
+    () => sortedOptions.map((o) => searchHaystack([o.label, o.description, ...(o.keywords ?? [])])),
+    [sortedOptions],
+  );
+  const visibleOptions = useMemo(
+    () =>
+      normalizeSearch(search) === ''
+        ? sortedOptions
+        : sortedOptions.filter((_, i) => matchesSearch(haystacks[i] ?? [], search)),
+    [sortedOptions, haystacks, search],
+  );
+
   const toggle = (optionValue: string) => {
     if (value.includes(optionValue)) {
       onChange(value.filter((v) => v !== optionValue));
@@ -101,11 +145,17 @@ export function MultiSelect({
     onChange(value.slice(0, -1));
   };
 
-  const handleOpenChange = (next: boolean) => {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const handleOpenChange = (next: boolean, reason?: PopoverCloseReason) => {
     setOpen(next);
     if (!next) {
       setSearch('');
       onBlur?.();
+      // The search row holds the focus while open (autoFocus); Esc hands it
+      // back to the trigger, as <SearchSelect> does. A click outside leaves it
+      // where the user clicked.
+      if (reason === 'escape') triggerRef.current?.focus();
     }
   };
 
@@ -116,9 +166,11 @@ export function MultiSelect({
           type="button"
           id={id}
           role="combobox"
+          ref={triggerRef}
           aria-expanded={open}
           aria-haspopup="listbox"
           aria-controls={open ? listId : undefined}
+          aria-describedby={describedBy}
           aria-label={
             selectionSummary ? selectionSummary(value.length) : undefined
           }
@@ -189,12 +241,16 @@ export function MultiSelect({
 
       <PopoverContent className="w-[--radix-popover-trigger-width] p-0">
         <Command
-          // Disable cmdk's default filter substitution — we filter via the
-          // built-in `value` matching; cmdk handles the search input → list
-          // narrowing internally when `shouldFilter` is left on (default).
+          // The rows are filtered above (`visibleOptions`), not by cmdk's fuzzy
+          // scorer, which also re-ranked them; cmdk drives the keyboard and the
+          // active row, and still highlights the first row after each keystroke.
+          shouldFilter={false}
           loop
         >
           <CommandInput
+            // docs/41 §6.1 п. 3 — like <SearchSelect>: the search row takes the
+            // focus on open, on every device (one UI).
+            autoFocus
             placeholder={searchPlaceholder}
             value={search}
             onValueChange={setSearch}
@@ -209,7 +265,7 @@ export function MultiSelect({
           <CommandList id={listId}>
             <CommandEmpty>{emptyText}</CommandEmpty>
             <CommandGroup>
-              {sortedOptions.map((opt) => {
+              {visibleOptions.map((opt) => {
                 const checked = value.includes(opt.value);
                 return (
                   <CommandItem
@@ -222,6 +278,8 @@ export function MultiSelect({
                       aria-hidden
                       className={cn(
                         'flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border',
+                        // Two-line row: align the box with the label line.
+                        opt.description && 'mt-0.5 self-start',
                         checked
                           ? 'border-brand bg-brand text-white'
                           : 'border-border bg-input',
@@ -229,7 +287,14 @@ export function MultiSelect({
                     >
                       {checked && <Check size={12} />}
                     </span>
-                    <span className="truncate">{opt.label}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{opt.label}</span>
+                      {opt.description && (
+                        <span className="block text-xs text-text-sub">
+                          {opt.description}
+                        </span>
+                      )}
+                    </span>
                   </CommandItem>
                 );
               })}

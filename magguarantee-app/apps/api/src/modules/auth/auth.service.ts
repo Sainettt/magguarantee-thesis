@@ -1,21 +1,49 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
+  ForbiddenException,
+  type HttpException,
   Injectable,
   Logger,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import type { UserDto } from '@magguarantee/shared';
+import {
+  SSO_DIRECTORY_UNAVAILABLE,
+  SSO_INACTIVE,
+  SSO_NOT_EMPLOYEE,
+  SSO_NOT_FOR_CARRIER,
+  SSO_NO_ROLE,
+  type Role,
+  type UserDto,
+} from '@magguarantee/shared';
 
+import {
+  effectivePermissions,
+  toPermissionList,
+} from '../../common/authz/effective-permissions';
 import type { Env } from '../../config/env.schema';
 import {
   LOGIN_LOCKOUT_MS,
   LOGIN_MAX_FAILED_ATTEMPTS,
   REFRESH_ROTATION_GRACE_MS,
 } from './auth.constants';
+import { AuditWriter } from '../audit/audit.service';
+import type { AuditActor, AuditEntryInput } from '../audit/audit.types';
+import {
+  logAuthFailure,
+  loginFingerprint,
+  type AuthRequestContext,
+} from './auth-security-log';
+import {
+  VerificationCodeLockoutException,
+  VerificationCodeOrphanedException,
+} from './verification-code.errors';
 import { MailService } from '../mail/mail.service';
+import { DirectoryService } from '../directory/directory.service';
+import { GoogleIdTokenService } from './google/google-id-token.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsersService } from '../users/users.service';
 import type { UserRow } from '../users/users.repository';
@@ -60,11 +88,39 @@ interface IssueOptions {
 class RefreshReuseError extends Error {}
 
 /**
+ * Which branch of `loginWithGoogle` admitted the user. Recorded on the
+ * `googleLogin` audit row so an operator can tell a break-glass admin sign-in
+ * (`local`) and an admission on a cached role while MAGSpace was down
+ * (`directory_unavailable`) apart from the normal path.
+ */
+type GoogleLoginPath = 'local' | 'directory' | 'directory_unavailable';
+
+/**
+ * Outcome of the password check. The reason never reaches the client — every
+ * failure gets the same decoy response — it only feeds the WARN log line.
+ */
+type CredentialCheck =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: 'unknown_login' | 'account_inactive' | 'account_locked' | 'wrong_password';
+    };
+
+/** Which code flow a verification-code audit event belongs to. */
+type CodeFlow = 'twoFactor' | 'passwordReset';
+
+const CODE_LOCKOUT_ACTION: Record<CodeFlow, string> = {
+  twoFactor: 'lockTwoFactorSession',
+  passwordReset: 'lockPasswordResetSession',
+};
+
+/**
  * Phase 1 auth orchestrator.
  *
  * Responsibilities:
  *  - login: validate creds → issue 2FA code (or decoy on failure)
  *  - verifyCode: consume code → mint JWT pair + persist refresh hash
+ *  - loginWithGoogle: verify id_token → resolve against MAGSpace → mint pair
  *  - resendCode: throttled second code email
  *  - refresh: rotate token; revoke-all on reuse
  *  - logout: revoke a single refresh token row
@@ -89,6 +145,9 @@ export class AuthService {
     private readonly jwt: JwtService,
     private readonly prisma: PrismaService,
     private readonly config: ConfigService<Env, true>,
+    private readonly googleIdToken: GoogleIdTokenService,
+    private readonly directory: DirectoryService,
+    private readonly audit: AuditWriter,
   ) {}
 
   // ── Step 1: login ────────────────────────────────────
@@ -96,23 +155,28 @@ export class AuthService {
   async login(
     login: string,
     password: string,
+    ctx: AuthRequestContext = {},
   ): Promise<{ sessionToken: string; maskedEmail: string }> {
     const user = await this.users.findByLogin(login);
-    const credsOk = await this.validateCredentials(user, password);
+    const check = await this.validateCredentials(user, password, ctx);
 
-    if (!credsOk) {
+    // `user` is re-narrowed here because the compiler doesn't track that
+    // through the helper; an active account without an e-mail cannot receive
+    // a code, so it takes the decoy path too.
+    if (!check.ok || !user || !user.email) {
       // Account-enumeration safety: same shape on unknown login or wrong
-      // password. Issue a decoy sessionToken with no code in Redis.
+      // password. The log line is the only place the reason goes.
+      logAuthFailure(
+        this.logger,
+        'loginRefused',
+        check.ok ? 'account_without_email' : check.reason,
+        ctx,
+        user ? { userId: user.id } : { loginFingerprint: loginFingerprint(login) },
+      );
+      // Issue a decoy sessionToken with no code in Redis.
       const decoy = await this.twoFactor.issueDecoyToken();
       // Use a stable mask shape that does not depend on whether the user
       // exists. We always derive from the submitted login (not the email).
-      return { sessionToken: decoy, maskedEmail: this.synthesizeMask(login) };
-    }
-
-    // From here we know `user` is a valid, active record with email.
-    // The compiler doesn't track that through the helper, so re-narrow.
-    if (!user || !user.email) {
-      const decoy = await this.twoFactor.issueDecoyToken();
       return { sessionToken: decoy, maskedEmail: this.synthesizeMask(login) };
     }
 
@@ -130,27 +194,229 @@ export class AuthService {
 
   // ── Step 2: verify code ──────────────────────────────
 
+  /**
+   * The `passwordLogin` audit row is written here for the same reason as
+   * `googleLogin` (see `_finishGoogleLogin`): the route is `@Public()`, so
+   * only the service knows who signed in. Written before the tokens are
+   * minted — a failed audit write costs the session, never the trail.
+   */
   async verifyCode(
     sessionToken: string,
     code: string,
-    ctx: { ipAddress?: string; userAgent?: string },
+    ctx: AuthRequestContext,
   ): Promise<{ user: UserDto; tokens: TokenPair }> {
-    const userId = await this.twoFactor.verifyCode(sessionToken, code);
+    const userId = await this._withCodeAudit('twoFactor', ctx, () =>
+      this.twoFactor.verifyCode(sessionToken, code, ctx),
+    );
     const user = await this.users.findById(userId);
     if (!user || !user.active || user.deletedAt || !user.email) {
+      // Deactivated between the password step and the code step.
+      logAuthFailure(this.logger, 'loginRefused', 'account_inactive_at_verify', ctx, {
+        userId,
+      });
       throw new UnauthorizedException('Account is no longer active');
     }
+    await this.audit.log({
+      action: 'passwordLogin',
+      targetType: 'User',
+      targetKey: user.login,
+      metadata: { userAgent: ctx.userAgent ?? null },
+      actor: this._actorFor(user, ctx),
+    });
     await this.users.resetFailedAttempts(user.id);
     await this.users.updateLastLogin(user.id, new Date());
 
     const tokens = await this.issuePair(user, ctx);
-    return { user: this.toUserDto(user), tokens };
+    this.logger.log({ msg: 'password login', userId: user.id, role: user.role });
+    return { user: await this.toUserDto(user), tokens };
+  }
+
+  // ── Google SSO (docs/24 трек A) ──────────────────────
+
+  /**
+   * Signs an employee in with a Google `id_token`.
+   *
+   * Ends in exactly the same place as `verifyCode`: cookies set, `UserDto`
+   * returned. No 2FA code is sent — Google already proved the account belongs
+   * to this person and Workspace applied its own second factor (decision #6).
+   *
+   * The order of the checks below is the whole design, so it is worth being
+   * explicit about why each one is where it is:
+   *
+   *   1. **Carriers first.** A carrier who happens to hold a `@example.com`
+   *      address must be told to use their password, not silently handed an
+   *      employee session.
+   *   2. **Locally-managed users skip MAGSpace entirely.** Admins are the
+   *      break-glass path: they must be able to sign in while the directory is
+   *      down, and their role must never be derivable from a stanowisko.
+   *   3. **Directory unreachable ≠ not an employee.** An existing active
+   *      managed user is let in on their last synced role; only someone we have
+   *      no record of is turned away. The reconcile bounds how stale that role
+   *      can be.
+   *   4. **Anything the directory refuses deprovisions an existing account.**
+   *      Terminated, unknown, or holding a stanowisko with no mapping — all
+   *      three mean "no access from now on", and leaving the account live until
+   *      the next cron run would be a strictly worse answer than revoking it
+   *      here, where we already know.
+   */
+  async loginWithGoogle(
+    idToken: string,
+    ctx: AuthRequestContext,
+  ): Promise<{ user: UserDto; tokens: TokenPair }> {
+    const identity = await this.googleIdToken.verifyIdToken(idToken, ctx);
+
+    // `sub` is the durable key; e-mail only bootstraps the very first link.
+    const local =
+      (await this.users.findByGoogleSub(identity.sub)) ??
+      (await this.users.findByEmail(identity.email));
+
+    if (local?.role === 'przewoznik') {
+      this._refuseGoogleLogin(
+        'carrier_account',
+        ctx,
+        local.id,
+        new ForbiddenException({
+          message: 'Przewoźnicy logują się loginem i hasłem.',
+          extensions: { code: SSO_NOT_FOR_CARRIER },
+        }),
+      );
+    }
+
+    // ── Locally-managed accounts (admins and anyone an admin took back) ──
+    if (local && local.managedBy === 'local') {
+      if (!local.active || local.deletedAt) {
+        this._refuseGoogleLogin(
+          'account_inactive',
+          ctx,
+          local.id,
+          new UnauthorizedException('Account is no longer active'),
+        );
+      }
+      const linked = local.googleSub
+        ? local
+        : await this.directory.linkGoogleAccount(local, identity.sub);
+      return this._finishGoogleLogin(linked, ctx, 'local');
+    }
+
+    // ── Directory-managed accounts ──────────────────────
+    const lookup = await this.directory.resolveEmployee(identity.email);
+
+    if (lookup.kind === 'unavailable') {
+      if (local && local.active && !local.deletedAt) {
+        this.logger.warn({
+          msg: 'MAGSpace unavailable — admitting an existing managed user on the cached role',
+          userId: local.id,
+          role: local.role,
+        });
+        return this._finishGoogleLogin(local, ctx, 'directory_unavailable');
+      }
+      this._refuseGoogleLogin(
+        'directory_unavailable',
+        ctx,
+        local?.id ?? null,
+        new ServiceUnavailableException({
+          message: 'MAGSpace chwilowo niedostępny. Spróbuj za chwilę lub zaloguj się hasłem.',
+          extensions: { code: SSO_DIRECTORY_UNAVAILABLE },
+        }),
+      );
+    }
+
+    if (lookup.kind === 'not_found') {
+      if (local) await this.directory.deprovision(local, 'not_found');
+      this._refuseGoogleLogin(
+        'not_in_directory',
+        ctx,
+        local?.id ?? null,
+        new ForbiddenException({
+          message: 'Nie znaleziono Cię w MAGSpace. Skontaktuj się z przełożonym.',
+          extensions: { code: SSO_NOT_EMPLOYEE },
+        }),
+      );
+    }
+
+    const employee = lookup.employee;
+    if (!employee.active) {
+      if (local) await this.directory.deprovision(local, 'inactive');
+      this._refuseGoogleLogin(
+        'employee_inactive',
+        ctx,
+        local?.id ?? null,
+        new ForbiddenException({
+          message: 'Twoje konto pracownika jest nieaktywne.',
+          extensions: { code: SSO_INACTIVE },
+        }),
+      );
+    }
+
+    // An admin-granted role bypasses the mapping — that is what it is for.
+    const mapped = await this.directory.accessFor(employee.stanowisko);
+    const role = local?.roleOverride ?? mapped?.role ?? null;
+    if (!role) {
+      // Not an error condition so much as an onboarding step for the mixed
+      // stanowiska: tell the admins who is waiting, then refuse (docs/24 §4).
+      await this.directory.notifyAccessRequested(employee);
+      if (local) await this.directory.deprovision(local, 'unmapped');
+      this._refuseGoogleLogin(
+        'no_role_for_stanowisko',
+        ctx,
+        local?.id ?? null,
+        new ForbiddenException({
+          message:
+            'Twoje stanowisko nie ma jeszcze dostępu do MAGGuarantee. Administrator został powiadomiony.',
+          extensions: { code: SSO_NO_ROLE },
+        }),
+      );
+    }
+
+    const user = await this.directory.provisionOrSync({
+      existing: local,
+      employee,
+      role,
+      // The mapping's flag. `provisionOrSync` ignores it for a hand-granted
+      // role (the stored flag stays) — same ownership rule as `role`, docs/28 §2.
+      lider: mapped?.lider ?? false,
+      googleSub: identity.sub,
+    });
+    return this._finishGoogleLogin(user, ctx, 'directory');
+  }
+
+  /**
+   * Shared tail of every successful Google sign-in. Mirrors `verifyCode`:
+   * clearing `failedAttempts` matters because a lockout earned on the password
+   * form would otherwise outlive a perfectly good Google login.
+   *
+   * The `googleLogin` audit row is written here and not by an `@Audit()` on the
+   * controller: the route is `@Public()`, so the interceptor has no `req.user`
+   * to attribute it to and falls back to `actor: 'system'` — which
+   * `AuditWriter` refuses for a non-`system.` action, turning every successful
+   * sign-in into a 500. Only this method knows who signed in. It runs before
+   * the tokens are minted, so a failed audit write costs the session rather
+   * than leaving an unaudited one.
+   */
+  private async _finishGoogleLogin(
+    user: UserRow,
+    ctx: AuthRequestContext,
+    via: GoogleLoginPath,
+  ): Promise<{ user: UserDto; tokens: TokenPair }> {
+    await this.audit.log({
+      action: 'googleLogin',
+      targetType: 'User',
+      targetKey: user.login,
+      metadata: { via, userAgent: ctx.userAgent ?? null },
+      actor: this._actorFor(user, ctx),
+    });
+    await this.users.resetFailedAttempts(user.id);
+    await this.users.updateLastLogin(user.id, new Date());
+    const tokens = await this.issuePair(user, ctx);
+    this.logger.log({ msg: 'google login', userId: user.id, role: user.role, via });
+    return { user: await this.toUserDto(user), tokens };
   }
 
   // ── Resend ───────────────────────────────────────────
 
   async resendCode(
     sessionToken: string,
+    ctx: AuthRequestContext = {},
   ): Promise<{ ok: true; cooldownSec: number }> {
     const userId = await this.twoFactor.peekUserId(sessionToken);
     if (!userId) {
@@ -159,7 +425,7 @@ export class AuthService {
       // setting Redis state for a phantom session.
       return { ok: true, cooldownSec: 60 };
     }
-    const result = await this.twoFactor.resend(sessionToken);
+    const result = await this.twoFactor.resend(sessionToken, ctx);
     if (!result) {
       // Concurrent expiry between peek and resend — same opaque response.
       return { ok: true, cooldownSec: 60 };
@@ -202,25 +468,44 @@ export class AuthService {
    * `passwordChangedAt`, clears `mustChangePassword`, and revokes ALL refresh
    * tokens for the user (kills every old session). Does NOT auto-login — the
    * user returns to /login.
+   *
+   * The `resetPassword` audit row is written from here (public route, see
+   * `verifyCode`), right before the change: a failed audit write costs the
+   * reset — the user asks for a new code — rather than leaving it unaudited.
    */
   async resetPassword(
     sessionToken: string,
     code: string,
     newPassword: string,
+    ctx: AuthRequestContext = {},
   ): Promise<void> {
-    const userId = await this.passwordReset.verifyCode(sessionToken, code);
+    const userId = await this._withCodeAudit('passwordReset', ctx, () =>
+      this.passwordReset.verifyCode(sessionToken, code, ctx),
+    );
     const user = await this.users.findById(userId);
     if (!user || !user.active || user.deletedAt) {
+      logAuthFailure(this.logger, 'passwordResetRefused', 'account_inactive', ctx, {
+        userId,
+      });
       throw new UnauthorizedException('Account is no longer active');
     }
     const passwordHash = await this.passwords.hash(newPassword);
+    await this.audit.log({
+      action: 'resetPassword',
+      targetType: 'User',
+      targetKey: user.login,
+      metadata: { via: 'forgotPassword', userAgent: ctx.userAgent ?? null },
+      actor: this._actorFor(user, ctx),
+    });
     await this.users.applyPasswordChange(user.id, passwordHash, {
       mustChangePassword: false,
     });
-    await this.revokeAllForUser(user.id);
+    const sessionsRevoked = await this.revokeAllForUser(user.id);
     this.logger.log({
       msg: 'password reset confirmed; all sessions revoked',
       userId: user.id,
+      sessionsRevoked,
+      ipAddress: ctx.ipAddress ?? null,
     });
   }
 
@@ -231,12 +516,13 @@ export class AuthService {
    */
   async resendResetCode(
     sessionToken: string,
+    ctx: AuthRequestContext = {},
   ): Promise<{ ok: true; cooldownSec: number }> {
     const userId = await this.passwordReset.peekUserId(sessionToken);
     if (!userId) {
       return { ok: true, cooldownSec: 60 };
     }
-    const result = await this.passwordReset.resend(sessionToken);
+    const result = await this.passwordReset.resend(sessionToken, ctx);
     if (!result) {
       return { ok: true, cooldownSec: 60 };
     }
@@ -260,7 +546,7 @@ export class AuthService {
   async changePassword(
     userId: string,
     newPassword: string,
-    ctx: { ipAddress?: string; userAgent?: string },
+    ctx: AuthRequestContext,
   ): Promise<{ user: UserDto; tokens: TokenPair }> {
     const user = await this.users.findById(userId);
     if (!user || !user.active || user.deletedAt || !user.email) {
@@ -284,7 +570,7 @@ export class AuthService {
       msg: 'password changed; other sessions revoked',
       userId: user.id,
     });
-    return { user: this.toUserDto(effective), tokens };
+    return { user: await this.toUserDto(effective), tokens };
   }
 
   // ── Refresh ──────────────────────────────────────────
@@ -292,7 +578,7 @@ export class AuthService {
   async refresh(
     userId: string,
     rawRefreshToken: string,
-    ctx: { ipAddress?: string; userAgent?: string },
+    ctx: AuthRequestContext,
   ): Promise<{ user: UserDto; tokens: TokenPair | AccessOnlyToken }> {
     const tokenHash = this.sha256(rawRefreshToken);
     const stored = await this.refreshTokens.findByHash(tokenHash);
@@ -321,12 +607,16 @@ export class AuthService {
         // /login. Mint an access-only token bound to the winner's session.
         const healed = await this.healRotationRace(userId, stored.replacedById);
         if (healed) {
-          this.logger.debug({
+          // INFO, not DEBUG: this branch hands out an access token for a
+          // revoked refresh token, which is exactly what a replay inside the
+          // grace window also looks like — it must be visible in prod logs.
+          this.logger.log({
             msg: 'refresh-token already rotated (benign concurrent race) — healed with access-only token',
             userId,
             tokenId: stored.id,
             replacedById: stored.replacedById,
             revokedAgeMs,
+            ipAddress: ctx.ipAddress ?? null,
           });
           return healed;
         }
@@ -336,12 +626,7 @@ export class AuthService {
       }
 
       // Genuine theft — revoke ALL active tokens for this user.
-      await this.revokeAllForUser(userId);
-      this.logger.warn({
-        msg: 'refresh-token reuse detected, revoked all sessions',
-        userId,
-        tokenId: stored.id,
-      });
+      await this._handleRefreshReuse(stored, revokedAgeMs, ctx);
       throw new UnauthorizedException('Token reuse detected — all sessions revoked');
     }
     if (stored.expiresAt.getTime() < Date.now()) {
@@ -375,10 +660,11 @@ export class AuthService {
           reRead?.replacedById ?? null,
         );
         if (healed) {
-          this.logger.debug({
+          this.logger.log({
             msg: 'refresh-token rotated concurrently (claim lost the race) — healed with access-only token',
             userId,
             tokenId: stored.id,
+            ipAddress: ctx.ipAddress ?? null,
           });
           return healed;
         }
@@ -386,7 +672,7 @@ export class AuthService {
       }
       throw err;
     }
-    return { user: this.toUserDto(user), tokens };
+    return { user: await this.toUserDto(user), tokens };
   }
 
   /**
@@ -410,7 +696,7 @@ export class AuthService {
     const user = await this.users.findById(userId);
     if (!user || !user.active || user.deletedAt || !user.email) return null;
     return {
-      user: this.toUserDto(user),
+      user: await this.toUserDto(user),
       tokens: { accessToken: await this.signAccessToken(user) },
     };
   }
@@ -438,17 +724,40 @@ export class AuthService {
 
   // ── Logout ───────────────────────────────────────────
 
-  async logout(rawRefreshToken: string | undefined): Promise<void> {
+  /**
+   * Revokes the session first and audits second, best-effort: a logout that
+   * 500s on a failed audit write would leave the very session the user is
+   * trying to end alive, and the cookies uncleared. Nothing is audited when
+   * there was no live session to end.
+   */
+  async logout(
+    rawRefreshToken: string | undefined,
+    ctx: AuthRequestContext = {},
+  ): Promise<void> {
     if (!rawRefreshToken) return;
     const tokenHash = this.sha256(rawRefreshToken);
     const stored = await this.refreshTokens.findByHash(tokenHash);
     if (!stored || stored.revokedAt) return;
     await this.refreshTokens.revokeById(stored.id);
+    await this._auditForUserId(stored.userId, (user) => ({
+      action: 'logout',
+      targetType: 'User',
+      targetKey: user.login,
+      metadata: { tokenId: stored.id, userAgent: ctx.userAgent ?? null },
+      actor: this._actorFor(user, ctx),
+    }));
   }
 
   // ── Public helpers used by controllers ───────────────
 
-  toUserDto(user: UserRow): UserDto {
+  /**
+   * The `user` of every session-issuing response (verify-code, google,
+   * refresh, change-password). The web seeds its `/auth/me` cache from it, so
+   * it must match `GET /auth/me` field for field — `permissions` included
+   * (docs/25 B4; with the B6 overrides), computed by the same helper the
+   * access strategy uses, and `carrierId` resolved by {@link ownCarrierId}.
+   */
+  async toUserDto(user: UserRow): Promise<UserDto> {
     return {
       id: user.id,
       login: user.login,
@@ -456,7 +765,35 @@ export class AuthService {
       name: user.name ?? user.login,
       role: user.role,
       mustChangePassword: user.mustChangePassword,
+      lider: user.lider,
+      permissions: toPermissionList(effectivePermissions(user)),
+      carrierId: await this.ownCarrierId(user.id, user.role),
+      teams: await this.ownTeams(user.id, user.role),
     };
+  }
+
+  /**
+   * `UserDto.teams` (T3, 2026-11-13): a `dyspozytor`'s dispatcher-roster
+   * teams `{ id, name }`, by name; `[]` for every other role WITHOUT a query
+   * (a planista's own team is not about what he sees). One query, run only
+   * where a `UserDto` is built — the same posture as {@link ownCarrierId}.
+   */
+  async ownTeams(userId: string, role: Role): Promise<Array<{ id: string; name: string }>> {
+    if (role !== 'dyspozytor') return [];
+    const teams = await this.users.findDispatcherTeams(userId);
+    return teams.map((t) => ({ id: t.id, name: t.name }));
+  }
+
+  /**
+   * `UserDto.carrierId` (docs/25 §3 B6, decision Q2): the user's own live
+   * `Carrier.id` for a `przewoznik`, `null` for every other role WITHOUT a
+   * query. One indexed lookup (`Carrier.userId` is UNIQUE), run only where a
+   * `UserDto` is built — never in `JwtAccessStrategy`, so ordinary requests
+   * pay nothing (see `UsersRepository.findOwnCarrierId`).
+   */
+  async ownCarrierId(userId: string, role: Role): Promise<string | null> {
+    if (role !== 'przewoznik') return null;
+    return this.users.findOwnCarrierId(userId);
   }
 
   // ── Internals ────────────────────────────────────────
@@ -464,55 +801,216 @@ export class AuthService {
   private async validateCredentials(
     user: UserRow | null,
     password: string,
-  ): Promise<boolean> {
+    ctx: AuthRequestContext,
+  ): Promise<CredentialCheck> {
     if (!user) {
       // Constant-time miss — runs bcrypt against the dummy hash.
       await this.passwords.compareConstantTime(password, null);
-      return false;
+      return { ok: false, reason: 'unknown_login' };
     }
     if (!user.active || user.deletedAt) {
       // Same constant-time penalty so timing doesn't differ.
       await this.passwords.compareConstantTime(password, user.passwordHash);
-      return false;
+      return { ok: false, reason: 'account_inactive' };
     }
     if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
       await this.passwords.compareConstantTime(password, user.passwordHash);
-      return false;
+      return { ok: false, reason: 'account_locked' };
     }
     const ok = await this.passwords.compareConstantTime(
       password,
       user.passwordHash,
     );
-    if (!ok) {
-      // Bump failed-attempts counter only for real users — never for unknown
-      // logins (per docs/15-auth-strategy.md#account-enumeration). Once the
-      // counter crosses the threshold, lock the account for LOGIN_LOCKOUT_MS so
-      // an online password brute-force is stopped even if it rotates IPs (the
-      // per-IP rate-limit alone does not). The counter resets on the next
-      // successful 2FA verify (`resetFailedAttempts`).
-      try {
-        const attempts = await this.users.incrementFailedAttempts(user.id);
-        if (attempts >= LOGIN_MAX_FAILED_ATTEMPTS) {
-          await this.users.lockUntil(
-            user.id,
-            new Date(Date.now() + LOGIN_LOCKOUT_MS),
-          );
-          this.logger.warn({
-            msg: 'account locked after too many failed logins',
-            userId: user.id,
-            attempts,
-            lockoutMs: LOGIN_LOCKOUT_MS,
-          });
-        }
-      } catch (err) {
-        this.logger.warn({
-          msg: 'failed to bump failedAttempts',
-          userId: user.id,
-          error: err instanceof Error ? err.message : String(err),
+    if (ok) return { ok: true };
+    await this.recordFailedPassword(user, ctx);
+    return { ok: false, reason: 'wrong_password' };
+  }
+
+  /**
+   * Bump failed-attempts counter only for real users — never for unknown
+   * logins (per docs/15-auth-strategy.md#account-enumeration). Once the
+   * counter crosses the threshold, lock the account for LOGIN_LOCKOUT_MS so
+   * an online password brute-force is stopped even if it rotates IPs (the
+   * per-IP rate-limit alone does not). The counter resets on the next
+   * successful 2FA verify (`resetFailedAttempts`).
+   *
+   * Never throws: the login response must look the same for every failure,
+   * so neither a failed counter write nor a failed audit write may turn this
+   * one attempt into a 500 that reveals the account exists.
+   */
+  private async recordFailedPassword(
+    user: UserRow,
+    ctx: AuthRequestContext,
+  ): Promise<void> {
+    let attempts: number;
+    const lockedUntil = new Date(Date.now() + LOGIN_LOCKOUT_MS);
+    try {
+      attempts = await this.users.incrementFailedAttempts(user.id);
+      if (attempts < LOGIN_MAX_FAILED_ATTEMPTS) return;
+      await this.users.lockUntil(user.id, lockedUntil);
+    } catch (err) {
+      this.logger.warn({
+        msg: 'failed to bump failedAttempts',
+        userId: user.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    this.logger.warn({
+      msg: 'account locked after too many failed logins',
+      userId: user.id,
+      attempts,
+      lockoutMs: LOGIN_LOCKOUT_MS,
+      ipAddress: ctx.ipAddress ?? null,
+    });
+    await this._auditBestEffort({
+      action: 'lockAccount',
+      targetType: 'User',
+      targetKey: user.login,
+      metadata: {
+        reason: 'failedLoginAttempts',
+        attempts,
+        lockedUntil: lockedUntil.toISOString(),
+        userAgent: ctx.userAgent ?? null,
+      },
+      actor: this._actorFor(user, ctx),
+    });
+  }
+
+  // ── Security audit helpers ───────────────────────────
+  //
+  // Every row below is written on the root client (these routes are public or
+  // un-@Audit-ed, so there is no ambient transaction) and attributed to the
+  // affected user — `AuditWriter` accepts `actor: 'system'` only for
+  // `system.`-prefixed actions, and the one event with no identifiable user
+  // (`system.rejectOrphanedVerificationCode`) uses exactly that.
+
+  /** The affected user as audit actor, with the caller's IP when known. */
+  private _actorFor(user: UserRow, ctx: AuthRequestContext): AuditActor {
+    return {
+      userId: user.id,
+      userRole: user.role as Role,
+      ...(ctx.ipAddress ? { ipAddress: ctx.ipAddress } : {}),
+    };
+  }
+
+  /**
+   * For events whose security effect has already happened (a lock set, a
+   * session family revoked) and whose response is fixed: a failed audit write
+   * is logged at ERROR, never allowed to change the response.
+   */
+  private async _auditBestEffort(input: AuditEntryInput): Promise<void> {
+    try {
+      await this.audit.log(input);
+    } catch (err) {
+      this.logger.error({
+        msg: 'security audit row could not be written',
+        action: input.action,
+        userId: input.actor === 'system' ? null : input.actor.userId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /** `_auditBestEffort` for events that only carry a user id. */
+  private async _auditForUserId(
+    userId: string,
+    build: (user: UserRow) => AuditEntryInput,
+  ): Promise<void> {
+    const user = await this.users.findById(userId);
+    if (!user) {
+      this.logger.warn({
+        msg: 'security audit row skipped: user not found',
+        userId,
+      });
+      return;
+    }
+    await this._auditBestEffort(build(user));
+  }
+
+  /**
+   * Runs a verification-code check and records the two failures that are
+   * audit events rather than refused attempts, then rethrows the original
+   * exception untouched (the wire response does not change).
+   */
+  private async _withCodeAudit(
+    flow: CodeFlow,
+    ctx: AuthRequestContext,
+    verify: () => Promise<string>,
+  ): Promise<string> {
+    try {
+      return await verify();
+    } catch (err) {
+      if (err instanceof VerificationCodeLockoutException && err.userId) {
+        const { attempts, lockedForSec } = err;
+        await this._auditForUserId(err.userId, (user) => ({
+          action: CODE_LOCKOUT_ACTION[flow],
+          targetType: 'User',
+          targetKey: user.login,
+          metadata: { attempts, lockedForSec, userAgent: ctx.userAgent ?? null },
+          actor: this._actorFor(user, ctx),
+        }));
+      } else if (err instanceof VerificationCodeOrphanedException) {
+        // No user to attribute it to — the session holding the id is gone.
+        await this._auditBestEffort({
+          action: 'system.rejectOrphanedVerificationCode',
+          metadata: {
+            flow,
+            sessionState: err.sessionState,
+            ipAddress: ctx.ipAddress ?? null,
+            userAgent: ctx.userAgent ?? null,
+          },
+          actor: 'system',
         });
       }
+      throw err;
     }
-    return ok;
+  }
+
+  /**
+   * Genuine refresh-token replay: kill the whole session family, then record
+   * it. Revocation comes first — it must happen even if the audit write fails.
+   */
+  private async _handleRefreshReuse(
+    stored: RefreshTokenRow,
+    revokedAgeMs: number,
+    ctx: AuthRequestContext,
+  ): Promise<void> {
+    const sessionsRevoked = await this.revokeAllForUser(stored.userId);
+    this.logger.warn({
+      msg: 'refresh-token reuse detected, revoked all sessions',
+      userId: stored.userId,
+      tokenId: stored.id,
+      revokedAgeMs,
+      sessionsRevoked,
+      ipAddress: ctx.ipAddress ?? null,
+      userAgent: ctx.userAgent ?? null,
+    });
+    await this._auditForUserId(stored.userId, (user) => ({
+      action: 'detectRefreshTokenReuse',
+      targetType: 'User',
+      targetKey: user.login,
+      metadata: {
+        tokenId: stored.id,
+        revokedAgeMs,
+        // false ⇒ the token was ended by logout / reset / admin, not rotated.
+        rotated: stored.replacedById != null,
+        sessionsRevoked,
+        userAgent: ctx.userAgent ?? null,
+      },
+      actor: this._actorFor(user, ctx),
+    }));
+  }
+
+  /** Logs a refused Google sign-in and throws the prepared response. */
+  private _refuseGoogleLogin(
+    reason: string,
+    ctx: AuthRequestContext,
+    userId: string | null,
+    error: HttpException,
+  ): never {
+    logAuthFailure(this.logger, 'googleLoginRefused', reason, ctx, { userId });
+    throw error;
   }
 
   /**
@@ -612,8 +1110,9 @@ export class AuthService {
     };
   }
 
-  private async revokeAllForUser(userId: string): Promise<void> {
-    await this.refreshTokens.revokeAllForUser(userId);
+  /** Returns how many live sessions were revoked. */
+  private async revokeAllForUser(userId: string): Promise<number> {
+    return this.refreshTokens.revokeAllForUser(userId);
   }
 
   private sha256(s: string): string {

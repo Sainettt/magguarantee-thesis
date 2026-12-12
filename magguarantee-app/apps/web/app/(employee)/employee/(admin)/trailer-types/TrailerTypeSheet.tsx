@@ -7,7 +7,6 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useTranslations } from 'next-intl';
-import { useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import {
@@ -33,6 +32,7 @@ import {
 import { Textarea } from '@/components/ui/Textarea';
 import { FormField } from '@/components/forms/Form';
 import { useFormDraft } from '@/lib/hooks/useFormDraft';
+import { useReseedOnOpen } from '@/lib/hooks/useReseedOnOpen';
 import {
   useCreateTrailerType,
   useUpdateTrailerType,
@@ -72,12 +72,12 @@ export function TrailerTypeSheet({ open, trailerType, onClose }: Props) {
   // skipped: we never want a stale draft to override fresh server values.
   const draft = useFormDraft(form, DRAFT_KEY, { enabled: !isEdit });
 
-  // Reset whenever the target row changes (or sheet opens). In create mode
-  // we reset to empty defaults first, then ask useFormDraft to overlay any
-  // saved draft on top — so the draft wins, but the form falls back to a
-  // clean state when there is no draft (e.g. after edit→close→create).
-  useEffect(() => {
-    if (!open) return;
+  // Reset whenever the sheet opens or the target row changes (by id: a live
+  // refetch of the same row must not wipe what is being typed, docs/35 п. 30).
+  // In create mode we reset to empty defaults first, then ask useFormDraft to
+  // overlay any saved draft on top — so the draft wins, but the form falls
+  // back to a clean state when there is no draft (e.g. after edit→close→create).
+  useReseedOnOpen(open, [trailerType?.id ?? null], () => {
     if (isEdit && trailerType) {
       form.reset({
         name: trailerType.name,
@@ -89,7 +89,7 @@ export function TrailerTypeSheet({ open, trailerType, onClose }: Props) {
       form.reset({ ...EMPTY_DEFAULTS });
       draft.hydrate();
     }
-  }, [open, isEdit, trailerType, form, draft]);
+  });
 
   const createM = useCreateTrailerType({
     onSuccess: () => {

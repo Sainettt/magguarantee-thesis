@@ -28,6 +28,7 @@
 // ClaimModal (§7.10.4).
 
 import { useEffect, useMemo, useState } from 'react';
+import { businessDateIso, businessTodayIso } from '@magguarantee/shared';
 
 import { Button } from '@/components/ui/Button';
 import {
@@ -47,6 +48,7 @@ import {
   nowDatetimeLocal,
 } from '@/lib/format/datetimeLocal';
 import { useVehicleDailyKmHistory } from '@/lib/hooks/useVehicleKm';
+import { countMissingKmDays } from '@/lib/km/dailyKm';
 
 /** Inclusive list of `YYYY-MM-DD` days from `fromIso` to `toIso` (UTC, DST-safe). */
 function eachUtcDay(fromIso: string, toIso: string): string[] {
@@ -65,7 +67,8 @@ function eachUtcDay(fromIso: string, toIso: string): string[] {
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  plate: string;
+  /** The tractor as «WGM1234 · 117» (`formatVehicleLabel`) — for the confirm aria-label. */
+  vehicleLabel: string;
   /** Best default for the date field — the carrier's planned return day. */
   plannedReturnAt: string | null;
   /**
@@ -73,7 +76,10 @@ interface Props {
    * `vehicleId === null` (vehicle unassigned) silently skips the hint.
    */
   vehicleId: string | null;
-  /** Reported departure — km-window start + fallback lower bound. */
+  /**
+   * Reported departure (a TRUE UTC instant — docs/19 #16) — km-window start
+   * (its Warsaw calendar day) + fallback lower bound.
+   */
   departureAt: string;
   /**
    * Actual departure moment (set once the outing went `w_trasie`) — the hard
@@ -105,7 +111,7 @@ interface Props {
 export function MarkReturnedDialog({
   open,
   onOpenChange,
-  plate,
+  vehicleLabel,
   plannedReturnAt,
   vehicleId,
   departureAt,
@@ -165,19 +171,32 @@ export function MarkReturnedDialog({
   // and count PAST days with no mark at all (a `drove`/`idle` cell both count as
   // «filled»; only «not checked» is missing). Today/future are excluded — the
   // board locks them, so flagging them would be noise. Read-only: never blocks.
-  const departureDay = departureAt.slice(0, 10);
+  // Window start = the REPORTED departure's day. `departureAt` is a TRUE UTC
+  // instant (docs/19 #16), so its day is the WARSAW calendar date — a raw ISO
+  // slice is the UTC day, one day early for a departure declared at 00:00–00:59
+  // CET / 00:00–01:59 CEST (UWAGI #30), which would fetch and flag a prior-trip
+  // day. `returnDay` is the datetime-local field value (wall-clock) → raw slice.
+  const departureDay = useMemo(
+    () => businessDateIso(new Date(departureAt)),
+    [departureAt],
+  );
   const returnDay = value.slice(0, 10);
   const { data: kmHistory } = useVehicleDailyKmHistory(
     open && vehicleId ? vehicleId : null,
     { from: departureDay, to: returnDay || departureDay },
   );
+  // docs/34 §11 (b): a past Sunday without a row is «nie jeździ (domyślnie)»
+  // and settles as 0 km — not a missing day. «Past» is the Warsaw business
+  // date, the same boundary as the board's lock (`countMissingKmDays`).
   const missingDaysCount = useMemo(() => {
     if (!valid || !vehicleId) return 0;
     const filled = new Set((kmHistory ?? []).map((r) => r.date));
-    return eachUtcDay(departureDay, returnDay).filter(
-      (d) => d < today && !filled.has(d),
-    ).length;
-  }, [valid, vehicleId, kmHistory, departureDay, returnDay, today]);
+    return countMissingKmDays(
+      eachUtcDay(departureDay, returnDay),
+      filled,
+      businessTodayIso(),
+    );
+  }, [valid, vehicleId, kmHistory, departureDay, returnDay]);
 
   const handleConfirm = async () => {
     setTouched(true);
@@ -246,7 +265,7 @@ export function MarkReturnedDialog({
             size="sm"
             onClick={handleConfirm}
             disabled={busy || !valid}
-            aria-label={`${confirmLabel} — ${plate}`}
+            aria-label={`${confirmLabel} — ${vehicleLabel}`}
           >
             {confirmLabel}
           </Button>

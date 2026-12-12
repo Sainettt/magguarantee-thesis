@@ -12,15 +12,60 @@
 // always win over this map; we only fill in the gaps when the schema didn't
 // say anything specific.
 
-import { ZodIssueCode, type ZodErrorMap } from 'zod';
+import {
+  ZodIssueCode,
+  type ZodErrorMap,
+  type ZodIssueOptionalMessage,
+} from 'zod';
 
 type Translate = (
   key: string,
   values?: Record<string, string | number>,
 ) => string;
 
+/**
+ * The «at most N decimal places» rule → `numberDecimals` (docs/14, stage-13
+ * note after §20.9.4; first user: trailer `sideClearance`, metres, 2 places).
+ * Returns N, or `null` when the issue is something else.
+ *
+ * Recognised shapes — the ONE place to adjust if shared emits another one:
+ *  1. `z.number().multipleOf(0.01)` → `not_multiple_of` whose step is a power
+ *     of ten below 1 (0.1, 0.01, …); N comes from the step. Any other step
+ *     (5, 0.25, …) is not a decimals rule → `null`.
+ *  2. A custom check (`refine` / `superRefine` → `ctx.addIssue`) carrying
+ *     `params.decimals: N` (positive integer) and NO `message` — an issue with
+ *     its own `message` never reaches an error map, zod uses the text as is.
+ */
+export function numberDecimalsLimit(
+  issue: ZodIssueOptionalMessage,
+): number | null {
+  if (issue.code === ZodIssueCode.not_multiple_of) {
+    return decimalsOfStep(issue.multipleOf);
+  }
+  if (issue.code === ZodIssueCode.custom) {
+    const decimals: unknown = issue.params?.decimals;
+    return typeof decimals === 'number' &&
+      Number.isInteger(decimals) &&
+      decimals >= 1
+      ? decimals
+      : null;
+  }
+  return null;
+}
+
+/** 0.1 → 1, 0.01 → 2, …; `null` for a step that is not 10^-N. */
+function decimalsOfStep(step: number | bigint): number | null {
+  if (typeof step !== 'number' || !(step > 0 && step < 1)) return null;
+  const n = Math.round(-Math.log10(step));
+  return Math.abs(step - 10 ** -n) < 1e-12 ? n : null;
+}
+
 export function createZodErrorMap(t: Translate): ZodErrorMap {
   return (issue, ctx) => {
+    const decimals = numberDecimalsLimit(issue);
+    if (decimals !== null) {
+      return { message: t('numberDecimals', { decimals }) };
+    }
     switch (issue.code) {
       case ZodIssueCode.invalid_type: {
         // `received: 'undefined' | 'null'` is what Zod reports when a required
@@ -81,8 +126,9 @@ export function createZodErrorMap(t: Translate): ZodErrorMap {
           return { message: t('email') };
         }
         if (issue.validation === 'uuid') {
-          // Every uuid field in these forms is a <select>, so an "invalid uuid"
-          // really means "you didn't pick anything from the list".
+          // Every uuid field in these forms is a pick from a list
+          // (<SearchSelect>), so an "invalid uuid" really means "you didn't
+          // pick anything from the list".
           return { message: t('selectFromList') };
         }
         if (issue.validation === 'url') {

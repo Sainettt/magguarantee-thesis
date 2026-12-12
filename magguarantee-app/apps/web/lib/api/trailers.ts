@@ -2,9 +2,17 @@
 //
 // `createTrailer` / `updateTrailer` are `multipart/form-data` since the XL
 // certificate (certyfikat XL) is a scanned file (TrailerAttachment), required
-// when `certXl=true`; MIME restricted to PDF. Scalar fields go in as text parts
-// the API coerces; files go in as `certXl` parts; PATCH may also carry
-// `removeAttachmentIds` (a JSON-encoded id array). Mirrors vehicles/drivers.
+// when `certXl=true` («Jest, ważny» and «Jest, nieważny» alike); MIME
+// restricted to PDF. Scalar fields go in as text parts the API coerces —
+// `certXl` and its answer `certXlValid` (docs/14 §19.15, 2026-11-23) as
+// `'true'` / `'false'`, a `null` `certXlValid` («Brak») omitted; files go in
+// as `certXl` parts — without any expiry part: certyfikat XL has no date since
+// 2026-11-23 (`DOCUMENT_EXPIRY_RULE.trailer` = `none`; the former
+// `certXlExpiresAt` part is gone). PATCH may also carry `removeAttachmentIds`
+// (a JSON-encoded id array). Mirrors vehicles/drivers. There is no expiry-edit
+// wrapper for a trailer file either (a date on
+// `PATCH /trailers/:id/attachments/:attachmentId` is a 422
+// `DOCUMENT_EXPIRY_NOT_ALLOWED`).
 
 import type {
   CreateTrailerDto,
@@ -12,6 +20,7 @@ import type {
   TrailerAttachmentDto,
   TrailerDto,
   TrailerFilters,
+  UpdateTrailerCarrierFieldsInput,
   UpdateTrailerDto,
 } from '@magguarantee/shared';
 
@@ -93,6 +102,21 @@ export function updateTrailer(
 ): Promise<TrailerDto> {
   return apiForm<TrailerDto>(`/trailers/${id}`, toTrailerFormData(body, files), {
     method: 'PATCH',
+  });
+}
+
+/**
+ * The carrier fills in his trailer's mats (docs/38) — JSON, exactly
+ * `{ mats, matsCount? }`; `fleet.carrier_fields.write`, own carrier only.
+ */
+export function updateTrailerCarrierFields(
+  carrierId: string,
+  trailerId: string,
+  body: UpdateTrailerCarrierFieldsInput,
+): Promise<TrailerDto> {
+  return apiJson<TrailerDto>(`/carriers/${carrierId}/trailers/${trailerId}/carrier-fields`, {
+    method: 'PATCH',
+    json: body,
   });
 }
 

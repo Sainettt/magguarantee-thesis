@@ -13,7 +13,8 @@
 // («(m)», «(t)»), so the values are bare numbers (same convention as §6.17).
 // The slim item carries `trailerTypeName` flat (no `shortCode`), so the type
 // is shown as-is. The «Wymiary» section is omitted when every dimension/
-// capacity value is empty (§6.4 "Empty section").
+// capacity value is empty (§6.4 "Empty section"). «Certyfikat XL» reads
+// «Brak» / «Jest, ważny» / «Jest, nieważny» (<CertXlValue>, §19.15.4).
 
 import { Container, Package, PanelTop, Ruler } from 'lucide-react';
 import { useTranslations } from 'next-intl';
@@ -21,6 +22,9 @@ import type { ReactNode } from 'react';
 import type { TrailerListItem } from '@magguarantee/shared';
 
 import { Badge } from '@/components/ui/Badge';
+import { PendingDataBadge } from '@/components/fleet/PendingDataBadge';
+import { CertXlValue } from '@/components/trailers/CertXlValue';
+import { SecuringCountValue } from '@/components/trailers/SecuringShortfall';
 import {
   EntityDetailModal,
   type EntityDetailSection,
@@ -44,39 +48,34 @@ export function FleetTrailerDetailModal({
   trailer,
 }: Props) {
   const tFields = useTranslations('trailers.fields');
+  const tMats = useTranslations('trailers.carrierMats');
   const tSections = useTranslations('fleet.trailer.sections');
   const tCommon = useTranslations('common');
 
   if (!trailer) return null;
 
+  // §19.10.1 — the type is an import placeholder while marked.
+  const typePending = trailer.pendingFields.includes('trailerTypeId');
+
   const yes = tCommon('yes');
   const no = tCommon('no');
   const bool = (v: boolean | null | undefined) => boolValue(v, yes, no);
 
+  // docs/14 §19.12.4 (D9) — a NON-field mark («Do uzupełnienia» without a
+  // field of its own) sits AFTER the row's real value; static here (§19.11.5).
+  const markedAfter = (key: string, value: ReactNode): ReactNode =>
+    trailer.pendingFields.includes(key) ? (
+      <span className="flex flex-wrap items-center gap-2">
+        {value}
+        <PendingDataBadge />
+      </span>
+    ) : (
+      value
+    );
+
   /** Bare numeric value (units live in the field label); em-dash when null. */
   const numValue = (v: number | null | undefined): ReactNode =>
     v != null ? <span className="tabular-nums">{v}</span> : emptyValue();
-
-  /**
-   * Boolean + optional count → `"Tak (N szt.)"` / `"Yes (N pcs.)"`; plain
-   * "Tak"/"Yes" when the flag is true without a count; em-dash for a null flag.
-   * Mirrors the admin TrailerDetailModal so belts/mats read identically.
-   */
-  const boolWithCount = (
-    flag: boolean | null | undefined,
-    count: number | null | undefined,
-  ): ReactNode => {
-    if (flag == null) return emptyValue();
-    if (flag === false) return <span>{no}</span>;
-    if (typeof count === 'number') {
-      return (
-        <span>
-          {yes} ({count} {tCommon('pcsShort')})
-        </span>
-      );
-    }
-    return <span>{yes}</span>;
-  };
 
   const badges: ReactNode = trailer.active ? (
     <Badge variant="success">{tCommon('active')}</Badge>
@@ -92,7 +91,8 @@ export function FleetTrailerDetailModal({
         { label: tFields('plateNumber'), value: monoValue(trailer.plateNumber) },
         {
           label: tFields('trailerType'),
-          value: textValue(trailer.trailerTypeName),
+          // §19.10.1 — a marked type is the import placeholder: the badge instead.
+          value: typePending ? <PendingDataBadge /> : textValue(trailer.trailerTypeName),
         },
       ],
     },
@@ -104,7 +104,7 @@ export function FleetTrailerDetailModal({
     trailer.innerWidth != null ||
     trailer.innerHeight != null ||
     trailer.capacity != null ||
-    trailer.sideClearanceCm != null;
+    trailer.sideClearance != null;
   if (hasDimensions) {
     sections.push({
       title: tSections('dimensions'),
@@ -114,9 +114,14 @@ export function FleetTrailerDetailModal({
         { label: tFields('innerWidth'), value: numValue(trailer.innerWidth) },
         { label: tFields('innerHeight'), value: numValue(trailer.innerHeight) },
         { label: tFields('capacity'), value: numValue(trailer.capacity) },
+        // Metres since stage 13 — bare number, like the dims above.
         {
-          label: tFields('sideClearanceCm'),
-          value: numValue(trailer.sideClearanceCm),
+          label: tFields('sideClearance'),
+          value: trailer.pendingFields.includes('sideClearance') ? (
+            <PendingDataBadge />
+          ) : (
+            numValue(trailer.sideClearance)
+          ),
         },
       ],
     });
@@ -137,21 +142,42 @@ export function FleetTrailerDetailModal({
     icon: Package,
     span: 'full',
     rows: [
+      // «Tak (N szt.)» + the red «brakuje N do 3» (docs/14 §13.4.1) — the
+      // same component as the staff / carrier TrailerDetailModal.
       {
         label: tFields('belts'),
-        value: boolWithCount(trailer.belts, trailer.beltsCount),
+        value: <SecuringCountValue flag={trailer.belts} count={trailer.beltsCount} />,
       },
       {
         label: tFields('mats'),
-        value: boolWithCount(trailer.mats, trailer.matsCount),
+        // docs/14 §19.14.2 (docs/38) — the carrier's field, read-only here:
+        // «Nie uzupełniono» for `null`, the caption under every state.
+        // A count below 3 shows the red shortfall (docs/14 §13.4.1).
+        value: (
+          <span className="flex flex-col gap-0.5">
+            {trailer.mats == null ? (
+              <span className="text-text-sub">{tMats('notFilled')}</span>
+            ) : (
+              <SecuringCountValue flag={trailer.mats} count={trailer.matsCount} />
+            )}
+            <span className="text-xs text-text-sub">{tMats('staffCaption')}</span>
+          </span>
+        ),
       },
       {
         label: tFields('beams'),
-        value: boolWithCount(trailer.beams, trailer.beamsCount),
+        value: <SecuringCountValue flag={trailer.beams} count={trailer.beamsCount} />,
       },
       { label: tFields('palletBox'), value: bool(trailer.palletBox) },
       { label: tFields('multilock'), value: bool(trailer.multilock) },
-      { label: tFields('certXl'), value: bool(trailer.certXl) },
+      // §19.15.4 — Brak / Jest, ważny / Jest, nieważny (red badge).
+      {
+        label: tFields('certXl'),
+        value: markedAfter(
+          'certXlFile',
+          <CertXlValue certXl={trailer.certXl} certXlValid={trailer.certXlValid} />,
+        ),
+      },
       {
         label: tFields('notes'),
         value: textValue(trailer.notes),
@@ -165,7 +191,7 @@ export function FleetTrailerDetailModal({
       open={open}
       onOpenChange={onOpenChange}
       title={<span className="font-mono">{trailer.plateNumber}</span>}
-      subtitle={trailer.trailerTypeName || undefined}
+      subtitle={typePending ? undefined : trailer.trailerTypeName || undefined}
       badges={badges}
       sections={sections}
     />

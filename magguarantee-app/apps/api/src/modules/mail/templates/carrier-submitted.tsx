@@ -13,6 +13,7 @@
 import * as React from 'react';
 
 import { colors } from './_theme';
+import { claimVehicleLabel } from './_vehicle-label';
 import {
   AmountPanel,
   DataSection,
@@ -24,6 +25,12 @@ export interface CarrierSubmittedProps {
   nrZgl: string;
   carrierName: string;
   vehiclePlate: string;
+  /**
+   * Live `Vehicle.sideNumber` (docs/32) — the «Ciągnik» value is
+   * `formatVehicleLabel` («WGM1234 · 117»). Optional: a job queued before the
+   * field existed renders the plate alone.
+   */
+  vehicleSideNumber?: string | null;
   periodFrom: string;
   periodTo: string;
   /** Kilometres actually driven in the period. */
@@ -48,6 +55,7 @@ export function CarrierSubmittedEmail({
   nrZgl,
   carrierName,
   vehiclePlate,
+  vehicleSideNumber,
   periodFrom,
   periodTo,
   kmDriven,
@@ -57,7 +65,10 @@ export function CarrierSubmittedEmail({
   paymentEur,
   deeplink,
 }: CarrierSubmittedProps): React.ReactElement {
-  const hasKm = Boolean(kmGuaranteed || kmDriven || kmShortfall);
+  // `!= null`, NOT truthiness — a real `0` (guarantee switched off for the
+  // period, no shortfall) must render as "0 km", not vanish. See
+  // docs/19-known-quirks.md#weeklyLimit-fallback.
+  const hasKm = kmGuaranteed != null || kmDriven != null || kmShortfall != null;
   return (
     <MailLayout
       preview={`Nowy wniosek ${nrZgl} od ${carrierName}`}
@@ -69,25 +80,25 @@ export function CarrierSubmittedEmail({
     >
       <DataSection heading="Przewoźnik">
         <FieldRow label="Firma" value={carrierName} />
-        <FieldRow label="Ciągnik" value={vehiclePlate} />
+        <FieldRow label="Ciągnik" value={claimVehicleLabel({ vehiclePlate, vehicleSideNumber })} />
       </DataSection>
 
       <DataSection heading="Okres rozliczeniowy">
         <FieldRow label="Zakres dat" value={`${periodFrom} – ${periodTo}`} />
-        {drivenDays ? (
+        {drivenDays != null ? (
           <FieldRow label="Dni przepracowane" value={drivenDays} />
         ) : null}
       </DataSection>
 
       {hasKm ? (
         <DataSection heading="Kilometry">
-          {kmGuaranteed ? (
+          {kmGuaranteed != null ? (
             <FieldRow label="Gwarantowane" value={`${kmGuaranteed} km`} />
           ) : null}
-          {kmDriven ? (
+          {kmDriven != null ? (
             <FieldRow label="Przejechane" value={`${kmDriven} km`} />
           ) : null}
-          {kmShortfall ? (
+          {kmShortfall != null ? (
             <FieldRow
               label="Niedobór"
               value={`${kmShortfall} km`}
@@ -97,7 +108,7 @@ export function CarrierSubmittedEmail({
         </DataSection>
       ) : null}
 
-      {paymentEur ? (
+      {paymentEur != null ? (
         <AmountPanel label="Kwota wnioskowana" value={`${paymentEur} EUR`} />
       ) : null}
     </MailLayout>

@@ -15,16 +15,21 @@
 // toggle widens to include zjechal/anulowany (server `includeHistory`). An
 // explicit status filter narrows on top. Row-click still opens the read-only
 // <DelegationDetailModal> (via <OperationalDelegationsTable>).
+//
+// docs/35 stage 6 — `?open={id}` (the Web Push «Nowy wyjazd do akceptacji»
+// click) opens that trip's card once: from the list, or read alone when the
+// list does not carry it; closing the card drops the param.
 
 import { Gauge } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import type {
-  DelegationDto,
-  DelegationFilters,
-  DelegationStatus,
+import {
+  formatVehicleLabel,
+  type DelegationDto,
+  type DelegationFilters,
+  type DelegationStatus,
 } from '@magguarantee/shared';
 
 import { DelegationsBoardFilters } from '@/components/delegations/DelegationsBoardFilters';
@@ -35,6 +40,8 @@ import {
 import { OperationalDelegationsTable } from '@/components/delegations/OperationalDelegationsTable';
 import { Button } from '@/components/ui/Button';
 import { useDelegations, useMarkDelegationReady } from '@/lib/hooks/useDelegations';
+import { useOpenDelegationParam } from '@/lib/hooks/useOpenDelegationParam';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
 
 interface DialogTarget {
   delegation: DelegationDto;
@@ -60,7 +67,20 @@ export function EksportDelegationsView() {
     [status, includeHistory],
   );
 
-  const { data, isLoading } = useDelegations(filters);
+  const delegationsQ = useDelegations(filters);
+  const { data, isLoading } = delegationsQ;
+
+  // The read-only detail card — row click or `?open={id}`.
+  const [detail, setDetail] = useState<DelegationDto | null>(null);
+  const { hasOpenParam, clearOpenParam } = useOpenDelegationParam({
+    items: data?.items,
+    listSettled: delegationsQ.isSuccess || delegationsQ.isError,
+    onOpen: setDetail,
+  });
+  const onDetailChange = (next: DelegationDto | null) => {
+    setDetail(next);
+    if (next === null && hasOpenParam) clearOpenParam();
+  };
 
   const readyM = useMarkDelegationReady({
     onSuccess: (_data, vars) => {
@@ -120,7 +140,10 @@ export function EksportDelegationsView() {
     return null;
   };
 
-  const plate = dialog?.delegation.vehicle?.plateNumber ?? '—';
+  // «WGM1234 · 117»: the plate first, the side number beside it.
+  const vehicle = dialog?.delegation.vehicle
+    ? formatVehicleLabel(dialog.delegation.vehicle)
+    : '—';
 
   return (
     <section className="px-4 sm:px-6 lg:px-10 xl:px-12 py-8">
@@ -151,7 +174,10 @@ export function EksportDelegationsView() {
       <OperationalDelegationsTable
         rows={data?.items ?? []}
         isLoading={isLoading}
+        {...queryErrorProps(delegationsQ)}
         namespace="eksport.delegations.table"
+        // docs/14 §22.1 U6 — internal role: «Po terminie przerwy» + GPS number.
+        audience="internal"
         hasActiveFilters={Boolean(status || includeHistory)}
         onClearFilters={() => {
           setStatus('');
@@ -159,10 +185,12 @@ export function EksportDelegationsView() {
         }}
         rowAriaLabel={(r) =>
           tA11y('showDelegationDetails', {
-            name: r.vehicle?.plateNumber ?? '—',
+            name: r.vehicle ? formatVehicleLabel(r.vehicle) : '—',
           })
         }
         renderActions={renderActions}
+        detail={detail}
+        onDetailChange={onDetailChange}
       />
 
       {dialog && (
@@ -172,7 +200,7 @@ export function EksportDelegationsView() {
             if (!o) setDialog(null);
           }}
           variant={dialog.variant}
-          plate={plate}
+          vehicleLabel={vehicle}
           title={
             dialog.variant === 'advance'
               ? tActions('advanceTitle')
@@ -180,8 +208,8 @@ export function EksportDelegationsView() {
           }
           description={
             dialog.variant === 'advance'
-              ? tActions('advanceDescription', { plate })
-              : tActions('rollbackDescription', { plate })
+              ? tActions('advanceDescription', { vehicle })
+              : tActions('rollbackDescription', { vehicle })
           }
           confirmLabel={
             dialog.variant === 'advance'

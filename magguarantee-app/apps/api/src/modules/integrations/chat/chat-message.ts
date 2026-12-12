@@ -4,7 +4,7 @@
  * Produces EXACTLY six lines (no trailing newline), per the locked contract
  * in docs/16-jobs-and-integrations.md#google-chat-notifications:
  *
- *   ZESTAW: <plateNumber> / <trailerPlate> / <sideNumber?> / <gpsMobilePhone>
+ *   ZESTAW: <plateNumber> / <trailerPlate> / <sideNumber?> / <gpsDeviceNumber?>
  *   KIEROWCA: <driverName> / <driverPhone>
  *   WYJAZD: <departureAt DD/MM/YYYY HH:MM> / <departureCountry> / <departurePostalCode>
  *   ZJAZD: <plannedReturnAt DD/MM/YYYY> / <returnCountry> / <returnPostalCode>
@@ -21,7 +21,7 @@
  *   - Dates are rendered in TZ Europe/Warsaw.
  *   - `departureAt` carries a time (HH:MM); `plannedReturnAt` is date-only.
  *   - ZESTAW joins the present segments with ` / `. `sideNumber` AND
- *     `gpsMobilePhone` are nullable — when null/blank their segment is OMITTED
+ *     `gpsDeviceNumber` are nullable — when null/blank their segment is OMITTED
  *     (no empty slot, no double slash), the same rule as the ZESPÓŁ line.
  *     `plateNumber` and `trailerPlate` are always present.
  *   - KIEROWCA renders `<name> / <phone>`; the driver is always present
@@ -52,11 +52,12 @@ export interface WyjazdMessageContext {
    */
   sideNumber: string | null;
   /**
-   * `Vehicle.gpsMobilePhone` — tracker device id. Nullable again since 2026-07
-   * (not every vehicle carries a GPS device). When null/blank its ZESTAW
-   * segment is omitted gracefully (no empty slot, no double slash).
+   * The number of the GPS device mounted in the vehicle (registry «Urządzenia
+   * GPS», `Vehicle.gpsDevice.number` — docs/31 stage 10). `null` when the
+   * vehicle has no device: its ZESTAW segment is omitted gracefully (no empty
+   * slot, no double slash).
    */
-  gpsMobilePhone: string | null;
+  gpsDeviceNumber: string | null;
   /**
    * Driver display name — `Delegation.driverNameSnapshot` with a fallback to
    * `driver.firstName + ' ' + driver.lastName`, resolved by the context
@@ -80,7 +81,7 @@ export interface WyjazdMessageContext {
   planista: string | null;
   /**
    * Phase 11 — the names of ALL dispatchers on the vehicle's dispatch TEAM
-   * (`Vehicle.dispatchTeam.dispatchers[].name`). May be empty (team unassigned
+   * (its `team_members` kind=dyspozytor rows since T3). May be empty (team unassigned
    * or has no members); individual null/blank names are dropped by the
    * formatter. Replaces the single `dyspozytor` field.
    */
@@ -97,7 +98,7 @@ export function formatWyjazdMessage(ctx: WyjazdMessageContext): string {
     ctx.plateNumber,
     ctx.trailerPlate,
     ctx.sideNumber,
-    ctx.gpsMobilePhone,
+    ctx.gpsDeviceNumber,
   ]
     .map((n) => (n ?? '').trim())
     .filter((n) => n.length > 0)

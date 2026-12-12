@@ -26,8 +26,16 @@
 // Server-side side effect: `actualDepartureAt` becomes the ACTUAL start of the
 // guarantee period, so the api auto-recalcs the linked wniosek. That signal is
 // invisible here — it surfaces later on the pracownik ClaimModal (§7.10.4).
+//
+// docs/14 §22.4 (docs/33 §4.6, stage 5a) — the api snapshots the tractor's
+// registry GPS device at this transition and a wniosek needs that snapshot.
+// Between the description and the date field: no device → an amber box
+// «Ciągnik bez GPS — wyjazd nie będzie objęty gwarancją.» (`role="note"`, NOT a
+// block — the button stays as is); a device → a quiet «Urządzenie GPS: {number}».
 
 import { useEffect, useMemo, useState } from 'react';
+
+import type { InTransitGpsNotice } from '@/lib/delegations/departureWarnings';
 
 import { Button } from '@/components/ui/Button';
 import {
@@ -49,7 +57,8 @@ import {
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  plate: string;
+  /** The tractor as «WGM1234 · 117» (`formatVehicleLabel`) — for the confirm aria-label. */
+  vehicleLabel: string;
   /** The outing's reported departure — auto-fill default + earliest allowed day. */
   departureAt: string;
   title: string;
@@ -62,6 +71,11 @@ interface Props {
   futureMsg: string;
   beforeDepartureMsg: string;
   /**
+   * §22.4 — what to say about the tractor's GPS device (texts built by the
+   * caller, see `inTransitGpsState`). `null` / omitted → nothing.
+   */
+  gpsNotice?: InTransitGpsNotice | null;
+  /**
    * Runs the transition with the chosen datetime as a full API ISO string
    * (`YYYY-MM-DDTHH:mm:00Z`). Awaited — dialog closes on resolve, stays OPEN on
    * reject (parent toasts; the value stays typed).
@@ -72,7 +86,7 @@ interface Props {
 export function MarkInTransitDialog({
   open,
   onOpenChange,
-  plate,
+  vehicleLabel,
   departureAt,
   title,
   description,
@@ -82,6 +96,7 @@ export function MarkInTransitDialog({
   requiredMsg,
   futureMsg,
   beforeDepartureMsg,
+  gpsNotice,
   onConfirm,
 }: Props) {
   const now = useMemo(() => nowDatetimeLocal(), []);
@@ -138,6 +153,18 @@ export function MarkInTransitDialog({
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
 
+        {gpsNotice?.kind === 'missing' ? (
+          <div
+            role="note"
+            className="mb-4 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning-dark dark:text-warning"
+          >
+            <p className="font-medium">{gpsNotice.text}</p>
+            <p className="mt-0.5 text-xs">{gpsNotice.hint}</p>
+          </div>
+        ) : gpsNotice?.kind === 'device' ? (
+          <p className="mb-4 text-xs text-text-sub">{gpsNotice.text}</p>
+        ) : null}
+
         <FormField
           label={dateLabel}
           required
@@ -173,7 +200,7 @@ export function MarkInTransitDialog({
             size="sm"
             onClick={handleConfirm}
             disabled={busy || !valid}
-            aria-label={`${confirmLabel} — ${plate}`}
+            aria-label={`${confirmLabel} — ${vehicleLabel}`}
           >
             {confirmLabel}
           </Button>

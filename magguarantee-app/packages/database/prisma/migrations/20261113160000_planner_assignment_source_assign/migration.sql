@@ -1,0 +1,67 @@
+-- planner_assignment_source_assign — «Машина без planisty и команды», stage A
+-- (decisions of 2026-11-13). docs/12 «VehiclePlannerAssignment» / «Vehicle»
+-- («Пересмотрено 2026-11-13»), docs/04 «Vehicle» / «VehiclePlannerAssignment».
+--
+-- User decisions (2026-11-13):
+--   * planista and team are OPTIONAL when a vehicle is created (who will plan
+--     it is often not known yet). "vehicles"."plannerId" / "dispatchTeamId"
+--     are nullable already and no CHECK covers them — no DDL on "vehicles".
+--   * a vehicle WITHOUT a planista gets its first planista later, right in the
+--     vehicle edit form (once; afterwards — as before, only through a transfer
+--     request, docs/29).
+--   * a delegation can be created only when the vehicle has both a planista
+--     and a team — the api checks it, not the DB.
+--
+-- The only DB change: enum "PlannerAssignmentSource" += 'assign' — the origin of
+-- a journal row opened when a planista is set on an EXISTING vehicle that has
+-- none (no open row), as opposed to 'create' (set in the vehicle-create form).
+-- Such a row: "transferId" IS NULL, "actorId" = who assigned, "validFrom" = the
+-- moment of the assignment, "validTo" NULL.
+--
+-- Hand-added constraints of "vehicle_planner_assignments"
+-- (20260928120000_vehicle_planner_transfer) — NONE needs a change:
+--   * CHECK vehicle_planner_assignment_transfer_link
+--       (("source" = 'transfer') = ("transferId" IS NOT NULL))
+--     tests only "= 'transfer'", it does not list the other values: an
+--     'assign' row with "transferId" IS NULL gives false = false → passes; an
+--     'assign' row WITH a "transferId" is rejected, like 'create' / 'backfill'.
+--   * CHECK vehicle_planner_assignment_valid_range — does not read "source".
+--   * PARTIAL UNIQUE "VehiclePlannerAssignment_open_vehicle_key"
+--     ("vehicleId") WHERE "validTo" IS NULL — does not read "source"; an
+--     'assign' row is opened only for a vehicle without an open row.
+-- So the migration is ONE statement and needs no second migration.
+--
+-- `ALTER TYPE … ADD VALUE` inside Postgres' implicit transaction is legal on
+-- PG >= 12 (prod / staging / dev run 16), but the new value cannot be USED in
+-- the same transaction ("unsafe use of new value") — nothing in this script
+-- uses it. `AFTER 'create'` keeps the DB order equal to schema.prisma
+-- (create, assign, transfer, backfill); `IF NOT EXISTS` makes a hand re-run a
+-- no-op. No data is touched, no table is rewritten, no lock beyond the
+-- catalog row of the type.
+--
+-- ── Rollback ────────────────────────────────────────────────────────────────
+-- * Rolling the api back to the previous image needs NO DB step while no
+--   'assign' row exists. Once the new api has written 'assign' rows, the
+--   previous image reads them as an unknown enum value — the Prisma client of
+--   that image fails on such rows (the vehicle card's planista history). Then,
+--   before the rollback, re-label them by hand (the closest old meaning is
+--   'create': transferId stays NULL, so the CHECK holds):
+--
+--     UPDATE "vehicle_planner_assignments" SET "source" = 'create' WHERE "source" = 'assign';
+--
+-- * The value itself cannot be dropped in place (Postgres has no DROP VALUE —
+--   the type would have to be rebuilt); leaving it in the DB under the old
+--   image is harmless.
+--
+-- ── Post-deploy check (staging, then prod) ──────────────────────────────────
+-- PD-A.1. {create,assign,transfer,backfill}
+--   SELECT enum_range(NULL::"PlannerAssignmentSource");
+-- PD-A.2. Both CHECKs unchanged and validated (t):
+--   SELECT conname, convalidated, pg_get_constraintdef(oid)
+--     FROM pg_constraint
+--    WHERE conrelid = '"vehicle_planner_assignments"'::regclass
+--      AND contype = 'c'
+--    ORDER BY conname;
+
+-- AlterEnum
+ALTER TYPE "PlannerAssignmentSource" ADD VALUE IF NOT EXISTS 'assign' AFTER 'create';

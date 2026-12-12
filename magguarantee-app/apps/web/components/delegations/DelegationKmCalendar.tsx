@@ -10,15 +10,29 @@
 // Same three-state vocabulary as <KmCell> §7.7.1 (drove / idle / empty) so a
 // carrier and a verifier read the same colours. Wraps to multiple rows on a
 // long trip; never horizontal-scrolls inside the modal.
+//
+// docs/34 (2026-11-09, docs/14 §23): km are fractional (`632,7`, the Σ to 0,1);
+// a past Sunday without a row is a 4th tile LOOK «nie jeździ (domyślnie)» —
+// `bg-card` + the dashed italic chip — counted nowhere (not in Σ, and it does
+// not suppress «Brak danych km dla tego okresu»). No record source here: the
+// carrier sees this calendar too (§23.0 V6).
 
 import { Check, Flag, Gauge, ParkingSquare, Plane } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useMemo } from 'react';
-import type { DelegationDto, VehicleDailyKmDto } from '@magguarantee/shared';
+import {
+  formatVehicleLabel,
+  isDefaultIdleSunday,
+  type DelegationDto,
+  type VehicleDailyKmDto,
+} from '@magguarantee/shared';
 
+import { formatKm } from '@/lib/format/numbers';
 import { useVehicleDailyKmHistory } from '@/lib/hooks/useVehicleKm';
+import { sumDroveKm } from '@/lib/km/dailyKm';
 import {
   calendarFetchTo,
+  delegationStartDay,
   deriveCalendarWindow,
 } from '@/lib/format/delegationCalendar';
 import {
@@ -47,6 +61,7 @@ interface Props {
 export function DelegationKmCalendar({ delegation }: Props) {
   const t = useTranslations('delegation.kmCalendar');
   const tWeekday = useTranslations('weryfikator.km.weekday');
+  const tCell = useTranslations('weryfikator.km.cell');
 
   // "Today" in the myfloat business timezone (Europe/Warsaw) — the same
   // predicate the km-board uses (lib/format/week → shared businessTodayIso),
@@ -59,9 +74,12 @@ export function DelegationKmCalendar({ delegation }: Props) {
   // late-return overruns the legacy `plannedReturnAt` ceiling hid). Render window
   // is narrowed below. Using `actualDepartureAt` here keeps the strip from
   // painting "phantom" days between the reported and actual departure.
-  const fetchFrom = (delegation.actualDepartureAt ?? delegation.departureAt).slice(
-    0,
-    10,
+  // `delegationStartDay` is the SAME anchor `deriveCalendarWindow` renders from
+  // (Warsaw day of the true-UTC `departureAt`, raw day of the wall-clock
+  // `actualDepartureAt` — docs/19 #16), so fetch and render cannot drift apart.
+  const fetchFrom = delegationStartDay(
+    delegation.actualDepartureAt,
+    delegation.departureAt,
   );
   const fetchTo = calendarFetchTo(delegation, today);
 
@@ -86,17 +104,17 @@ export function DelegationKmCalendar({ delegation }: Props) {
     return map;
   }, [data]);
 
-  const sumKm = (data ?? [])
-    .filter((r) => r.state === 'drove')
-    .reduce((sum, r) => sum + (r.km ?? 0), 0);
+  // Σ of the `drove` rows, to 0,1 (an `idleDefault` Sunday has no row).
+  const sumKm = sumDroveKm(data ?? []);
 
   const hasAnyData = (data ?? []).length > 0;
-  const plate = delegation.vehicle?.plateNumber ?? '—';
+  // «WGM1234 · 117»: the plate first, the side number beside it.
+  const vehicle = delegation.vehicle ? formatVehicleLabel(delegation.vehicle) : '—';
 
   return (
     <div
       aria-label={t('aria', {
-        plate,
+        vehicle,
         from: formatDayMonth(fromIso),
         to: formatDayMonth(toIso),
       })}
@@ -105,14 +123,14 @@ export function DelegationKmCalendar({ delegation }: Props) {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-text-sub">
           {t('summary', {
-            plate,
+            vehicle,
             from: formatDayMonth(fromIso),
             to: formatDayMonth(toIso),
             days: t('days', { n: dayCount }),
           })}
         </p>
         <span className="font-mono text-sm tabular-nums text-text">
-          {t('sumKm', { sum: sumKm.toLocaleString('pl-PL') })}
+          {t('sumKm', { sum: formatKm(sumKm) })}
         </span>
       </div>
 
@@ -124,12 +142,17 @@ export function DelegationKmCalendar({ delegation }: Props) {
           const wdIdx = weekdayIndexMonFirst(d);
           const isDeparture = idx === 0;
           const isReturn = idx === days.length - 1;
+          // §23.3 — a past Sunday (Warsaw «today») without a row.
+          const idleDefault = isDefaultIdleSunday(d, today, row != null);
           return (
             <div
               key={d}
+              title={idleDefault ? tCell('idleDefaultTitle') : undefined}
               className={cn(
                 'relative min-w-[64px] rounded-lg border border-border p-2 text-center',
-                state === 'drove' ? 'bg-success/10' : 'bg-card',
+                // `drove 0` (docs/31) drives nothing — no positive wash,
+                // the same rule as <KmCell> (docs/14 §20.7.1).
+                state === 'drove' && (row?.km ?? 0) > 0 ? 'bg-success/10' : 'bg-card',
                 state === 'idle' && 'bg-input',
               )}
             >
@@ -157,16 +180,24 @@ export function DelegationKmCalendar({ delegation }: Props) {
 
               <div className="mt-1">
                 {state === 'drove' ? (
-                  <span className="inline-flex items-center justify-center gap-0.5">
+                  <span className="inline-flex items-center justify-center gap-0.5 whitespace-nowrap">
                     <Check size={11} className="text-success" aria-hidden="true" />
                     <span className="font-mono font-semibold tabular-nums text-text">
-                      {row?.km ?? 0}
+                      {formatKm(row?.km ?? 0)}
                     </span>
                   </span>
                 ) : state === 'idle' ? (
                   <span className="inline-flex items-center gap-0.5 text-xs text-text-sub">
                     <ParkingSquare size={11} aria-hidden="true" />
                     {t('idle')}
+                  </span>
+                ) : idleDefault ? (
+                  // Dashed + italic = «assumed, not recorded»; «domyślnie» in
+                  // the title and for screen readers.
+                  <span className="inline-flex items-center gap-0.5 rounded border border-dashed border-text-sub/40 px-1 text-xs italic text-text-sub">
+                    <ParkingSquare size={11} aria-hidden="true" />
+                    <span aria-hidden="true">{t('idleDefault')}</span>
+                    <span className="sr-only">{tCell('idleDefaultState')}</span>
                   </span>
                 ) : (
                   <span className="text-text-sub/60" aria-hidden="true">

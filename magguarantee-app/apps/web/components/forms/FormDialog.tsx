@@ -27,13 +27,20 @@ export { DialogDescription as FormDialogDescription } from '@/components/ui/Dial
 export interface FormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * Forwarded to <DialogContent> — the edit forms hold the first-field focus
+   * with it while they jump to a «Do uzupełnienia» field (docs/14 §19.11.7,
+   * `usePendingJump`). Omitted — the dialog focuses as always.
+   */
+  onOpenAutoFocus?: (event: Event) => void;
   children: ReactNode;
 }
 
-export function FormDialog({ open, onOpenChange, children }: FormDialogProps) {
+export function FormDialog({ open, onOpenChange, onOpenAutoFocus, children }: FormDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        onOpenAutoFocus={onOpenAutoFocus}
         className={cn(
           'w-[calc(100%-2rem)] sm:max-w-[900px]',
           'max-h-[90dvh] p-0',
@@ -79,6 +86,12 @@ export function FormDialogBody({
       className={cn(
         'min-h-0 flex-1 overflow-y-auto px-6 py-5',
         '[overflow-anchor:none] overflow-x-hidden [scrollbar-gutter:stable]',
+        // `relative` — the containing block of absolutely positioned
+        // descendants (`sr-only` file / radio inputs, hints). Without it they
+        // hang off the dialog box itself, give the `overflow: hidden` dialog a
+        // scroll height, and focusing an invalid field scrolls the WHOLE
+        // dialog: header gone, footer mid-box, blank space under it.
+        'relative',
         className,
       )}
     >

@@ -36,9 +36,10 @@ import { ClaimModal } from '@/components/claims/ClaimModal';
 import { ClaimsTable } from '@/components/claims/ClaimsTable';
 import { CursorPager } from '@/components/ui/CursorPager';
 import { Input } from '@/components/ui/Input';
-import { Select } from '@/components/ui/Select';
-import { useAuth } from '@/lib/hooks/useAuth';
+import { SearchSelect, type SearchSelectOption } from '@/components/ui/SearchSelect';
+import { useCan, usePermissions } from '@/lib/hooks/useCan';
 import { useClaims } from '@/lib/hooks/useClaims';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
 import { useDebouncedValue } from '@/lib/hooks/useDebouncedValue';
 
 const ALL_STATUSES: ClaimStatus[] = [
@@ -56,20 +57,31 @@ export function ClaimsListView() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const { user } = useAuth();
-  // Phase 7.1 — admin + pracownik may edit; opiekun / others see the unified
-  // modal in `view` without an «Edycja» button. Passed into <ClaimModal> so
-  // the modal stays role-agnostic.
-  const canEdit = user?.role === 'admin' || user?.role === 'pracownik';
-  // The ROLE itself travels separately: `canEdit` collapses admin and pracownik
-  // into one boolean, but docs/14 §6.5.13/§6.5.14 gate whole sections on which
-  // of the two it is (fact block, «Zapisz weryfikację», kwota zatwierdzona).
-  // Inferring the role back out of `canEdit` is exactly the drift the single
-  // `deriveClaimPermissions` derivation exists to prevent.
-  const role = user?.role;
+  // Phase 7.1 — `claims.verify` (admin + pracownik) may edit; they are the
+  // only roles that reach this page (opiekun has no claims access,
+  // docs/03-roles.md §opiekun). Anyone else would get the unified modal in
+  // `view` without an «Edycja» button. Passed into <ClaimModal> so the modal
+  // stays role-agnostic.
+  const canEdit = useCan('claims.verify');
+  // The PERMISSIONS themselves travel separately: `canEdit` collapses admin and
+  // pracownik into one boolean, but docs/14 §6.5.13/§6.5.14 gate whole sections
+  // on `claims.verify_pending_authorization` (fact block, «Zapisz
+  // weryfikację», kwota zatwierdzona). Inferring that back out of `canEdit` is
+  // exactly the drift the single `deriveClaimPermissions` derivation exists to
+  // prevent.
+  const permissions = usePermissions();
 
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<ClaimStatus | ''>('');
+  // docs/41 stage 5c (docs/14 §26.9) — «Wszystkie statusy» a pinned row with
+  // `value=""` (SS3); the state and the cursor reset unchanged.
+  const statusOptions = useMemo<SearchSelectOption[]>(
+    () => [
+      { value: '', label: t('filters.allStatuses'), pinned: true },
+      ...ALL_STATUSES.map((s) => ({ value: s, label: tStatus(s) })),
+    ],
+    [t, tStatus],
+  );
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [cursorStack, setCursorStack] = useState<string[]>([]);
@@ -89,7 +101,8 @@ export function ClaimsListView() {
     [debouncedSearch, status, dateFrom, dateTo, cursor],
   );
 
-  const { data, isLoading } = useClaims(filters);
+  const claimsQ = useClaims(filters);
+  const { data, isLoading } = claimsQ;
 
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedNrZgl, setSelectedNrZgl] = useState<string | null>(null);
@@ -190,22 +203,17 @@ export function ClaimsListView() {
             resetCursor();
           }}
         />
-        <Select
+        <SearchSelect
+          id="claims-status-filter"
+          ariaLabel={t('filters.status')}
           className="h-10 sm:max-w-xs flex-1 min-w-[160px]"
           value={status}
-          onChange={(e) => {
-            setStatus(e.target.value as ClaimStatus | '');
+          onChange={(next) => {
+            setStatus(next as ClaimStatus | '');
             resetCursor();
           }}
-          aria-label={t('filters.status')}
-        >
-          <option value="">{t('filters.allStatuses')}</option>
-          {ALL_STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {tStatus(s)}
-            </option>
-          ))}
-        </Select>
+          options={statusOptions}
+        />
         <Input
           type="date"
           className="h-10 sm:max-w-[10rem]"
@@ -231,6 +239,7 @@ export function ClaimsListView() {
       <ClaimsTable
         rows={data?.items ?? []}
         isLoading={isLoading}
+        {...queryErrorProps(claimsQ)}
         onRowClick={openRow}
         hasActiveFilters={hasActiveFilters}
         onClearFilters={clearFilters}
@@ -255,7 +264,7 @@ export function ClaimsListView() {
         nrZgl={selectedNrZgl}
         initialMode="view"
         canEdit={canEdit}
-        role={role}
+        permissions={permissions}
         onClose={onModalClose}
       />
     </section>

@@ -38,6 +38,7 @@ import { Button } from '@/components/ui/Button';
 import { changePassword, logout } from '@/lib/api/auth';
 import { ApiResponseError } from '@/lib/api/client';
 import { ME_QUERY_KEY } from '@/lib/hooks/useAuth';
+import { clearPushOnLogout } from '@/lib/push/logout';
 import { landingFor } from '@/lib/roles';
 
 export function ChangePasswordForm() {
@@ -87,6 +88,10 @@ export function ChangePasswordForm() {
   });
 
   const onLogout = async () => {
+    // docs/35 decision 40: someone new signed in here — drop the push
+    // subscription this browser holds for a previous account. Local only (no
+    // api call on this gated page); never rejects, time-bound.
+    await clearPushOnLogout({ server: false });
     try {
       await logout();
     } catch {

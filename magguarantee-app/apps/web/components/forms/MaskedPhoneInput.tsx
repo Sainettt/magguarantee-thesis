@@ -25,9 +25,9 @@ import {
 import { useTranslations } from 'next-intl';
 
 import {
-  EU_PHONE_RULES,
+  PHONE_RULES,
   isPlausiblePhone,
-  type EuVatCountryCode,
+  type PhoneCountryCode,
 } from '@magguarantee/shared';
 
 import { Input } from '@/components/ui/Input';
@@ -44,10 +44,11 @@ export interface MaskedPhoneInputProps extends NativeInputProps {
   /** Called with the raw typed value. We never transform it. */
   onChange: (next: string) => void;
   /**
-   * ISO 2-letter country code (VIES dialect — `EL` for Greece). When empty the
-   * input is an ENABLED free-text field (no mask, no hint) — unlike postal.
+   * ISO 2-letter country code (VIES dialect — `EL` for Greece), EU-27 plus
+   * UA / BY (`PHONE_RULES`, 2026-11-23). When empty the input is an ENABLED
+   * free-text field (no mask, no hint) — unlike postal.
    */
-  country: EuVatCountryCode | '';
+  country: PhoneCountryCode | '';
   /** Optional placeholder override; defaults to the country's `example`. */
   placeholderOverride?: string;
 }
@@ -71,7 +72,7 @@ export const MaskedPhoneInput = forwardRef<
   // SOFT-WARNING ONLY — local flag, never leaves the component, never RHF.
   const [blurInvalid, setBlurInvalid] = useState(false);
 
-  const rule = country ? EU_PHONE_RULES[country] : undefined;
+  const rule = country ? PHONE_RULES[country] : undefined;
 
   const handleChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {

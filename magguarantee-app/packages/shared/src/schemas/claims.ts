@@ -12,6 +12,7 @@ import { z } from 'zod';
 import {
   IsoDateSchema,
   IsoDateTimeSchema,
+  IsoWeekKeySchema,
   UuidSchema,
   emptyStringToUndefined,
 } from './common';
@@ -148,8 +149,11 @@ function datesWellOrdered(v: {
  * - `hoursAdjusted` is **NOT** in the carrier submit body — it is a
  *   verifier-only correction field on `UpdateClaimCorrectionFields`. Submit
  *   always persists `0` in both `origHoursAdjusted` and `hoursAdjustedValue`.
- * - `plannerId`/`opiekunId` are derived server-side from the vehicle's planner
- *   and the carrier's opiekun — clients do not send them.
+ * - A claim stores no planista/opiekun column and clients send none. The mail
+ *   recipients are resolved at send time: the planista of the outing's
+ *   period (the snapshot `Delegation.plannerId`, docs/29 U8 — NOT the
+ *   vehicle's current planista) plus his current lider in CC, and the
+ *   carrier's opiekun.
  * - `orderNumber` / `orderDate` are intentionally NOT in the submit DTO —
  *   they are myfloat-internal and assigned by the verifier when transitioning
  *   to ZAAKCEPTOWANO. Carrier-side submit always persists NULL.
@@ -340,20 +344,20 @@ export const PreviewClaimSchema = z
     timeFrom: emptyStringToUndefined(HhMmSchema.optional()),
     timeTo: emptyStringToUndefined(HhMmSchema.optional()),
     /**
-     * VERIFIER inspection-path override — only meaningful on
-     * `POST /claims/:nrZgl/preview` when the caller is a verifier role
-     * (`pracownik` / `admin`). When present, it replaces the server-computed
-     * `Σ VehicleDailyKm.km (state=drove)` in the live preview so the ClaimModal's
-     * dopłata / RecalcBadge / accept-gate / auto-populated `amountApproved` all
-     * track a km edit before the PATCH commits — mirroring what the PATCH recalc
-     * will persist (`UpdateClaimCorrectionFields.mileage`).
+     * The DECLARED mileage to price. On `POST /claims/:nrZgl/preview` a
+     * verifier (`pracownik` / `admin`) may send it to replace the claim's
+     * stored mileage, so the ClaimModal's dopłata / RecalcBadge / accept-gate /
+     * auto-populated `amountApproved` track a km edit before the PATCH commits —
+     * mirroring what the PATCH recalc will persist
+     * (`UpdateClaimCorrectionFields.mileage`). The CARRIER new-claim path
+     * (`delegationId` present) sends the carrier's own figure; the `przewoznik`
+     * reklamacja-inspection path ignores it.
      *
-     * ⚠️ REWORK 2026-07-30: the CARRIER new-claim path (`delegationId` present)
-     * now sends its OWN mileage — the daily-km board is no longer the source,
-     * only the verifier's reference. The `przewoznik` reklamacja-inspection path
-     * (existing claim) still ignores it. Empty string → undefined (form-friendly)
-     * via the same preprocessor the sibling fields use — a cleared numeric input
-     * never reaches `.nonnegative()`.
+     * For a mixed period (a week with `kmPerDay = 0`) the payout is settled on
+     * the daily-km board instead, so this figure does not move the price there
+     * (docs/20 §0⁵). Empty string → undefined (form-friendly) via the same
+     * preprocessor the sibling fields use — a cleared numeric input never
+     * reaches `.nonnegative()`.
      */
     mileage: emptyStringToUndefined(MileageSchema.optional()),
     hoursAdjusted: HoursAdjustedSchema.optional().default(0),
@@ -423,23 +427,81 @@ export const REKLAMACJA_AMOUNT_EXCEEDS_CAP =
  */
 export const REKLAMACJA_NOT_PENDING = 'REKLAMACJA_NOT_PENDING' as const;
 
-// ─── km-calc breakdown row (mirror of MonthBreakdown in domain/km-calc) ──
+/**
+ * 422 — `POST /claims/:nrZgl/recalc-limits` was called on a wniosek whose
+ * amount is frozen. The refresh re-prices a wniosek with the CURRENT
+ * `weekly_limits` (the escape hatch from the limits-snapshot freeze), so it
+ * is allowed ONLY in `NA_WERYFIKACJI`:
+ *  - `OCZEKUJE_NA_AUTORYZACJE` — Approver was already emailed a concrete
+ *    dopłata; the number must not move underneath the authorization;
+ *  - any decided status (`ZAAKCEPTOWANO` / `ODRZUCONO` / `REKLAMACJA`) — the
+ *    money is settled; re-pricing it silently would rewrite history.
+ * Same single-code `extensions` envelope as `CLAIM_AUTHORIZATION_REQUIRED`.
+ */
+export const CLAIM_LIMITS_REFRESH_BLOCKED =
+  'CLAIM_LIMITS_REFRESH_BLOCKED' as const;
 
 /**
- * Wire shape for one month in the breakdown column on `Claim.breakdown`
- * (Json) and as returned by `/preview`. Matches the `MonthBreakdown`
- * interface in `domain/km-calc.ts` — kept as a separate Zod schema so
- * the wire contract is independent of the engine's TS types.
- *
- * The TS type alias here is `MonthBreakdownDto` to avoid colliding with
- * the engine's `MonthBreakdown` interface which is also re-exported
- * from `@magguarantee/shared`.
+ * 422 — `ZAAKCEPTOWANO` on a MIXED period (a week with `kmPerDay = 0`, so the
+ * payout is settled on the weryfikator's daily-km board, docs/20 §0⁵) while a
+ * counted day of a guaranteed week has no board row. `extensions.missingDates`
+ * lists those days (ISO `YYYY-MM-DD`, ascending). The weryfikator fills them
+ * in; nothing is guessed. A Sunday without a row is never listed — it counts
+ * as 0 km (docs/34 §11, 2026-11-09). Never raised for `ODRZUCONO` or a
+ * reklamacja.
  */
+export const CLAIM_BOARD_INCOMPLETE = 'CLAIM_BOARD_INCOMPLETE' as const;
+
 /**
- * One holiday / EU heavy-vehicle ban day that was dropped from this month's
- * working-day count. Weekends are deliberately NOT included — they're
- * universal and would dominate the list. Matches `ExcludedDay` in
- * `domain/km-calc.ts`.
+ * 422 — `ZAAKCEPTOWANO` on a mixed period whose LIVE board-based dopłata
+ * differs from the one saved at verification, or is over the Approver threshold
+ * without the gate armed and cleared at exactly that amount. Two causes: the
+ * board is live data and can move after «Zapisz weryfikację», OR the decision
+ * carries unsaved corrections (the web sends every correction field with it).
+ * Re-saving the verification re-prices the claim and re-arms the gate. Never
+ * raised for `ODRZUCONO` or a reklamacja.
+ */
+export const CLAIM_BOARD_CHANGED = 'CLAIM_BOARD_CHANGED' as const;
+
+/**
+ * 422 — wniosek / reklamacja gate (docs/36 §3 decisions 2, 10, 12), scoped to
+ * ONE trip: refused while the carrier itself has «braki danych» — its own
+ * `pendingFields`, or a missing mandatory company document
+ * (`CarrierDto.missingDocuments`: OCP, CEIDG / KRS, kabotaż DE while
+ * `cabotageDe`; approved files only, an upload awaiting approval keeps the
+ * block) — or the vehicle / trailer / driver of THAT trip has a non-empty
+ * `pendingFields` (an inactive one counts, a soft-deleted one does not). Marks
+ * on the carrier's other vehicles / trailers / drivers do not block this trip.
+ * Marks are judged now; the company documents «departure OR now» (decision 16,
+ * 2026-11-18): missing now blocks only when the trip's `w_trasie` snapshot
+ * `Delegation.carrierDocsCompleteAtDeparture` is not `true`.
+ * A legacy wniosek without a trip checks the carrier only (documents now). Raised by
+ * `POST /claims/preview`, `POST /claims` and `POST /claims/:nrZgl/reklamacja`
+ * (after the 409 / status / 48 h window gates there); never by the staff
+ * `POST /claims/:nrZgl/preview`. No grace period; the claim deadline and the
+ * 48 h reklamacja window keep running. A new delegation is refused through
+ * the carrier readiness instead (`CARRIER_NOT_READY_CODE`, attention reason
+ * `pendingData` — the carrier's own marks and documents) or, for a marked
+ * vehicle / trailer / driver, per record (`DELEGATION_RECORD_UNAVAILABLE`,
+ * docs/37 decision 7). Same
+ * single-code `extensions` envelope as `VEHICLE_NOT_GUARANTEED`; the carrier
+ * gets no list of the missing fields (they live on the opiekun side,
+ * decision 11).
+ */
+export const CARRIER_DATA_INCOMPLETE = 'CARRIER_DATA_INCOMPLETE' as const;
+
+/** Human fallback for {@link CARRIER_DATA_INCOMPLETE} — the web localises by code. */
+export const CARRIER_DATA_INCOMPLETE_MESSAGE =
+  'Nie można złożyć wniosku — dane przewoźnika są niekompletne. Skontaktuj się ze swoim opiekunem.';
+
+// ─── km-calc breakdown row (mirror of WeekBreakdown in domain/km-calc) ──
+
+/**
+ * One holiday / EU heavy-vehicle ban day that was dropped from this week's
+ * count. Weekends are deliberately NOT included — they're universal and would
+ * dominate the list — EXCEPT a week's Saturday that had a Saturday guarantee
+ * (`kmPerSaturday > 0`) and fell on a ban: it is not paid and is listed here.
+ * Matches `ExcludedDay` in `domain/km-calc.ts`.
  */
 export const ExcludedDaySchema = z.object({
   date: IsoDateSchema,
@@ -447,48 +509,75 @@ export const ExcludedDaySchema = z.object({
 });
 export type ExcludedDayDto = z.infer<typeof ExcludedDaySchema>;
 
-export const MonthBreakdownSchema = z.object({
-  yearMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
-  // WEEKDAY days only (Mon–Fri, post EU-ban / fraction / hoursAdjusted).
-  // Total days for the month = `workingDays + saturdaysCounted`.
+/**
+ * Wire shape for one ISO WEEK of the breakdown on `Claim.breakdown` (JSONB)
+ * and in `/preview` responses — the twin of the engine's `WeekBreakdown`
+ * (`domain/km-calc.ts`), kept as a separate Zod schema so the wire contract is
+ * independent of the engine's TS types. Field list = docs/13-api-design.md
+ * «WeekBreakdown».
+ *
+ * Replaced `MonthBreakdownSchema` on 2026-10-29. No `.default()`s and no
+ * compatibility with monthly rows: no wniosek existed on prod before the
+ * switch, so a persisted breakdown is always weekly and complete.
+ *
+ * The TS alias is `WeekBreakdownDto` so it does not collide with the engine's
+ * `WeekBreakdown` interface (also exported from `@magguarantee/shared`).
+ */
+export const WeekBreakdownSchema = z.object({
+  /** `YYYY-Www` — the week key and the key of the limits snapshot. */
+  isoWeek: IsoWeekKeySchema,
+  /** Monday of the full week. */
+  weekStart: IsoDateSchema,
+  /** Sunday of the full week. */
+  weekEnd: IsoDateSchema,
+  /** First day of the week inside the claim period. */
+  periodStart: IsoDateSchema,
+  /** Last day of the week inside the claim period. */
+  periodEnd: IsoDateSchema,
+  /**
+   * Counted WEEKDAY days (Mon–Fri, after EU-ban / fractions / hoursAdjusted).
+   * Total days of the week = `workingDays + saturdaysCounted`.
+   */
   workingDays: z.number().nonnegative(),
   kmPerDay: z.number().nonnegative(),
+  /** EUR/km for the weekdays AND the Saturday of the week. */
   ratePerKm: z.number().nonnegative(),
-  // Odd-Saturday guarantee fields — `.optional().default(0)` so old persisted
-  // `Claim.breakdown` JSONB rows (written before the feature) parse cleanly and
-  // backfill to 0. New rows always include them. Mirror of `MonthBreakdown` in
-  // `domain/km-calc.ts`.
-  /** Whole qualifying ("odd") Saturdays credited this month (integer, ≥0). */
-  saturdaysCounted: z.number().nonnegative().default(0),
-  /** Guarantee km per qualifying Saturday applied this month (`0` = feature OFF). */
-  kmPerSaturday: z.number().nonnegative().default(0),
-  /** km guaranteed from Saturdays this month (= round(saturdaysCounted * kmPerSaturday)). */
-  kmFromSaturdays: z.number().nonnegative().default(0),
-  // Grand-total km guaranteed for the month = round(workingDays*kmPerDay) + kmFromSaturdays.
-  kmInMonth: z.number().nonnegative(),
+  /** `1` when the week's Saturday was credited (a whole day), else `0`. */
+  saturdaysCounted: z.union([z.literal(0), z.literal(1)]),
+  /** km for the week's Saturday (`0` ⇒ the week has no Saturday guarantee). */
+  kmPerSaturday: z.number().nonnegative(),
+  /** `round(saturdaysCounted × kmPerSaturday)`. */
+  kmFromSaturdays: z.number().nonnegative(),
   /**
-   * ISO dates of the CREDITED qualifying Saturdays this month (ascending).
-   * Mirror of `MonthBreakdown.saturdayDays` in `domain/km-calc.ts`; symmetric
-   * with `excludedDays` (a qualifying Saturday on a ban is in `excludedDays`,
-   * not here). `.default([])` so old persisted `Claim.breakdown` JSONB rows
-   * (written before the feature) parse cleanly. `IsoDateSchema` — same as
-   * `ExcludedDaySchema.date`.
+   * The credited Saturday (`[]` if not credited). A guaranteed Saturday on a
+   * ban is in `excludedDays`, not here.
    */
-  saturdayDays: z.array(IsoDateSchema).default([]),
-  // Optional + default so old persisted `Claim.breakdown` JSONB rows (which
-  // pre-date this field) still parse cleanly. New rows always include it.
-  excludedDays: z.array(ExcludedDaySchema).default([]),
+  saturdayDays: z.array(IsoDateSchema).max(1),
+  /** Grand total = `round(workingDays × kmPerDay) + kmFromSaturdays`; Σ = `kmGuaranteed`. */
+  kmInWeek: z.number().nonnegative(),
+  excludedDays: z.array(ExcludedDaySchema),
 });
-export type MonthBreakdownDto = z.infer<typeof MonthBreakdownSchema>;
+export type WeekBreakdownDto = z.infer<typeof WeekBreakdownSchema>;
+
+/**
+ * Source of the kilometres a claim's payout was settled on
+ * (`ClaimSettlement.mileageSource` in `domain/claim-settlement.ts`):
+ *  - `declared` — every week of the period has its weekday guarantee on, the
+ *    carrier's declared mileage is charged against the guarantee;
+ *  - `board`    — some week has `kmPerDay = 0`; the weryfikator's daily-km
+ *    board over the counted days of the guaranteed weeks is charged instead.
+ */
+export const MileageSourceSchema = z.enum(['declared', 'board']);
+export type MileageSource = z.infer<typeof MileageSourceSchema>;
 
 /**
  * The claim period's boundary calendar day + the fraction of it actually
  * credited (0..1, 2-dp). Mirror of `KmCalcResult.firstDay` / `.lastDay` in
  * `domain/km-calc.ts`. `0` when the boundary day was excluded (Sunday /
- * EU-ban weekday / non-qualifying or feature-off Saturday); `1` for a counted
- * whole day or a counted qualifying Saturday; the time-based fraction for a
- * counted weekday. This is the RAW credited fraction, BEFORE the month-level
- * `hoursAdjusted` distribution.
+ * EU-ban weekday / a Saturday that was not credited); `1` for a counted whole
+ * day or a credited Saturday; the time-based fraction for a counted weekday.
+ * This is the RAW credited fraction, BEFORE the week-level `hoursAdjusted`
+ * distribution.
  */
 export const BoundaryDaySchema = z.object({
   date: IsoDateSchema,
@@ -507,14 +596,27 @@ export type BoundaryDayDto = z.infer<typeof BoundaryDaySchema>;
  * trailing `.transform()` backfills `rawTotalDays = totalDays` so the UI
  * cleanly collapses to a single-value readout (the "no adjustment" path).
  *
+ * `breakdown` is one `WeekBreakdownSchema` row per ISO week of the period
+ * (since 2026-10-29; monthly rows are not accepted).
+ *
  * `firstDay` / `lastDay` carry the credited fraction of the period's boundary
- * calendar days so the "Miesiąc" breakdown block can show exactly how much of
+ * calendar days so the breakdown block can show exactly how much of
  * the first / last day was counted without re-deriving the calendar walk
  * client-side. `.nullable().optional()` (default `null`) so legacy persisted
  * `Claim.breakdown` rows written before this field existed still parse — new
  * rows always include them, and a valid range always reports a non-null object
  * (an excluded boundary day reports `fraction: 0`, not `null`; `null` is
  * reserved for the invalid/empty-range engine path).
+ *
+ * `daysActive` / `daysTotal` / `mileageEffective` / `mileageSource` come from
+ * the settlement pass (`domain/claim-settlement.ts`). When every week of the
+ * period has its weekday guarantee on, the declared mileage is charged against
+ * the guarantee (`mileageSource: 'declared'`, `mileageEffective ===
+ * claim.mileage`). When some week has `kmPerDay = 0`, the kilometres charged
+ * are the weryfikator's daily-km board summed over the counted days of the
+ * guaranteed weeks (`mileageSource: 'board'`, docs/20 §0⁵). The per-week
+ * board detail is NOT persisted here — the board is live data and is served
+ * separately as `boardSettlement` (see `ClaimBoardSettlementSchema`).
  *
  * Zod 3 cannot reference sibling fields from inside `.default(...)` (the
  * default callback receives no args), so the missing-field fallback has to
@@ -526,15 +628,177 @@ export const KmCalcBreakdownSchema = z
     rawTotalDays: z.number().nonnegative().optional(),
     kmGuaranteed: z.number().nonnegative(),
     ratePerKmEffective: z.number().nonnegative(),
-    breakdown: z.array(MonthBreakdownSchema),
+    breakdown: z.array(WeekBreakdownSchema),
     firstDay: BoundaryDaySchema.nullable().optional().default(null),
     lastDay: BoundaryDaySchema.nullable().optional().default(null),
+    /**
+     * Counted days that carry a guarantee: weekdays of weeks with
+     * `kmPerDay > 0` + credited Saturdays. `.optional()` + backfilled to
+     * `totalDays` (docs/13 «KmCalcBreakdown»).
+     */
+    daysActive: z.number().nonnegative().optional(),
+    /**
+     * Counted days over the whole period (weekday days + credited
+     * Saturdays) — equal to `totalDays` up to 2-dp rounding. Backfilled to
+     * `totalDays` on legacy rows for the same reason as `daysActive`.
+     */
+    daysTotal: z.number().nonnegative().optional(),
+    /**
+     * The kilometres charged against the guarantee when the claim was last
+     * priced: the declared mileage (`mileageSource: 'declared'`) or the board
+     * sum over the counted days (`mileageSource: 'board'`). Deliberately NOT
+     * backfilled — absent on legacy rows, where the UI renders
+     * `claim.mileage`. See `packages/shared/src/domain/claim-settlement.ts`.
+     */
+    mileageEffective: z.number().nonnegative().optional(),
+    /**
+     * Where `mileageEffective` came from. Persisted, NOT backfilled: absent ⇒
+     * `'declared'` (every row written before the board settlement had its
+     * mixed periods priced on the declared mileage).
+     */
+    mileageSource: MileageSourceSchema.optional(),
   })
   .transform((v) => ({
     ...v,
     rawTotalDays: v.rawTotalDays ?? v.totalDays,
+    daysActive: v.daysActive ?? v.totalDays,
+    daysTotal: v.daysTotal ?? v.totalDays,
   }));
 export type KmCalcBreakdown = z.infer<typeof KmCalcBreakdownSchema>;
+
+// ─── Board settlement (mixed periods, docs/20 §0⁵) ───────
+
+/** Mirror of `SettlementWeekMode` in `domain/claim-settlement.ts`. */
+export const SettlementWeekModeSchema = z.enum([
+  'active',
+  'saturdaysOnly',
+  'off',
+]);
+
+/**
+ * One ISO week of a mixed period on the board — wire mirror of
+ * `SettlementBoardWeek` in `domain/claim-settlement.ts`:
+ *  - `km`           — Σ `drove` km on the counted days, rounded to 0.1
+ *                     (fractional daily km, docs/34; 0 for `off`);
+ *  - `daysRequired` — `active`: every calendar day of week ∩ period;
+ *                     `saturdaysOnly`: the credited Saturday; `off`: 0;
+ *  - `daysFilled`   — required days with a row (`drove` or `idle`) plus
+ *                     required Sundays without a row (0 km — docs/34 §11);
+ *  - `missingDates` — required days without a row, ascending; never a Sunday.
+ * The web joins it to the breakdown row by `isoWeek` (docs/14 §18.7.2).
+ */
+export const SettlementBoardWeekSchema = z.object({
+  isoWeek: IsoWeekKeySchema,
+  mode: SettlementWeekModeSchema,
+  km: z.number().nonnegative(),
+  daysFilled: z.number().int().nonnegative(),
+  daysRequired: z.number().int().nonnegative(),
+  missingDates: z.array(IsoDateSchema),
+});
+export type SettlementBoardWeekDto = z.infer<typeof SettlementBoardWeekSchema>;
+
+/**
+ * The LIVE board settlement of a mixed-period claim, computed on read (never
+ * persisted — the board is filled in after submit, so a frozen copy would go
+ * stale). Staff-only:
+ *  - `POST /claims/:nrZgl/preview` — for `pracownik` / `admin`, from the
+ *    previewed inputs;
+ *  - `GET /claims/:nrZgl` — for `admin` / `pracownik`, from the claim's
+ *    stored period, times, `hoursAdjustedValue` and limits snapshot
+ *    (`opiekun` has no claims access since 2026-10-22, docs/03-roles.md).
+ * `null` (or absent) for a carrier, for list items and whenever the period is
+ * all-active (`mileageSource: 'declared'`).
+ *
+ * `mileageEffective` / `kmDifference` / `paymentEur` are what the claim would
+ * be paid on right now; `complete === false` means acceptance is blocked
+ * (422 `CLAIM_BOARD_INCOMPLETE`) until the weryfikator fills `missingDates`.
+ */
+export const ClaimBoardSettlementSchema = z.object({
+  mileageEffective: z.number().nonnegative(),
+  kmDifference: z.number(),
+  paymentEur: z.number().nonnegative(),
+  /** Every ISO week of the period, ascending. */
+  weeks: z.array(SettlementBoardWeekSchema),
+  missingDates: z.array(IsoDateSchema),
+  complete: z.boolean(),
+});
+export type ClaimBoardSettlement = z.infer<typeof ClaimBoardSettlementSchema>;
+
+// ─── Board idle days (verification hint, docs/31 §5.6) ───
+
+/**
+ * «Przewoźnik nie jeździł N dni» — the HINT under `hoursAdjusted` in the staff
+ * ClaimModal (docs/31 §5.6, docs/14 §20.8; 2026-11-04). Never money: nothing
+ * here feeds `calcKmGwarant` / `settleClaim`, and the api never writes from it
+ * — the verifier prefills `hoursAdjusted` and saves through the existing PATCH.
+ *
+ * The set = the claim vehicle's km-board rows in state `idle` («nie jeździ»,
+ * the carrier's fault) dated inside the period (inclusive) that fall on a
+ * GUARANTEE DAY (docs/31 §2, shared `isGuaranteeDay`): Mon–Fri of a week with
+ * `kmPerDay > 0`, the Saturday of a week with `kmPerSaturday > 0`, never an
+ * EU-ban day, never a Sunday. `drove` rows — `drove 0` included (myfloat's
+ * fault) — are never in it.
+ *
+ *  - `count` / `dates`  — every such day, `YYYY-MM-DD` ascending
+ *                         (`count === dates.length`);
+ *  - `weekdayCount`     — those on Mon–Fri;
+ *  - `suggestedHours`   — `weekdayCount × 24`, the «Wstaw korektę» prefill.
+ *                         An idle credited Saturday is in `count` / `dates`
+ *                         but NOT in the suggestion — the verifier decides it
+ *                         (docs/31 §3, planning decisions).
+ *
+ * Staff-only — see `PreviewClaimResponseSchema.boardIdleDays` and
+ * `ClaimDtoSchema.boardIdleDays` for where it travels and which week limits
+ * decide a guarantee day.
+ */
+export const ClaimBoardIdleDaysSchema = z.object({
+  count: z.number().int().nonnegative(),
+  dates: z.array(IsoDateSchema),
+  weekdayCount: z.number().int().nonnegative(),
+  suggestedHours: z.number().int().nonnegative(),
+});
+export type ClaimBoardIdleDays = z.infer<typeof ClaimBoardIdleDaysSchema>;
+
+// ─── Break before the departure (docs/33 §4.4) ───────────
+
+/**
+ * «Przerwa przed wyjazdem: N dni rob. (limit L)» — the break before the linked
+ * wyjazd, for the staff ClaimModal («Powiązany wyjazd» row, docs/14 §22.6).
+ * Never blocks anything (docs/33 decision 8): a yellow note for the pracownik.
+ *
+ * Built from the wyjazd's `w_trasie` snapshots `breakAnchorAt` /
+ * `breakDeadlineAt`; the api computes every number and flag, the web only
+ * renders them (docs/33 §6). All dates `YYYY-MM-DD`:
+ *  - `anchorDate`           — last `zjechał` of the vehicle before the trip,
+ *                             else its effective agreement-since («licząc od»);
+ *  - `deadlineDate`         — the last day of the break (anchor + limit Polish
+ *                             working days);
+ *  - `plannedDepartureDate` — the Warsaw day of the declared `departureAt`;
+ *  - `actualDepartureDate`  — the wall-clock day of `actualDepartureAt`;
+ *  - `plannedWorkingDays` / `actualWorkingDays` — Polish working days after
+ *                             the anchor up to and including that day;
+ *  - `limitWorkingDays`     — working days from anchor to deadline, i.e. the
+ *                             env `GUARANTEE_DEADLINE_WORKING_DAYS` in force when
+ *                             the trip went `w_trasie` (read off the two
+ *                             snapshots, so it always agrees with `deadlineDate`);
+ *  - `plannedPastDeadline` / `actualPastDeadline` — a working day lies after
+ *                             the deadline up to that day (decision 28 —
+ *                             shared `isPastBreakDeadline`).
+ *
+ * Staff-only — see `ClaimDtoSchema.delegationBreak` for where it travels.
+ */
+export const ClaimDelegationBreakSchema = z.object({
+  anchorDate: IsoDateSchema,
+  deadlineDate: IsoDateSchema,
+  plannedDepartureDate: IsoDateSchema,
+  actualDepartureDate: IsoDateSchema,
+  plannedWorkingDays: z.number().int(),
+  actualWorkingDays: z.number().int(),
+  limitWorkingDays: z.number().int().nonnegative(),
+  plannedPastDeadline: z.boolean(),
+  actualPastDeadline: z.boolean(),
+});
+export type ClaimDelegationBreak = z.infer<typeof ClaimDelegationBreakSchema>;
 
 // ─── Preview response ────────────────────────────────────
 
@@ -548,6 +812,11 @@ export type KmCalcBreakdown = z.infer<typeof KmCalcBreakdownSchema>;
 export const PreviewDelegationContextSchema = z.object({
   vehicleId: UuidSchema,
   vehiclePlate: z.string(),
+  /**
+   * 2026-11-05 (docs/32) — `Vehicle.sideNumber` of the outing's tractor (live);
+   * `null` when unset. Rendered with `formatVehicleLabel` next to the plate.
+   */
+  vehicleSideNumber: z.string().nullable(),
   trailerId: UuidSchema,
   trailerPlate: z.string().nullable(),
   driverId: UuidSchema,
@@ -560,13 +829,11 @@ export type PreviewDelegationContext = z.infer<
 
 export const PreviewClaimResponseSchema = z.object({
   /**
-   * Effective mileage used for the preview math. On the carrier new-claim path
-   * (a `delegationId` was supplied) this is ALWAYS the server-computed
-   * `Σ VehicleDailyKm.km (state=drove)` over the derived period for the
-   * delegation's vehicle (Phase 7 §0″ finish — no carrier override). On the
-   * existing-claim / verifier inspection path it falls back to the
-   * caller-supplied dates' vehicle sum. The web form renders the read-only
-   * mileage field from this.
+   * The DECLARED mileage the preview was priced with: the carrier's typed value
+   * on the new-claim path, the verifier's unsaved edit or the claim's stored
+   * mileage on the existing-claim path (the bare-vehicle legacy path falls back
+   * to the board sum). For a mixed period the payout is settled on the board
+   * instead — see `breakdown.mileageSource` / `breakdown.mileageEffective`.
    */
   mileage: z.number().nonnegative(),
   kmGuaranteed: z.number().nonnegative(),
@@ -598,10 +865,139 @@ export const PreviewClaimResponseSchema = z.object({
    * verifier inspection path.
    */
   delegationContext: PreviewDelegationContextSchema.optional(),
+  /**
+   * Live per-week board settlement — ONLY on `POST /claims/:nrZgl/preview`
+   * for `pracownik` / `admin`, and non-null only when the previewed period is
+   * mixed (`breakdown.mileageSource === 'board'`). Absent for carrier callers
+   * (new-claim and reklamacja inspection alike). See
+   * `ClaimBoardSettlementSchema`.
+   */
+  boardSettlement: ClaimBoardSettlementSchema.nullable().optional(),
+  /**
+   * Staff-only board TOTAL: Σ `VehicleDailyKm.km` (state `drove`) of the
+   * claim's vehicle over the preview's working period — the body's (possibly
+   * edited) inclusive `dateStart`/`dateEnd`, not the persisted ones. Backs the
+   * pracownik hint «Wg tablicy przebiegów: N km» + «Zastosuj» in the ClaimModal
+   * (distinct from `mileage`, which stays the DECLARED figure the preview was
+   * priced with).
+   *
+   * ONLY on `POST /claims/:nrZgl/preview` for `pracownik` / `admin` (same gate
+   * as `boardSettlement`); absent for carrier callers. `null` when the claim
+   * has no vehicle, a period date is missing / invalid, or the board is not
+   * available. A real board sum of 0 is `0`, not `null`.
+   */
+  boardSumKm: z.number().nonnegative().nullable().optional(),
+  /**
+   * docs/31 §5.6 (2026-11-04) — idle guarantee days of the claim's vehicle
+   * over the PREVIEWED period (the body's inclusive dates, like `boardSumKm`).
+   * See `ClaimBoardIdleDaysSchema`.
+   *
+   * ONLY on `POST /claims/:nrZgl/preview` for `pracownik` / `admin` (same gate
+   * as `boardSettlement` / `boardSumKm`); absent for carrier callers. Week
+   * limits = the ones this preview is priced with: the claim's frozen
+   * `breakdown` snapshot per ISO week, the live `weekly_limits` (+ fallback)
+   * for a week the snapshot does not carry (e.g. `dateEnd` moved into a new
+   * week, or a breakdown without week rows). `{ count: 0, … }` when there is
+   * no such day (an empty board included); `null` when the claim has no
+   * vehicle, a period date is missing / invalid / inverted, or the board is
+   * not available.
+   */
+  boardIdleDays: ClaimBoardIdleDaysSchema.nullable().optional(),
 });
 export type PreviewClaimResponse = z.infer<typeof PreviewClaimResponseSchema>;
 
+// ─── Limits-refresh dry run ──────────────────────────────
+
+/**
+ * The five money/day figures a limits refresh can move. Deliberately a small,
+ * flat block — the dialog compares two of these side by side and nothing else
+ * on the wniosek changes (period, mileage, status and the `orig*` snapshots
+ * are untouched by `POST /claims/:nrZgl/recalc-limits`).
+ */
+export const RecalcLimitsFiguresSchema = z.object({
+  kmGuaranteed: z.number(),
+  /** May be negative — the carrier out-drove the (new) guarantee. */
+  kmDifference: z.number(),
+  paymentEur: z.number().nonnegative(),
+  ratePerKmEffective: z.number().nonnegative(),
+  drivenDays: z.number().nonnegative(),
+});
+export type RecalcLimitsFigures = z.infer<typeof RecalcLimitsFiguresSchema>;
+
+/**
+ * One side ("było" / "będzie") of a week whose limits a refresh would change:
+ * the three limits applied to the week plus the week's resulting `kmInWeek`
+ * (the same-named fields of the week's `WeekBreakdownSchema` row).
+ */
+export const RecalcLimitsWeekFiguresSchema = z.object({
+  kmPerDay: z.number().nonnegative(),
+  ratePerKm: z.number().nonnegative(),
+  kmPerSaturday: z.number().nonnegative(),
+  kmInWeek: z.number().nonnegative(),
+});
+export type RecalcLimitsWeekFigures = z.infer<typeof RecalcLimitsWeekFiguresSchema>;
+
+/**
+ * A week of the wniosek's period whose limits differ between the frozen
+ * snapshot (`current`) and today's `weekly_limits` (`next`). `periodStart` /
+ * `periodEnd` are the week's days inside the claim period (docs/13
+ * `GET /claims/:nrZgl/recalc-limits/preview`).
+ */
+export const RecalcLimitsChangedWeekSchema = z.object({
+  isoWeek: IsoWeekKeySchema,
+  periodStart: IsoDateSchema,
+  periodEnd: IsoDateSchema,
+  current: RecalcLimitsWeekFiguresSchema,
+  next: RecalcLimitsWeekFiguresSchema,
+});
+export type RecalcLimitsChangedWeek = z.infer<typeof RecalcLimitsChangedWeekSchema>;
+
+/**
+ * Response of `GET /claims/:nrZgl/recalc-limits/preview` — the DRY RUN behind
+ * the «Przelicz wg aktualnych limitów» confirmation dialog
+ * (docs/14-design-system.md §16.6).
+ *
+ * Why it exists: applying a refresh overwrites the wniosek's limits snapshot
+ * with a fresh `breakdown`, i.e. it is not reversible by re-running anything.
+ * Confirming that AFTER the write would be confirmation after the fact, and
+ * the frontend has no other way to obtain the numbers: `POST /claims/:nrZgl/
+ * preview` is deliberately pinned to the wniosek's frozen snapshot, and
+ * `GET /limits` is admin-only (a `pracownik` cannot read the live limits at
+ * all). So the api computes the "next" figures with the SAME code path as the
+ * write and returns them without persisting anything.
+ *
+ * Deliberately NOT a `ClaimDto`: nothing has been written, and handing back a
+ * claim-shaped object that does not exist in the database invites the client
+ * to cache it as state. The status gate (422 `CLAIM_LIMITS_REFRESH_BLOCKED`)
+ * is identical to the write endpoint's, so the refusal arrives BEFORE the
+ * dialog opens.
+ */
+export const RecalcLimitsPreviewSchema = z.object({
+  /** `true` when at least one of the five figures differs. */
+  changed: z.boolean(),
+  /** What the wniosek carries right now (its frozen limits snapshot). */
+  current: RecalcLimitsFiguresSchema,
+  /** What it would carry after a refresh against today's `weekly_limits`. */
+  next: RecalcLimitsFiguresSchema,
+  /**
+   * Only the weeks of the period whose limits changed, ascending by week —
+   * the list in `<RecalcLimitsDialog>` (docs/14 §18).
+   */
+  changedWeeks: z.array(RecalcLimitsChangedWeekSchema),
+  /** How many weeks of the period kept their limits («Pozostałe N tygodni bez zmian»). */
+  unchangedWeekCount: z.number().int().nonnegative(),
+});
+export type RecalcLimitsPreviewDto = z.infer<typeof RecalcLimitsPreviewSchema>;
+
 // ─── Filters (list / cursor pagination) ──────────────────
+
+/**
+ * docs/42 stage 2 (docs/14 §27.7) — `GET /claims?sort=`: `newest` (the
+ * default — absent means the same) or `oldest`, by `createdAt` with the `id`
+ * as the tiebreak in the same direction. The cursor stays the `id`.
+ */
+export const ClaimListSortSchema = z.enum(['newest', 'oldest']);
+export type ClaimListSort = z.infer<typeof ClaimListSortSchema>;
 
 export const ClaimFiltersSchema = z
   .object({
@@ -612,13 +1008,56 @@ export const ClaimFiltersSchema = z
     from: IsoDateSchema.optional(),
     /** ISO date — match claims whose `dateEnd` is on or before. */
     to: IsoDateSchema.optional(),
+    /**
+     * Case-insensitive substring of `nrZgl`, the plate snapshot, the vehicle's
+     * live side number (docs/32, 2026-11-05) or the order number.
+     */
     q: z.string().min(1).max(64).optional(),
-    /** Cursor is the `nrZgl` of the previous page tail (string, not UUID). */
+    /** See {@link ClaimListSortSchema}. Absent = `newest` (unchanged order). */
+    sort: ClaimListSortSchema.optional(),
+    /** Cursor is the `id` of the previous page tail — the response's `nextCursor`. */
     cursor: z.string().min(1).max(64).optional(),
     limit: z.coerce.number().int().min(1).max(200).default(50),
   })
   .strict();
 export type ClaimFilters = z.infer<typeof ClaimFiltersSchema>;
+
+// ─── Summary (GET /claims/summary) ───────────────────────
+
+/** `GET /claims/summary` takes no query parameters (unknown keys → 400). */
+export const ClaimsSummaryQuerySchema = z.object({}).strict();
+export type ClaimsSummaryQuery = z.infer<typeof ClaimsSummaryQuerySchema>;
+
+/**
+ * docs/42 stage 2 (docs/14 §27.7.1) — the «Wnioski» summary tiles. Same scope
+ * and row set as `GET /claims` (the carrier: own company; staff: their list
+ * scope), company-wide — NOT narrowed by the list filters. Money as numbers
+ * (EUR), like every other claim amount on the wire.
+ */
+export const ClaimsSummarySchema = z.object({
+  /** NA_WERYFIKACJI + OCZEKUJE_NA_AUTORYZACJE. */
+  pending: z.object({
+    count: z.number().int().nonnegative(),
+    /** Σ `paymentEur` (the current requested amount). */
+    sumEur: z.number(),
+    /** Of `count`, the ones in OCZEKUJE_NA_AUTORYZACJE. */
+    awaitingAuthorizationCount: z.number().int().nonnegative(),
+  }),
+  /**
+   * Accepted in the CURRENT Europe/Warsaw calendar month by the date of the
+   * first decision (`decidedAt`, owner decision Y5): status ZAAKCEPTOWANO, or
+   * REKLAMACJA filed against an accepted wniosek (`statusBeforeReklamacja` =
+   * ZAAKCEPTOWANO). A reklamacja never moves a wniosek to another month.
+   */
+  accepted: z.object({
+    /** `YYYY-MM` — the Warsaw month counted. */
+    month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+    count: z.number().int().nonnegative(),
+    /** Σ `amountApproved` (a missing amount counts as 0). */
+    sumEur: z.number(),
+  }),
+});
+export type ClaimsSummaryDto = z.infer<typeof ClaimsSummarySchema>;
 
 // ─── Mini-references (vehicle / carrier / user) ──────────
 
@@ -631,6 +1070,12 @@ const CarrierMiniSchema = z.object({
 const VehicleMiniSchema = z.object({
   id: UuidSchema,
   plateNumber: z.string(),
+  /**
+   * 2026-11-05 (docs/32) — `Vehicle.sideNumber`, read LIVE from the linked
+   * vehicle (not a snapshot); `null` when unset. The legal value of the claim
+   * stays `vehiclePlateSnapshot`; this is only the human label.
+   */
+  sideNumber: z.string().nullable(),
 });
 
 const UserMiniSchema = z.object({
@@ -685,6 +1130,13 @@ export const ClaimDtoSchema = z.object({
 
   carrierId: UuidSchema,
   carrier: CarrierMiniSchema.nullable(),
+  /**
+   * docs/39 §4.10 (stage 1, 2026-11-24) — the claim's carrier is in the
+   * archive (`Carrier.deletedAt` set); the web shows the «Archiwum» badge.
+   * The wniosek itself stays in every list (decision 7). Optional in the
+   * schema only so older fixtures parse — the api always sends it.
+   */
+  carrierArchived: z.boolean().optional(),
 
   vehicleId: UuidSchema.nullable(),
   vehicle: VehicleMiniSchema.nullable(),
@@ -710,6 +1162,22 @@ export const ClaimDtoSchema = z.object({
   statusChangedAt: IsoDateTimeSchema.nullable(),
   decidedById: UuidSchema.nullable(),
   decidedBy: UserMiniSchema.nullable(),
+  /**
+   * docs/42 stage 2 (docs/14 §27.8, step 3) — when the wniosek was FIRST
+   * decided (left NA_WERYFIKACJI / OCZEKUJE_NA_AUTORYZACJE for ZAAKCEPTOWANO /
+   * ODRZUCONO). Written once; a reklamacja does not move it (unlike
+   * `statusChangedAt`). `null` = not decided yet, or decided before the column
+   * existed with no audit row and a reklamacja that re-stamped
+   * `statusChangedAt` (migration 20261210120000_claim_first_decision
+   * backfills the rest from audit_log).
+   */
+  decidedAt: IsoDateTimeSchema.nullable(),
+  /**
+   * docs/42 stage 2 (docs/14 §27.8, step 2a) — that first decision was taken
+   * from OCZEKUJE_NA_AUTORYZACJE (the wniosek went through «Autoryzacja»).
+   * `false` until decided.
+   */
+  decidedFromAuthorization: z.boolean(),
 
   /**
    * Verification checkpoint (pracownik «Zapisz weryfikację»). `verifiedAt` is
@@ -724,7 +1192,24 @@ export const ClaimDtoSchema = z.object({
   verifiedById: UuidSchema.nullable(),
   verifiedBy: UserMiniSchema.nullable(),
 
+  /**
+   * The CARRIER's note, written once at submit (`SubmitClaimSchema.comment`).
+   * Staff never write it (UWAGI #4, 2026-10-22): the verifier's decision text
+   * lives in `decisionComment`, a reklamacja answer in `reklamacjaResponse`.
+   * Caveat: rows accepted (ZAAKCEPTOWANO) before 2026-10-22 may still hold the
+   * verifier's acceptance comment here. The old decision overwrote this field
+   * and carrier vs verifier text cannot be told apart, so those rows were not
+   * backfilled (rejected rows were: their text moved to `decisionComment`).
+   */
   comment: z.string().nullable(),
+  /**
+   * The VERIFIER's justification of the wniosek decision: optional on
+   * ZAAKCEPTOWANO, required (non-blank) on ODRZUCONO. Written from the PATCH
+   * wire field `comment` (see `UpdateClaimSchema`). `null` until decided, or
+   * when an acceptance carried no comment. A reklamacja decision never writes
+   * it (that answer goes to `reklamacjaResponse`).
+   */
+  decisionComment: z.string().nullable(),
   orderNumber: z.string().nullable(),
   orderDate: IsoDateSchema.nullable(),
 
@@ -870,6 +1355,47 @@ export const ClaimDtoSchema = z.object({
    */
   verifierMileage: z.number().nullable(),
   /**
+   * LIVE board settlement for a mixed period (docs/20 §0⁵) — per-week board
+   * km, filled/required days and the missing dates, plus the amount the claim
+   * would be paid on right now. Computed on read by `GET /claims/:nrZgl` for
+   * `admin` / `pracownik` from the claim's stored period, times,
+   * `hoursAdjustedValue` and limits snapshot, so the detail view shows it
+   * without a preview round-trip. (`opiekun` has no claims access since
+   * 2026-10-22 — docs/03-roles.md#opiekun.)
+   *
+   * `null` for a carrier, in every other response that returns a `ClaimDto`
+   * (submit / PATCH / verification / recalc-limits), and whenever the period
+   * is all-active. See `ClaimBoardSettlementSchema`.
+   */
+  boardSettlement: ClaimBoardSettlementSchema.nullable(),
+  /**
+   * docs/31 §5.6 (2026-11-04) — idle guarantee days of the claim's vehicle
+   * over the STORED period, for the verification hint «Przewoźnik nie jeździł
+   * N dni». See `ClaimBoardIdleDaysSchema`.
+   *
+   * ONLY on `GET /claims/:nrZgl` for `admin` / `pracownik` (`claims.verify`,
+   * the gate of `boardSettlement`). ABSENT for a carrier, in list items and in
+   * every other response that returns a `ClaimDto` (submit / PATCH /
+   * verification / recalc-limits). Week limits = the claim's frozen
+   * `breakdown` snapshot per ISO week (live `weekly_limits` + fallback only
+   * for a week the snapshot lacks), so the hint matches the claim's own
+   * guarantee. `{ count: 0, … }` when there is no such day; `null` when the
+   * claim has no vehicle or the board is not available.
+   */
+  boardIdleDays: ClaimBoardIdleDaysSchema.nullable().optional(),
+  /**
+   * docs/33 §4.4 (2026-11-06) — the break before the linked wyjazd, for the
+   * ClaimModal note «Przerwa przed wyjazdem» (docs/14 §22.6). See
+   * `ClaimDelegationBreakSchema`.
+   *
+   * ONLY on `GET /claims/:nrZgl` for `admin` / `pracownik` — the gate of
+   * `boardIdleDays` (`claims.verify`). ABSENT for a carrier (decision 17), in
+   * list items and in every other response that returns a `ClaimDto`. `null`
+   * when the wyjazd has no break snapshots (no anchor, or it departed before
+   * docs/33) or no actual departure, or the wniosek has no wyjazd.
+   */
+  delegationBreak: ClaimDelegationBreakSchema.nullable().optional(),
+  /**
    * The linked outing's lifecycle status, EMBEDDED on the claim so the pracownik
    * ClaimModal can render the read-only "w trasie" banner and the FE in-transit
    * gate keys off the SAME field the API gates on. `null` when there is no
@@ -914,7 +1440,16 @@ export const ClaimListItemSchema = z.object({
   status: ClaimStatusSchema,
   carrierId: UuidSchema,
   carrierName: z.string().nullable(),
+  /** See `ClaimDtoSchema.carrierArchived` (docs/39 §4.10) — the «Archiwum» badge of the row. */
+  carrierArchived: z.boolean().optional(),
+  /** The claim's plate SNAPSHOT (`vehiclePlateSnapshot`) — the legal value. */
   vehiclePlate: z.string(),
+  /**
+   * 2026-11-05 (docs/32) — `Vehicle.sideNumber` read LIVE from `claim.vehicle`
+   * (not a snapshot); `null` when unset or when the vehicle is gone. The list
+   * renders `formatVehicleLabel({ plateNumber: vehiclePlate, sideNumber })`.
+   */
+  vehicleSideNumber: z.string().nullable(),
   dateStart: IsoDateTimeSchema,
   dateEnd: IsoDateTimeSchema,
   // Calculation fields are NOT NULL post-phase3_blocks.
@@ -943,6 +1478,20 @@ export const ClaimListItemSchema = z.object({
    * (`submitted && resolution === null` ⇒ «Reklamacja w toku»).
    */
   reklamacjaResolution: ReklamacjaResolutionSchema.nullable(),
+  /**
+   * docs/42 stage 7 — the reklamacja kwota, same as `ClaimDtoSchema.reklamacjaAmount`
+   * (`null` = never filed). Lets the carrier's CSV of wnioski show the same
+   * «Kwota zatwierdzona» as the claim page after an `UZNANA` outcome:
+   * `(amountApproved ?? 0) + reklamacjaAmount` (docs/14 §27.25, decision 1).
+   */
+  reklamacjaAmount: z.number().nullable(),
+  /**
+   * docs/42 stage 2 (docs/14 §27.7) — the wyjazd behind the wniosek (the
+   * carrier's «Wyjazd» link); `null` for a wniosek without one.
+   */
+  delegationId: UuidSchema.nullable(),
+  /** See `ClaimDtoSchema.decidedAt` — the first decision; `null` = not decided. */
+  decidedAt: IsoDateTimeSchema.nullable(),
   createdAt: IsoDateTimeSchema,
 });
 export type ClaimListItem = z.infer<typeof ClaimListItemSchema>;
@@ -985,6 +1534,10 @@ const UpdateClaimToAccepted = z
     orderDate: IsoDateSchema,
     /** REQUIRED — needed by the CHECK constraint at DB level. */
     amountApproved: UpdateClaimAmountSchema,
+    /**
+     * OPTIONAL — the verifier's justification. Persisted to
+     * `Claim.decisionComment`, NEVER to `Claim.comment` (the carrier's note).
+     */
     comment: emptyStringToUndefined(z.string().max(4_000).optional()),
     ...UpdateClaimCorrectionFields,
   })
@@ -994,7 +1547,10 @@ const UpdateClaimToAccepted = z
 const UpdateClaimToRejected = z
   .object({
     targetStatus: z.literal('ODRZUCONO'),
-    /** REQUIRED — rejection reason. */
+    /**
+     * REQUIRED — rejection reason. Persisted to `Claim.decisionComment`,
+     * NEVER to `Claim.comment` (the carrier's note).
+     */
     comment: UpdateClaimCommentSchema,
   })
   .strict();
@@ -1047,6 +1603,12 @@ const UpdateClaimReklamacjaRejected = z
 /**
  * PATCH /claims/:nrZgl — discriminated by `targetStatus`. The synthetic
  * `REKLAMACJA_ZAAKCEPTOWANO` / `REKLAMACJA_ODRZUCONO` literals are wire-only.
+ *
+ * Wire field `comment` → column (UWAGI #4, 2026-10-22). Every branch keeps the
+ * body field name `comment`; the service maps it per branch:
+ *   - `ZAAKCEPTOWANO` / `ODRZUCONO`         → `Claim.decisionComment`
+ *   - `REKLAMACJA_ZAAKCEPTOWANO` / `_ODRZUCONO` → `Claim.reklamacjaResponse`
+ * No staff PATCH ever writes `Claim.comment` (the carrier's submit note).
  *
  * REWORK 2026-07-31 — they no longer translate to a FIXED `ZAAKCEPTOWANO` /
  * `ODRZUCONO`. Both outcomes roll `status` back to `statusBeforeReklamacja`

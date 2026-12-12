@@ -12,8 +12,8 @@ export interface RemovalAlertVehicleRow {
   id: string;
   plateNumber: string;
   sideNumber: string | null;
-  /** `Vehicle.createdAt` — the idle-clock fallback anchor (never returned). */
-  createdAt: Date;
+  // No `createdAt` since 2026-11-12: the idle clock starts at the first
+  // zjechał, a vehicle that never returned is never due for removal.
   /** Last successful admin-digest instant (dedup anchor), or `null`. */
   adminRemovalNotifiedAt: Date | null;
   /** How many admin digests this vehicle has triggered (monotonic). */
@@ -23,6 +23,14 @@ export interface RemovalAlertVehicleRow {
     /** Display name (`carrier.user.name`) with a login fallback. */
     name: string;
   };
+}
+
+function updatedCount(res: unknown): number {
+  if (res && typeof res === 'object' && 'count' in res) {
+    const count = (res as { count: unknown }).count;
+    if (typeof count === 'number') return count;
+  }
+  return 0;
 }
 
 /**
@@ -54,7 +62,6 @@ export class VehicleRemovalAlertRepository {
         id: true,
         plateNumber: true,
         sideNumber: true,
-        createdAt: true,
         adminRemovalNotifiedAt: true,
         adminRemovalNotifyCount: true,
         carrier: {
@@ -71,7 +78,6 @@ export class VehicleRemovalAlertRepository {
       id: r.id,
       plateNumber: r.plateNumber,
       sideNumber: r.sideNumber ?? null,
-      createdAt: r.createdAt,
       adminRemovalNotifiedAt: r.adminRemovalNotifiedAt ?? null,
       adminRemovalNotifyCount: r.adminRemovalNotifyCount ?? 0,
       carrier: {
@@ -94,6 +100,32 @@ export class VehicleRemovalAlertRepository {
         adminRemovalNotifyCount: { increment: 1 },
       },
     });
+  }
+
+  /**
+   * Undoes one `stampNotified(vehicleId, stampedAt)` whose digest never reached
+   * any admin: restores the previous anchor and takes the count back by one.
+   * Compare-and-swap on `adminRemovalNotifiedAt = stampedAt`, so a stamp a
+   * later run wrote is never reverted, and reverting the same stamp twice is a
+   * no-op the second time. Returns whether the row was reverted.
+   */
+  async revertNotifiedIfUnchanged(
+    vehicleId: string,
+    stampedAt: Date,
+    previousNotifiedAt: Date | null,
+  ): Promise<boolean> {
+    const res: unknown = await this.prisma.client.vehicle.updateMany({
+      where: {
+        id: vehicleId,
+        adminRemovalNotifiedAt: stampedAt,
+        adminRemovalNotifyCount: { gt: 0 },
+      },
+      data: {
+        adminRemovalNotifiedAt: previousNotifiedAt,
+        adminRemovalNotifyCount: { decrement: 1 },
+      },
+    });
+    return updatedCount(res) > 0;
   }
 
   /**

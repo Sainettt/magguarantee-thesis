@@ -7,6 +7,8 @@
 //   • useVehicleKmReport      — GET /vehicles/km-report?week (read-only, role-scoped)
 //   • useSetVehicleDailyKm    — PUT /vehicles/:id/daily-km (upsert; optimistic in caller)
 //   • useVehicleDailyKmHistory — GET /vehicles/:id/daily-km?from&to (history dialog)
+//   • useSetDailyKmExplanation — PUT /vehicles/:id/daily-km/:date/explanation
+//     (the planista's explanation of a day below the threshold, docs/31 §5.3)
 //
 // The board edit flow is OPTIMISTIC + silent-on-success (DS §7.7.4): committing
 // dozens of cells should not spam toasts. The mutation patches the cached board
@@ -19,12 +21,12 @@ import {
   useQueryClient,
   type UseMutationOptions,
 } from '@tanstack/react-query';
-import type {
-  KmBoardQuery,
-  SetVehicleDailyKmDto,
-  VehicleDailyKmDto,
-  VehicleDailyKmHistoryQuery,
-  VehicleKmBoardDto,
+import {
+  type KmBoardQuery,
+  type SetVehicleDailyKmDto,
+  type VehicleDailyKmDto,
+  type VehicleDailyKmHistoryQuery,
+  type VehicleKmBoardDto,
 } from '@magguarantee/shared';
 
 import {
@@ -32,8 +34,11 @@ import {
   getVehicleDailyKmHistory,
   getVehicleKmBoard,
   getVehicleKmReport,
+  setDailyKmExplanation,
   setVehicleDailyKm,
 } from '@/lib/api/vehicles';
+import { clearedCell, patchBoardCell, savedCell } from '@/lib/km/boardPatch';
+import { SUPPRESS_GLOBAL_ERROR } from '@/lib/query/globalErrors';
 import { CLAIMS_KEY } from './useClaims';
 
 export const VEHICLE_KM_KEY = ['vehicles', 'daily-km'] as const;
@@ -49,7 +54,7 @@ export const VEHICLE_KM_KEY = ['vehicles', 'daily-km'] as const;
  * refetch the next time a preview mounts. Inactive previews are only flagged
  * stale (no refetch) while the verifier is on the board, so this stays cheap.
  */
-const CLAIMS_PREVIEW_KEY = [...CLAIMS_KEY, 'preview'] as const;
+export const CLAIMS_PREVIEW_KEY = [...CLAIMS_KEY, 'preview'] as const;
 
 /** Stable key for one weekly board/report fetch (keyed by resolved query). */
 function boardKey(scope: 'board' | 'report', query: KmBoardQuery) {
@@ -127,14 +132,17 @@ export function useSetVehicleDailyKm(
       await qc.cancelQueries({ queryKey: key });
       const previous = qc.getQueryData<VehicleKmBoardDto>(key);
       if (previous) {
+        // `savedCell` keeps the cell's classification (`guaranteeDay`, the
+        // planista's explanation — the upsert never touches it, docs/31 §5.3)
+        // and re-derives `lowKm` with the shared rule, so the «poniżej progu»
+        // modifier and the tile counts move with the optimistic value; the
+        // row Σ is re-summed to 0,1 (docs/34 decision 10).
+        const nowIso = new Date().toISOString();
         qc.setQueryData<VehicleKmBoardDto>(
           key,
-          patchBoardCell(previous, vars.id, vars.body.date, {
-            date: vars.body.date,
-            state: vars.body.state,
-            km: vars.body.state === 'drove' ? (vars.body.km ?? 0) : null,
-            notes: vars.body.notes ?? null,
-          }),
+          patchBoardCell(previous, vars.id, vars.body.date, (cell) =>
+            savedCell(cell, vars.body, previous.kmLowThreshold, nowIso),
+          ),
         );
       }
       await opts?.onMutate?.(vars, ...rest);
@@ -193,14 +201,10 @@ export function useClearVehicleDailyKm(
       await qc.cancelQueries({ queryKey: key });
       const previous = qc.getQueryData<VehicleKmBoardDto>(key);
       if (previous) {
+        // The row goes away with its explanation (docs/13 DELETE daily-km).
         qc.setQueryData<VehicleKmBoardDto>(
           key,
-          patchBoardCell(previous, vars.id, vars.date, {
-            date: vars.date,
-            state: null,
-            km: null,
-            notes: null,
-          }),
+          patchBoardCell(previous, vars.id, vars.date, clearedCell),
         );
       }
       await opts?.onMutate?.(vars, ...rest);
@@ -223,34 +227,6 @@ export function useClearVehicleDailyKm(
 }
 
 /**
- * Patches one cell in a cached board envelope: replaces the matching
- * (vehicle, date) cell with `next` and recomputes the row Σ km. Motion-status
- * is left to the server reconcile (`onSettled` re-fetch) — an optimistic guess
- * could diverge from the latest-by-date rule.
- */
-function patchBoardCell(
-  board: VehicleKmBoardDto,
-  id: string,
-  date: string,
-  next: VehicleKmBoardDto['items'][number]['cells'][number],
-): VehicleKmBoardDto {
-  return {
-    ...board,
-    items: board.items.map((item) => {
-      if (item.id !== id) return item;
-      const cells = item.cells.map((cell) =>
-        cell.date === date ? next : cell,
-      );
-      const kmSum = cells.reduce(
-        (sum, c) => sum + (c.state === 'drove' ? (c.km ?? 0) : 0),
-        0,
-      );
-      return { ...item, cells, kmSum };
-    }),
-  };
-}
-
-/**
  * One vehicle's daily-km history, newest-first. Enabled only while the history
  * dialog has a target vehicle.
  */
@@ -262,5 +238,48 @@ export function useVehicleDailyKmHistory(
     queryKey: [...VEHICLE_KM_KEY, 'history', id, query.from ?? null, query.to ?? null],
     queryFn: () => getVehicleDailyKmHistory(id as string, query),
     enabled: Boolean(id),
+  });
+}
+
+interface ExplainVars {
+  /** Vehicle id. */
+  id: string;
+  /** `YYYY-MM-DD` of the explained day. */
+  date: string;
+  /** The explanation; empty clears it («Usuń wyjaśnienie»). */
+  text: string;
+}
+
+/**
+ * Writes (or, with an empty text, clears) the planista's explanation of one
+ * day (`PUT /vehicles/:id/daily-km/:date/explanation`, docs/31 §5.3). Gated by
+ * the row's `canExplain` in the UI; the api re-checks the scope.
+ *
+ * On success the returned explanation (with its real author and time) is
+ * written into every cached board / report envelope holding that day, so the
+ * cell glyph, the tile and the group counts flip as the dialog closes; then
+ * every km query (board, report, history) is invalidated to reconcile. The
+ * dialog owns the error UX (inline alert, text kept), hence no global toast.
+ */
+export function useSetDailyKmExplanation() {
+  const qc = useQueryClient();
+  return useMutation<VehicleDailyKmDto, Error, ExplainVars>({
+    mutationFn: ({ id, date, text }) => setDailyKmExplanation(id, date, { text }),
+    meta: SUPPRESS_GLOBAL_ERROR,
+    onSuccess: (row, vars) => {
+      for (const scope of ['board', 'report'] as const) {
+        qc.setQueriesData<VehicleKmBoardDto>(
+          { queryKey: [...VEHICLE_KM_KEY, scope] },
+          (board) =>
+            board
+              ? patchBoardCell(board, vars.id, vars.date, (cell) => ({
+                  ...cell,
+                  explanation: row.explanation,
+                }))
+              : board,
+        );
+      }
+      void qc.invalidateQueries({ queryKey: VEHICLE_KM_KEY });
+    },
   });
 }

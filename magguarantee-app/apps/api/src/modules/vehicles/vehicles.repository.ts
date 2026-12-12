@@ -2,11 +2,26 @@ import { Injectable } from '@nestjs/common';
 
 import type { Prisma, WasteCountry } from '@magguarantee/database';
 import type {
+  DocumentStatus,
+  DocumentUploader,
+  GpsDeviceRef,
   VehicleAttachmentCategory,
   VehicleDispatchTeamDto,
 } from '@magguarantee/shared';
 
+import {
+  UPLOADED_BY_SELECT,
+  type AttachmentLifecycleRow,
+} from '../../common/attachments';
+import { idInOrNoMatch, NO_MATCH_ID } from '../../common/utils/no-match-id';
+import {
+  DISPATCHER_MEMBERS_SELECT,
+  dispatchersOf,
+  PLANNER_TEAM_MEMBERSHIP_SELECT,
+  type RosterDispatcherRow,
+} from '../teams/team-roster.select';
 import { PrismaService } from '../prisma/prisma.service';
+import { ENABLED_VEHICLE_WHERE } from './vehicle-enabled.where';
 import { INCLUDE_SOFT_DELETED } from '../prisma/soft-delete.extension';
 
 /**
@@ -14,7 +29,7 @@ import { INCLUDE_SOFT_DELETED } from '../prisma/soft-delete.extension';
  * through so the service can drive the download proxy / rollback; it is
  * stripped at the DTO boundary (never returned to clients).
  */
-export interface VehicleRowAttachment {
+export interface VehicleRowAttachment extends AttachmentLifecycleRow {
   id: string;
   vehicleId: string;
   category: VehicleAttachmentCategory;
@@ -36,11 +51,9 @@ export interface VehicleRowAttachment {
  * `VehicleAttachment` category `contract` was dropped 2026-07 (the umowa
  * concept no longer exists — porozumienie is the only agreement document).
  * `euro` is restricted to `V`/`VI`
- * (legacy III/IV removed from `enum EuroNorm`). `gpsMobilePhone` is NOT NULL
- * since the 2026-06-17 migration `drop_vehicle_gps_toggle_require_gps_device`
- * — every vehicle is GPS-tracked, so the device id is always present; the
- * legacy `gps` boolean toggle and the `vehicle_gps_device_when_gps_on` CHECK
- * were dropped together.
+ * (legacy III/IV removed from `enum EuroNorm`). The GPS tracker is the
+ * registry device in `gpsDevice` (docs/31 stage 10) — the only source of the
+ * device number since the old vehicle column was dropped (stage 12).
  */
 export interface VehicleRow {
   id: string;
@@ -64,29 +77,51 @@ export interface VehicleRow {
   rateUe: number | null;
   rateExport: number | null;
   rateImport: number | null;
+  /** «+ opłaty drogowe» — one flag for all four rates (NOT NULL, default false). */
+  ratesPlusTolls: boolean;
   wasteAllowed: boolean;
   wasteCountries: string[];
-  cabotageDe: boolean;
-  cabotageFr: boolean;
   adr: boolean;
   adrClasses: string[];
-  gpsMobilePhone: string | null;
+  /** The registry device mounted in the vehicle (docs/31 §6); `null` = none. */
+  gpsDevice: GpsDeviceRef | null;
   sideNumber: string | null;
   lastDroveAt: Date | null;
   plannerId: string | null;
-  planner: { id: string; login: string; name: string | null } | null;
+  /**
+   * The current planista; `team` = his RAW team membership (`team_members`,
+   * kind=planista) `{ id, name, active }`, active or not, `null` = none — T3
+   * (2026-11-13), so the vehicle form knows the team of a planista that
+   * `/lookups/planisci` (active only) does not list.
+   */
+  planner: VehiclePlannerRow | null;
   // Phase 11 — dispatch Team FK + the team with its dispatcher roster
-  // (replaces the single `dispatcherId`/`dispatcher`).
+  // (replaces the single `dispatcherId`/`dispatcher`; the roster comes from
+  // `team_members` kind=dyspozytor since T3).
   dispatchTeamId: string | null;
   dispatchTeam: VehicleDispatchTeamDto | null;
   carrier: { id: string; login: string; name: string | null } | null;
   /** Carrier's opiekun (`Carrier.opiekun`, a `User`) resolved via `carrier.opiekun`. Non-sensitive; additive. */
   opiekun: { id: string; login: string; name: string | null } | null;
-  /** Non-deleted umowa/cabotage/adr attachments (soft-delete extension filters). */
+  /**
+   * Non-deleted umowa GPS / porozumienie attachments in EVERY status (the
+   * include filters `deletedAt` explicitly). Rules and derived flags count only
+   * the `approved` ones (docs/30 §3 row 3).
+   */
   attachments: VehicleRowAttachment[];
+  /** «Do uzupełnienia» — keys holding an import placeholder (docs/36 §2); `[]` = complete. */
+  pendingFields: string[];
   createdAt: Date;
   updatedAt: Date;
   deletedAt: Date | null;
+}
+
+/** `VehicleRow.planner` — the planista with his raw team (T3). */
+export interface VehiclePlannerRow {
+  id: string;
+  login: string;
+  name: string | null;
+  team: { id: string; name: string; active: boolean } | null;
 }
 
 /**
@@ -112,6 +147,8 @@ export interface VehicleBoardRow {
    */
   opiekun: { id: string; name: string | null } | null;
   plannerName: string | null;
+  /** `Vehicle.plannerId` — the CURRENT planista (docs/29: a live pointer). */
+  plannerId: string | null;
   /**
    * `Vehicle.createdAt` — surfaced on the board DTO so the monthly-km modal can
    * bound its lower selectable month. Read-only, purely additive.
@@ -120,23 +157,33 @@ export interface VehicleBoardRow {
 }
 
 /**
+ * Who may explain a vehicle's days (docs/31 §5.3): its current planista
+ * (`null` = no planista). Since 2026-11-17 the planista's lider no longer
+ * counts.
+ */
+export interface VehiclePlannerLink {
+  plannerId: string | null;
+}
+
+/**
  * Vehicle scope for the km-board / km-report active-vehicle query
  * (`listActiveForBoard`). All fields optional and AND-composed; an absent
  * field means "no narrowing on that axis":
  *  - `plannerId` — planista km-report (unchanged).
- *  - `dispatchTeamId` — dyspozytor km-report (Phase 11 — the dyspozytor's TEAM,
- *    resolved from the JWT `teamId`; a dyspozytor with NO team → see below).
+ *  - `dispatchTeamIds` — dyspozytor km-report (Phase 11; T3 2026-11-13 — the
+ *    dyspozytor's TEAMS, `AuthUser.teamIds`). IMPORTANT: an EMPTY array (a
+ *    dyspozytor in no team) means 0 rows, never "no filter".
  *  - `carrierId` — single carrier (przewoznik km-report, resolved from the JWT).
  *  - `carrierIds` — a SET of carriers (opiekun km-report, the supervised set).
  *    IMPORTANT: an EMPTY `carrierIds` array means "0 carriers" → 0 rows, and
  *    must NOT degrade into "no filter" (see `listActiveForBoard`).
- *  - `dispatchTeamId === NO_TEAM_SENTINEL` — the dyspozytor-without-team case:
- *    forces 0 rows (Postgres can't match the sentinel id), mirroring the empty
- *    `carrierIds` posture. Use {@link NO_TEAM_SENTINEL} from this module.
+ * (2026-11-17: the lider-only `plannerOrLedBy` — own vehicles plus his
+ * planistów' — was removed; a lider's km-report is `plannerId` like any
+ * planista's.)
  */
 export interface VehicleBoardScope {
   plannerId?: string;
-  dispatchTeamId?: string;
+  dispatchTeamIds?: readonly string[];
   carrierId?: string;
   carrierIds?: string[];
 }
@@ -155,24 +202,39 @@ export interface VehicleListFilters {
   carrierIds?: string[];
   plannerId?: string;
   /**
-   * Phase 11 — filter to a single dispatch Team (`Vehicle.dispatchTeamId`).
-   * Replaces the legacy `dispatcherId` filter. The dyspozytor-without-team case
-   * passes {@link NO_TEAM_SENTINEL} so the SQL matches zero rows (an explicit
-   * empty set, never "all").
+   * Phase 11 — filter to a single dispatch Team (`Vehicle.dispatchTeamId`),
+   * the admin's `?dispatchTeamId=`. Replaces the legacy `dispatcherId` filter.
+   * Ignored when `dispatchTeamIds` is set.
    */
   dispatchTeamId?: string;
+  /**
+   * T3 (2026-11-13) — the dyspozytor scope: `dispatchTeamId IN (...)`, the
+   * server-side `AuthUser.teamIds` (never client-supplied). An EMPTY array (a
+   * dyspozytor in no team) matches zero rows — never "all".
+   */
+  dispatchTeamIds?: readonly string[];
   active?: boolean;
+  /**
+   * Narrow to the Kontrola denominator «włączone» (docs/31 §2): active
+   * vehicle of a live, aktywny carrier (`ENABLED_VEHICLE_WHERE`). Set by the
+   * service when a Kontrola drill-down filter (`inRoute` / `gps` /
+   * `agreement`) is present, so the list holds the same vehicles the
+   * Kontrola cell counts.
+   */
+  enabledOnly?: boolean;
   q?: string;
   cursor?: string;
   limit: number;
 }
 
 /**
- * Impossible team id used to force "0 rows" for a dyspozytor that has no team.
- * Mirrors the `__no_such_vehicle__` empty-`IN()` short-circuit posture: an
- * unassigned dyspozytor must see an EMPTY fleet, never the whole fleet.
+ * Impossible team id that forces "0 rows" — what an EMPTY `dispatchTeamIds`
+ * (a dyspozytor in no team) turns into (`idInOrNoMatch`): an unassigned
+ * dyspozytor must see an EMPTY fleet, never the whole fleet. A valid uuid
+ * that matches nothing — see {@link NO_MATCH_ID} for why it can't be a
+ * free-form string.
  */
-export const NO_TEAM_SENTINEL = '__no_dispatch_team__';
+export const NO_TEAM_SENTINEL = NO_MATCH_ID;
 
 @Injectable()
 export class VehiclesRepository {
@@ -201,17 +263,31 @@ export class VehiclesRepository {
         // (Postgres won't accept an empty list); we short-circuit with an
         // impossible id filter so the route still returns the canonical
         // `{ items: [], nextCursor: null }` shape with one cheap query.
-        where.id = '__no_such_vehicle__';
+        where.id = NO_MATCH_ID;
       } else {
         where.carrierId = { in: filters.carrierIds };
       }
     }
     if (filters.plannerId) where.plannerId = filters.plannerId;
-    if (filters.dispatchTeamId) where.dispatchTeamId = filters.dispatchTeamId;
+    // T3 — the dyspozytor's teams (server-side); `[]` → 0 rows. Wins over the
+    // admin's single-team filter.
+    if (filters.dispatchTeamIds) {
+      where.dispatchTeamId = idInOrNoMatch(filters.dispatchTeamIds);
+    } else if (filters.dispatchTeamId) {
+      where.dispatchTeamId = filters.dispatchTeamId;
+    }
     if (typeof filters.active === 'boolean') where.active = filters.active;
+    if (filters.enabledOnly) {
+      where.active = ENABLED_VEHICLE_WHERE.active;
+      where.carrier = ENABLED_VEHICLE_WHERE.carrier;
+    }
     if (filters.q) {
+      // 2026-11-05 (docs/32) — the side number is part of the vehicle's label
+      // (after the plate since 2026-11-19), so the search box matches it as
+      // well as the plate.
       where.OR = [
         { plateNumber: { contains: filters.q, mode: 'insensitive' } },
+        { sideNumber: { contains: filters.q, mode: 'insensitive' } },
       ];
     }
     const rows = await this.prisma.tx.vehicle.findMany({
@@ -235,7 +311,7 @@ export class VehiclesRepository {
    * attachments / rates / GPS device) — keeps the query cheap.
    *
    * The optional `scope` narrows by `plannerId` (planista km-report),
-   * `dispatchTeamId` (dyspozytor km-report — Phase 11), `carrierId` (przewoznik km-report —
+   * `dispatchTeamIds` (dyspozytor km-report — his teams), `carrierId` (przewoznik km-report —
    * their OWN carrier, resolved server-side from the JWT) or `carrierIds` (the
    * opiekun km-report — the set of carriers they supervise). The board
    * (weryfikator/admin) and the eksport/admin report pass no scope and see all
@@ -255,9 +331,10 @@ export class VehiclesRepository {
   ): Promise<VehicleBoardRow[]> {
     const where: Record<string, unknown> = { active: true };
     if (scope?.plannerId) where.plannerId = scope.plannerId;
-    // Phase 11 — dyspozytor km-report scopes by TEAM. NO_TEAM_SENTINEL (the
-    // dyspozytor-without-team case) is an impossible id → 0 rows, never "all".
-    if (scope?.dispatchTeamId) where.dispatchTeamId = scope.dispatchTeamId;
+    // Phase 11 / T3 — dyspozytor km-report scopes by his TEAMS. An empty list
+    // (the dyspozytor-without-team case) is an impossible id → 0 rows, never
+    // "all".
+    if (scope?.dispatchTeamIds) where.dispatchTeamId = idInOrNoMatch(scope.dispatchTeamIds);
     // Carrier scoping (przewoznik → own; opiekun → supervised set). The
     // explicit single `carrierId` (if both somehow present) wins; otherwise an
     // `in:` over the set. An EMPTY set must yield 0 rows — Postgres rejects
@@ -269,7 +346,7 @@ export class VehiclesRepository {
     } else if (scope?.carrierIds) {
       where.carrierId =
         scope.carrierIds.length === 0
-          ? '__no_such_vehicle__'
+          ? NO_MATCH_ID
           : { in: scope.carrierIds };
     }
     const rows = await this.prisma.tx.vehicle.findMany({
@@ -286,6 +363,7 @@ export class VehiclesRepository {
             opiekun: { select: { id: true, name: true } },
           },
         },
+        plannerId: true,
         planner: { select: { name: true } },
       },
       orderBy: { plateNumber: 'asc' },
@@ -301,8 +379,25 @@ export class VehiclesRepository {
         ? { id: r.carrier.opiekun.id, name: r.carrier.opiekun.name ?? null }
         : null,
       plannerName: r.planner?.name ?? null,
+      plannerId: r.plannerId,
       createdAt: r.createdAt,
     }));
+  }
+
+  /**
+   * The vehicle's current planista — the scope of
+   * `PUT /vehicles/:id/daily-km/:date/explanation` (docs/31 §5.3). `null` when
+   * the vehicle does not exist or is soft-deleted (top-level read → the
+   * soft-delete extension applies). Inactive vehicles are returned: their
+   * recorded days stay explainable.
+   */
+  async findPlannerLink(id: string): Promise<VehiclePlannerLink | null> {
+    const row = await this.prisma.tx.vehicle.findFirst({
+      where: { id },
+      select: { plannerId: true },
+    });
+    if (!row) return null;
+    return { plannerId: row.plannerId };
   }
 
   async create(data: {
@@ -324,26 +419,53 @@ export class VehiclesRepository {
     it?: boolean | null;
     fr?: boolean | null;
     agreement?: boolean | null;
+    /**
+     * Guarantee Watchdog — the date the guarantee went on (date-only, UTC
+     * midnight). The service sets it to business-today when the vehicle is
+     * created with `agreement = true` (docs/31, 2026-11-04), else `null`.
+     */
+    agreementSince?: Date | null;
     rateDe?: number | null;
     rateUe?: number | null;
     rateExport?: number | null;
     rateImport?: number | null;
+    ratesPlusTolls?: boolean;
     wasteAllowed?: boolean;
     wasteCountries?: string[];
-    cabotageDe?: boolean;
-    cabotageFr?: boolean;
     adr?: boolean;
     adrClasses?: string[];
-    /**
-     * Tracker device id — OPTIONAL/nullable again since 2026-07. When a
-     * non-empty value is present the service requires a `gps` attachment.
-     */
-    gpsMobilePhone?: string | null;
+    // No device number: the registry device is linked after the insert, in
+    // the same transaction, by `VehicleGpsLinkService`.
     sideNumber?: string | null;
     createdById?: string | null;
+    /** «Do uzupełnienia» marks of a data-fill mode create (docs/37 §4.4); omitted = `{}`. */
+    pendingFields?: string[];
   }): Promise<VehicleRow> {
+    // docs/29 R7 — a vehicle created WITH a planista opens its planista
+    // journal in the same statement: the `create` row is a nested insert, so
+    // the vehicle and its row commit (or fail) together even though
+    // `POST /vehicles` runs outside an ambient transaction (manualTransaction,
+    // S3 uploads). `validFrom` = the vehicle's `createdAt` — one instant, set
+    // here rather than by the DB default so both columns carry the same value.
+    // The create-rollback path (`hardDelete`) removes the row with the vehicle
+    // (FK ON DELETE CASCADE).
+    const createdAt = new Date();
+    const plannerId = data.plannerId ?? null;
     const row = await this.prisma.tx.vehicle.create({
       data: {
+        createdAt,
+        ...(plannerId
+          ? {
+              plannerAssignments: {
+                create: {
+                  plannerId,
+                  validFrom: createdAt,
+                  source: 'create' as const,
+                  actorId: data.createdById ?? null,
+                },
+              },
+            }
+          : {}),
         carrierId: data.carrierId,
         plateNumber: data.plateNumber,
         active: data.active ?? true,
@@ -361,19 +483,19 @@ export class VehiclesRepository {
         it: data.it ?? null,
         fr: data.fr ?? null,
         agreement: data.agreement ?? null,
+        agreementSince: data.agreementSince ?? null,
         rateDe: data.rateDe,
         rateUe: data.rateUe,
         rateExport: data.rateExport,
         rateImport: data.rateImport,
+        ratesPlusTolls: data.ratesPlusTolls ?? false,
         wasteAllowed: data.wasteAllowed ?? false,
         wasteCountries: (data.wasteCountries ?? []) as WasteCountry[],
-        cabotageDe: data.cabotageDe ?? false,
-        cabotageFr: data.cabotageFr ?? false,
         adr: data.adr ?? false,
         adrClasses: data.adrClasses ?? [],
-        gpsMobilePhone: data.gpsMobilePhone ?? null,
         sideNumber: data.sideNumber ?? null,
         createdById: data.createdById ?? null,
+        ...(data.pendingFields !== undefined ? { pendingFields: data.pendingFields } : {}),
       },
       include: this.includeShape(),
     });
@@ -390,6 +512,99 @@ export class VehiclesRepository {
       include: this.includeShape(),
     });
     return this.flatten(row);
+  }
+
+  /**
+   * `SELECT … FOR UPDATE` on one vehicle row — the first step of a planista
+   * transfer approval (docs/29 §3.2). Must run inside a transaction (the
+   * ambient `@Audit` one): the lock is held until it commits, so a concurrent
+   * approval, deactivation or edit of the same vehicle waits and then sees
+   * the committed result. Returns `false` when the row does not exist
+   * (soft-deleted rows still lock — the caller re-reads through the
+   * soft-delete-filtered `findById`).
+   */
+  async lockForUpdate(id: string): Promise<boolean> {
+    const rows = await this.prisma.tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "vehicles" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    return rows.length > 0;
+  }
+
+  /**
+   * The FIRST planista of a vehicle created without one (stage A, user
+   * decision 5, 2026-11-13) — or, since stage B, a new one after the previous
+   * was removed (`unassignPlanner`). Besides the create INSERT, the transfer
+   * approval and the removal, the only direct write of `plannerId`. Two
+   * statements, run in the
+   * caller's transaction (`PATCH /vehicles/:id` → `gpsLink.transaction`):
+   *  1. a CONDITIONAL update `WHERE id = ? AND "plannerId" IS NULL` — the row
+   *     lock serialises a concurrent first assignment / transfer approval,
+   *     and the loser re-reads the committed row and matches nothing;
+   *  2. the `assign` row of the planista journal (`validFrom = at`,
+   *     `transferId` NULL — CHECK `vehicle_planner_assignment_transfer_link`).
+   * Returns `false` when step 1 matched nothing (nothing written). A leftover
+   * open journal row makes step 2 fail on the partial unique index (P2002) —
+   * the caller maps both to 409.
+   */
+  async assignFirstPlanner(
+    id: string,
+    data: { plannerId: string; actorId: string | null; at: Date },
+  ): Promise<boolean> {
+    const res = await this.prisma.tx.vehicle.updateMany({
+      where: { id, plannerId: null },
+      data: { plannerId: data.plannerId },
+    });
+    if (res.count === 0) return false;
+    await this.prisma.tx.vehiclePlannerAssignment.create({
+      data: {
+        vehicleId: id,
+        plannerId: data.plannerId,
+        validFrom: data.at,
+        validTo: null,
+        source: 'assign',
+        actorId: data.actorId,
+      },
+    });
+    return true;
+  }
+
+  /**
+   * Stage B (2026-11-13, docs/29 §12) — takes the planista OFF the vehicle:
+   * a CONDITIONAL update `WHERE id = ? AND "plannerId" = <the one being
+   * removed>` → `plannerId = NULL` (soft-deleted rows never match — the
+   * extension filters `updateMany`). `dispatchTeamId` is NOT touched (user
+   * decision 4). Runs in the caller's transaction, after the vehicle row lock;
+   * `false` = nothing matched (removed / changed meanwhile → the caller's 409).
+   * The journal row is closed by `VehiclePlannerAssignmentsRepository
+   * .closeOpenByRemoval` in the same transaction.
+   */
+  async unassignPlanner(id: string, expectedPlannerId: string): Promise<boolean> {
+    const res = await this.prisma.tx.vehicle.updateMany({
+      where: { id, plannerId: expectedPlannerId },
+      data: { plannerId: null },
+    });
+    return res.count > 0;
+  }
+
+  /**
+   * Points the vehicle at its new CURRENT planista — only ever called by the
+   * transfer approval, next to closing/opening the journal rows (docs/29 R1).
+   */
+  async setPlanner(id: string, plannerId: string): Promise<void> {
+    await this.prisma.tx.vehicle.update({
+      where: { id },
+      data: { plannerId },
+    });
+  }
+
+  /**
+   * Moves the vehicle into its new planista's team — the transfer approval
+   * (Teams T2, 2026-11-13), in the same transaction as `setPlanner`.
+   */
+  async setDispatchTeam(id: string, dispatchTeamId: string): Promise<void> {
+    await this.prisma.tx.vehicle.update({
+      where: { id },
+      data: { dispatchTeamId },
+    });
   }
 
   async setActive(id: string, active: boolean): Promise<VehicleRow> {
@@ -452,19 +667,24 @@ export class VehiclesRepository {
 
   private includeShape() {
     return {
-      planner: { select: { id: true, login: true, name: true } },
+      // The current planista + his raw team (T3 — `planner.team` of the DTO).
+      planner: {
+        select: {
+          id: true,
+          login: true,
+          name: true,
+          teamMemberships: PLANNER_TEAM_MEMBERSHIP_SELECT,
+        },
+      },
       // Phase 11 — the dispatch Team with its dispatcher roster (replaces the
-      // single `dispatcher` relation). NON-SENSITIVE — no rates surface here.
+      // single `dispatcher` relation; `team_members` kind=dyspozytor since T3).
+      // NON-SENSITIVE — no rates surface here.
       dispatchTeam: {
         select: {
           id: true,
-          code: true,
           name: true,
           active: true,
-          dispatchers: {
-            select: { id: true, name: true, login: true },
-            orderBy: { login: 'asc' as const },
-          },
+          members: DISPATCHER_MEMBERS_SELECT,
         },
       },
       carrier: {
@@ -480,8 +700,14 @@ export class VehiclesRepository {
       // and required-attachment enforcement both depend on this filter.
       attachments: {
         where: { deletedAt: null },
+        include: { uploadedBy: UPLOADED_BY_SELECT },
         orderBy: { createdAt: 'asc' },
       },
+      // docs/31 stage 10 — the mounted registry device. A soft-deleted device
+      // is always unmounted (CHECK `gps_device_deleted_unmounted`), so this
+      // nested read needs no `deletedAt` filter. `gpsId` («ID urządzenia»,
+      // stage 16) rides along to every DTO that carries the number.
+      gpsDevice: { select: { id: true, number: true, gpsId: true, status: true } },
     } as const;
   }
 
@@ -510,29 +736,30 @@ export class VehiclesRepository {
       rateUe: decimalToNumber(row.rateUe),
       rateExport: decimalToNumber(row.rateExport),
       rateImport: decimalToNumber(row.rateImport),
+      ratesPlusTolls: row.ratesPlusTolls,
       wasteAllowed: row.wasteAllowed,
       wasteCountries: row.wasteCountries,
-      cabotageDe: row.cabotageDe,
-      cabotageFr: row.cabotageFr,
       adr: row.adr,
       adrClasses: row.adrClasses ?? [],
-      gpsMobilePhone: row.gpsMobilePhone,
+      gpsDevice: row.gpsDevice ?? null,
       sideNumber: row.sideNumber,
       lastDroveAt: row.lastDroveAt,
       plannerId: row.plannerId,
-      planner: row.planner ?? null,
+      planner: row.planner
+        ? {
+            id: row.planner.id,
+            login: row.planner.login,
+            name: row.planner.name,
+            team: row.planner.teamMemberships?.[0]?.team ?? null,
+          }
+        : null,
       dispatchTeamId: row.dispatchTeamId,
       dispatchTeam: row.dispatchTeam
         ? {
             id: row.dispatchTeam.id,
-            code: row.dispatchTeam.code,
             name: row.dispatchTeam.name,
             active: row.dispatchTeam.active,
-            dispatchers: (row.dispatchTeam.dispatchers ?? []).map((d) => ({
-              id: d.id,
-              name: d.name,
-              login: d.login,
-            })),
+            dispatchers: dispatchersOf(row.dispatchTeam.members),
           }
         : null,
       carrier: row.carrier
@@ -559,7 +786,13 @@ export class VehiclesRepository {
         size: a.size,
         uploadedById: a.uploadedById,
         createdAt: a.createdAt,
+        expiresAt: a.expiresAt,
+        status: a.status,
+        reviewedAt: a.reviewedAt,
+        rejectReason: a.rejectReason,
+        uploadedBy: a.uploadedBy ?? null,
       })),
+      pendingFields: row.pendingFields ?? [],
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       deletedAt: row.deletedAt,
@@ -577,6 +810,11 @@ interface VehicleAttachmentPrismaShape {
   size: number;
   uploadedById: string | null;
   createdAt: Date;
+  expiresAt: Date | null;
+  status: DocumentStatus;
+  reviewedAt: Date | null;
+  rejectReason: string | null;
+  uploadedBy?: DocumentUploader | null;
 }
 
 interface VehiclePrismaShape {
@@ -601,24 +839,27 @@ interface VehiclePrismaShape {
   rateUe: { toNumber(): number } | number | null;
   rateExport: { toNumber(): number } | number | null;
   rateImport: { toNumber(): number } | number | null;
+  ratesPlusTolls: boolean;
   wasteAllowed: boolean;
   wasteCountries: string[];
-  cabotageDe: boolean;
-  cabotageFr: boolean;
   adr: boolean;
   adrClasses: string[] | null;
-  gpsMobilePhone: string | null;
+  gpsDevice?: GpsDeviceRef | null;
   sideNumber: string | null;
   lastDroveAt: Date | null;
   plannerId: string | null;
-  planner?: { id: string; login: string; name: string | null } | null;
+  planner?: {
+    id: string;
+    login: string;
+    name: string | null;
+    teamMemberships?: { team: { id: string; name: string; active: boolean } }[];
+  } | null;
   dispatchTeamId: string | null;
   dispatchTeam?: {
     id: string;
-    code: string;
-    name: string | null;
+    name: string;
     active: boolean;
-    dispatchers?: { id: string; name: string | null; login: string }[];
+    members?: { user: RosterDispatcherRow }[];
   } | null;
   carrier?: {
     id: string;
@@ -626,6 +867,8 @@ interface VehiclePrismaShape {
     opiekun?: { id: string; login: string; name: string | null } | null;
   } | null;
   attachments?: VehicleAttachmentPrismaShape[];
+  // Optional — a row without it (a test double) reads as «nothing pending».
+  pendingFields?: string[] | null;
   createdAt: Date;
   updatedAt: Date;
   deletedAt: Date | null;

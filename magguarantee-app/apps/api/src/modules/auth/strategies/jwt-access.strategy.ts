@@ -4,6 +4,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import type { Request } from 'express';
 import { ExtractJwt, Strategy, type JwtFromRequestFunction } from 'passport-jwt';
 
+import { effectivePermissions } from '../../../common/authz/effective-permissions';
 import type { Env } from '../../../config/env.schema';
 import type { AuthUser } from '../decorators/current-user.decorator';
 import { COOKIE_ACCESS } from '../auth.constants';
@@ -76,10 +77,40 @@ export class JwtAccessStrategy extends PassportStrategy(Strategy, 'jwt') {
       // stale snapshot after an admin reset). The web gate reads the token
       // claim for edge speed, but /auth/me + guards trust this DB-sourced flag.
       mustChangePassword: user.mustChangePassword,
-      // Phase 11 — dispatch-team scope resolved from the DB (NOT the JWT
-      // payload), same pattern as mustChangePassword. Null for non-dyspozytor
-      // roles and for an unassigned dyspozytor → empty fleet/km scope.
-      teamId: user.teamId,
+      // Phase 11 / T3 (2026-11-13) — the dyspozytor's teams, from his
+      // dispatcher-roster rows (`team_members`), NOT the JWT payload — a roster
+      // change bites on the next request. Looked up only for a dyspozytor (one
+      // query); every other role gets `[]` with no query — a planista's own
+      // team does not widen his scope. `[]` = empty scope, never "all".
+      teamIds: await this.dispatcherTeamIds(user.id, user.role),
+      // docs/28 — leader flag, same DB-sourced path as teamIds (never in the
+      // token: the edge gating does not depend on it, and a demotion must bite
+      // on the next request, not after the access token expires).
+      lider: user.lider,
+      // docs/25 B2 — effective permissions, computed ONCE per request from the
+      // same DB row; PermissionsGuard and `can()` read only this set and never
+      // recompute it from the role. `effectivePermissions` is also what
+      // `UserDto.permissions` is built from (B4). B6: it reads the same row's
+      // `extraPermissions` / `deniedPermissions` (no extra query — `findById`
+      // returns every column), so a grant or a revocation bites on the next
+      // request.
+      permissions: effectivePermissions(user),
+      // docs/35 decision 11 — the live stream ends at the token's expiry. From
+      // the verified payload (passport-jwt already rejected an expired one),
+      // so cookie and Bearer alike; left out when the token has none.
+      ...(typeof payload.exp === 'number' ? { exp: payload.exp } : {}),
     };
+  }
+
+  /**
+   * `AuthUser.teamIds`. A separate query rather than an include in
+   * `findById`: Prisma 5 (no `relationJoins`) runs a relation include as its
+   * own SELECT anyway, so an include would cost EVERY request of EVERY role a
+   * second round-trip; this costs one only for a dyspozytor.
+   */
+  private async dispatcherTeamIds(userId: string, role: AuthUser['role']): Promise<string[]> {
+    if (role !== 'dyspozytor') return [];
+    const teams = await this.users.findDispatcherTeams(userId);
+    return teams.map((t) => t.id);
   }
 }

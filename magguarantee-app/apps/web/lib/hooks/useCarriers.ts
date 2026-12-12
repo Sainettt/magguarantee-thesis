@@ -7,6 +7,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type UseMutationOptions,
 } from '@tanstack/react-query';
 import type {
@@ -17,25 +18,23 @@ import type {
   CarrierFilters,
   CarrierWithTemporaryPasswordDto,
   CreateCarrierDto,
-  DeleteWithReasonDto,
   UpdateCarrierDto,
 } from '@magguarantee/shared';
 
 import {
   createCarrier,
-  deleteCarrier,
   deleteCarrierAttachment,
-  deactivateCarrier,
   getCarrier,
   getCarrierDocumentsOverview,
-  hardDeleteCarrier,
   listCarrierAttachments,
   listCarriers,
-  reactivateCarrier,
   resetCarrierPassword,
   updateCarrier,
   uploadCarrierAttachment,
+  type CarrierFormFiles,
 } from '@/lib/api/carriers';
+import { DOCUMENT_VERIFICATION_KEY } from '@/lib/hooks/documentVerificationKeys';
+import { ALERTS_KEY } from '@/lib/hooks/useAlerts';
 import { OPIEKUN_KEY } from '@/lib/hooks/useOpiekunFleet';
 
 export const CARRIERS_KEY = ['carriers'] as const;
@@ -51,52 +50,108 @@ export const CARRIER_DOCUMENTS_OVERVIEW_KEY = [
   'carrier-documents-overview',
 ] as const;
 
-export function useCarriers(filters: CarrierFilters = { limit: 50 }) {
+export function useCarriers(
+  filters: CarrierFilters = { limit: 50 },
+  opts?: { enabled?: boolean },
+) {
   return useQuery({
     queryKey: [...CARRIERS_KEY, 'list', filters],
     queryFn: () => listCarriers(filters),
+    enabled: opts?.enabled ?? true,
   });
+}
+
+/** `GET /carriers/:id` — one carrier, live or (docs/39) archived. */
+export function carrierDetailKey(id: string | null | undefined) {
+  return [...CARRIERS_KEY, 'detail', id] as const;
 }
 
 export function useCarrier(id: string | null | undefined) {
   return useQuery({
-    queryKey: [...CARRIERS_KEY, 'detail', id],
+    queryKey: carrierDetailKey(id),
     queryFn: () => getCarrier(id as string),
     enabled: Boolean(id),
   });
+}
+
+/**
+ * Awaitable refresh of ONE carrier after a change made through another
+ * resource (a fleet create, a document upload — docs/14 §19.9.1 п. 4): the
+ * active carrier lists refetch — a refetch the mutation's own invalidation
+ * already started is joined, not restarted (`cancelRefetch: false`) — and the
+ * carrier's detail entry is fetched fresh, in case the change took it out of a
+ * filtered list. Settles (never rejects) once both are back, so the caller can
+ * reopen the carrier card on fresh data.
+ */
+export async function refreshCarrier(qc: QueryClient, id: string): Promise<void> {
+  await Promise.allSettled([
+    qc.invalidateQueries({ queryKey: [...CARRIERS_KEY, 'list'] }, { cancelRefetch: false }),
+    qc.fetchQuery({ queryKey: carrierDetailKey(id), queryFn: () => getCarrier(id), staleTime: 0 }),
+  ]);
+}
+
+/**
+ * Create payload — the validated scalar DTO plus the form's document files
+ * (`POST /carriers` is `multipart/form-data`, docs/14 §19.2).
+ */
+export interface CreateCarrierVars {
+  body: CreateCarrierDto;
+  files?: CarrierFormFiles;
+}
+
+/** Update payload — id, scalar patch and the (optional) document files. */
+export interface UpdateCarrierVars {
+  id: string;
+  body: UpdateCarrierDto;
+  files?: CarrierFormFiles;
 }
 
 export function useCreateCarrier(
   opts?: UseMutationOptions<
     CarrierWithTemporaryPasswordDto,
     Error,
-    CreateCarrierDto
+    CreateCarrierVars
   >,
 ) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: createCarrier,
+    mutationFn: ({ body, files }: CreateCarrierVars) => createCarrier(body, files),
     ...opts,
     onSuccess: (...args) => {
       qc.invalidateQueries({ queryKey: CARRIERS_KEY });
+      // The new carrier's OCP (and kabotaż insurance) are dated files — they
+      // may already sit in the «Alerty» window.
+      qc.invalidateQueries({ queryKey: ALERTS_KEY });
       opts?.onSuccess?.(...args);
     },
   });
 }
 
 export function useUpdateCarrier(
-  opts?: UseMutationOptions<
-    CarrierDto,
-    Error,
-    { id: string; body: UpdateCarrierDto }
-  >,
+  opts?: UseMutationOptions<CarrierDto, Error, UpdateCarrierVars>,
 ) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, body }) => updateCarrier(id, body),
+    mutationFn: ({ id, body, files }: UpdateCarrierVars) =>
+      updateCarrier(id, body, files),
     ...opts,
     onSuccess: (...args) => {
+      const [, vars] = args;
       qc.invalidateQueries({ queryKey: CARRIERS_KEY });
+      // New form files, a registry switch (the other kind's files go) and the
+      // kabotaż flag all change the «Dokumenty» tab and the alerts.
+      qc.invalidateQueries({ queryKey: [...CARRIER_ATTACHMENTS_KEY, vars.id] });
+      qc.invalidateQueries({
+        queryKey: [...CARRIER_DOCUMENTS_OVERVIEW_KEY, vars.id],
+      });
+      qc.invalidateQueries({ queryKey: ALERTS_KEY });
+      // A registry switch soft-deletes the other kind's files — pending ones
+      // leave the verification queue (and its nav pill).
+      qc.invalidateQueries({ queryKey: DOCUMENT_VERIFICATION_KEY });
+      // docs/36 — a save may clear «Do uzupełnienia» marks (and a registry
+      // file a missing document): «Braki danych» in «Opieka» follows. The live
+      // `carrier` topic covers other tabs; the author tab skips its own echo.
+      qc.invalidateQueries({ queryKey: OPIEKUN_KEY });
       opts?.onSuccess?.(...args);
     },
   });
@@ -116,43 +171,9 @@ export function useResetCarrierPassword(
   });
 }
 
-export function useDeactivateCarrier() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: deactivateCarrier,
-    onSuccess: () => qc.invalidateQueries({ queryKey: CARRIERS_KEY }),
-  });
-}
-
-export function useReactivateCarrier() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: reactivateCarrier,
-    onSuccess: () => qc.invalidateQueries({ queryKey: CARRIERS_KEY }),
-  });
-}
-
-export function useDeleteCarrier() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: deleteCarrier,
-    onSuccess: () => qc.invalidateQueries({ queryKey: CARRIERS_KEY }),
-  });
-}
-
-/**
- * Hard-delete — irreversible. Admin-only. The mutation expects the
- * confirm-dialog to pass `{ id, body: { reason } }` after the user has
- * filled in the reason textarea.
- */
-export function useHardDeleteCarrier() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, body }: { id: string; body: DeleteWithReasonDto }) =>
-      hardDeleteCarrier(id, body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: CARRIERS_KEY }),
-  });
-}
+// The carrier's lifecycle — «Archiwizuj», «Przywróć», «Usuń trwale» (docs/39)
+// — lives in `useCarrierArchive.ts`: its invalidation spans the fleet, users,
+// claims and wyjazdy, whose key modules import this one.
 
 // ─── Carrier attachments (company documents) ─────────────
 
@@ -182,6 +203,8 @@ export interface UploadCarrierAttachmentVars {
   carrierId: string;
   category: CarrierAttachmentCategory;
   file: File;
+  /** `YYYY-MM-DD`; omitted / `null` for CEIDG / KRS and an undated «Inne». */
+  expiresAt?: string | null;
 }
 
 /** Uploads one company document, then refetches the carrier's document list. */
@@ -194,8 +217,13 @@ export function useUploadCarrierAttachment(
 ) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ carrierId, category, file }: UploadCarrierAttachmentVars) =>
-      uploadCarrierAttachment(carrierId, category, file),
+    mutationFn: ({
+      carrierId,
+      category,
+      file,
+      expiresAt,
+    }: UploadCarrierAttachmentVars) =>
+      uploadCarrierAttachment(carrierId, category, file, expiresAt),
     ...opts,
     onSuccess: (...args) => {
       const [, vars] = args;
@@ -208,6 +236,10 @@ export function useUploadCarrierAttachment(
       qc.invalidateQueries({
         queryKey: [...CARRIER_DOCUMENTS_OVERVIEW_KEY, vars.carrierId],
       });
+      // A staff upload is approved at once: it may close a «Brakujące
+      // dokumenty» item (`CarrierDto.missingDocuments`) and enter «Alerty».
+      qc.invalidateQueries({ queryKey: CARRIERS_KEY });
+      qc.invalidateQueries({ queryKey: ALERTS_KEY });
       // The carrier's active-vehicle/trailer/driver count feeds the opiekun
       // readiness view (incompleteFleet) — invalidate so the per-carrier
       // attention exclamation stays fresh.
@@ -241,6 +273,12 @@ export function useDeleteCarrierAttachment(
       qc.invalidateQueries({
         queryKey: [...CARRIER_DOCUMENTS_OVERVIEW_KEY, vars.carrierId],
       });
+      // Deleting the only approved OCP / registry file reopens a «Brakujące
+      // dokumenty» item; a deleted effective file changes «Alerty»; a deleted
+      // pending file leaves the verification queue.
+      qc.invalidateQueries({ queryKey: CARRIERS_KEY });
+      qc.invalidateQueries({ queryKey: ALERTS_KEY });
+      qc.invalidateQueries({ queryKey: DOCUMENT_VERIFICATION_KEY });
       // The carrier's fleet-count-driven readiness view (incompleteFleet) —
       // invalidate so the per-carrier attention exclamation stays fresh.
       qc.invalidateQueries({ queryKey: OPIEKUN_KEY });

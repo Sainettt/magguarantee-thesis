@@ -32,6 +32,8 @@ import { createPortal } from 'react-dom';
 
 import { cn } from '@/lib/utils';
 
+import { isTopOverlay, popOverlay, pushOverlay } from './overlayStack';
+
 interface SheetCtx {
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -123,19 +125,25 @@ export function SheetContent({
     previousFocus.current = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    // Stacked overlays (docs/14 §17.2): Escape closes only the topmost one.
+    const token = pushOverlay();
 
-    // Focus the first focusable element inside the sheet.
+    // Focus the first focusable element inside the sheet — disabled and hidden
+    // controls skipped (`.focus()` on them is a no-op, focus stayed behind the
+    // overlay; same fix as <Dialog>).
     const focusable = contentRef.current?.querySelector<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), ' +
+        'select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
     );
     focusable?.focus();
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenRef.current(false);
+      if (e.key === 'Escape' && isTopOverlay(token)) setOpenRef.current(false);
     };
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
+      popOverlay(token);
       document.body.style.overflow = previousOverflow;
       previousFocus.current?.focus();
     };
@@ -269,6 +277,10 @@ export function SheetBody({
         // Reserve the vertical scrollbar's width so the bar appearing never
         // narrows the content and reflows the subgrid fields.
         '[scrollbar-gutter:stable]',
+        // Containing block for absolutely positioned descendants (`sr-only`
+        // inputs) — otherwise they overflow the sheet panel itself and
+        // focusing an invalid field scrolls the whole panel (FormDialogBody).
+        'relative',
         className,
       )}
     >

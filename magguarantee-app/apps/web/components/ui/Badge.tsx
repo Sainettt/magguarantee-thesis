@@ -26,6 +26,14 @@ const VARIANT_CLASSES: Record<Variant, string> = {
     'border border-warning/30 bg-warning-bg text-warning-dark dark:bg-warning/15 dark:text-warning',
 };
 
+/**
+ * The colour surface of a variant — for an interactive element that must look
+ * like the badge (docs/14 §19.9.4: the carrier card's «Brak:» chip button).
+ */
+export function badgeSurfaceClassName(variant: Variant): string {
+  return VARIANT_CLASSES[variant];
+}
+
 export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
   variant?: Variant;
 }

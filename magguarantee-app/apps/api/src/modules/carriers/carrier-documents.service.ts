@@ -1,44 +1,46 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 
 import {
+  DOCUMENT_CATEGORIES,
+  missingCarrierDocuments,
   type CarrierDocDriverEntry,
+  type CarrierDocFleetRefs,
   type CarrierDocTrailerEntry,
-  type CarrierDocVehicleCategory,
   type CarrierDocVehicleDocs,
   type CarrierDocVehicleEntry,
   type CarrierDocumentsOverviewDto,
 } from '@magguarantee/shared';
 
+import { documentLifecycleToDto } from '../../common/attachments';
 import { CarrierAttachmentsService } from './carrier-attachments.service';
 import {
   CarrierDocumentsRepository,
   type CarrierDriverAttachmentRow,
+  type CarrierFleetRefRows,
   type CarrierTrailerAttachmentRow,
   type CarrierVehicleAttachmentRow,
 } from './carrier-documents.repository';
-import { CarriersRepository } from './carriers.repository';
+import { CarriersRepository, type CarrierRow } from './carriers.repository';
 
 /**
- * Vehicle-document categories surfaced (as files) in the overview. Mirrors the
- * `CarrierDocVehicleCategorySchema` wire enum 1:1 — `agreement` (porozumienie
- * scan) IS included: for the opiekun it is core guarantee paperwork and the
- * "Dokumenty" tab gathers EVERY document type.
- */
-const VEHICLE_DOC_CATEGORIES: readonly CarrierDocVehicleCategory[] = [
-  'gps',
-  'agreement',
-  'cabotage_de_insurance',
-];
-
-/**
- * Read-only aggregate for the opiekun "Dokumenty" tab
- * (`GET /carriers/:id/documents/overview`, docs/13-api-design.md#carriers).
+ * Read-only aggregate for the "Dokumenty" tab
+ * (`GET /carriers/:id/documents/overview`, docs/13-api-design.md#carriers,
+ * docs/14 B.3–B.5c).
  *
- * Gathers EVERY live document tied to one carrier, grouped by owning entity, in
- * a fixed set of reads (one per group). Ownership scoping is enforced upstream
- * by the controller's `OpiekunOwnershipGuard` (admin sees all, opiekun only
- * their own carriers) — same posture as the carrier detail / attachments
- * endpoints; here we only do the existence/404 backstop.
+ * Gathers EVERY live document tied to one carrier — any status, so the tab
+ * can show pending / rejected files with their reason — grouped by owning
+ * entity, plus the carrier's registry kind, kabotaż flag and missing mandatory
+ * documents (the type cards' «Brak» chip) and its ACTIVE fleet (the entity
+ * picker of the upload footer). Ownership scoping is enforced upstream by the
+ * controller's `OpiekunOwnershipGuard` (admin sees all, opiekun only their own
+ * carriers) and `CarrierOwnershipGuard` (a przewoznik holding the B6 grant only
+ * his own carrier); here we only do the existence/404 backstop.
+ *
+ * The answer does not depend on the viewer. `Vehicle.sideNumber` reaches every
+ * viewer — the carrier too — on the vehicle-document entries AND the fleet
+ * refs (2026-11-05, docs/32 D5: the side number is part of the tractor's
+ * label — next to the plate, which is primary since 2026-11-19; the former
+ * przewoznik scrub of docs/14 B.5 is superseded).
  *
  * Downloads are NOT re-invented: each entry carries the ids the EXISTING
  * per-entity download route needs (see the DTO doc block in
@@ -53,43 +55,48 @@ export class CarrierDocumentsService {
   ) {}
 
   async overview(carrierId: string): Promise<CarrierDocumentsOverviewDto> {
-    await this._assertCarrierExists(carrierId);
+    const carrier = await this._loadCarrier(carrierId);
+    const now = new Date();
 
-    const [
-      carrierDocs,
-      vehicleRows,
-      vehicleAdr,
-      trailerRows,
-      driverRows,
-    ] = await Promise.all([
-      // The carrier's own company documents — reuse the existing service so the
-      // DTO mapping (and soft-delete filtering) stays single-sourced.
-      this.carrierAttachments.list(carrierId),
-      this.documents.listVehicleAttachments(carrierId, VEHICLE_DOC_CATEGORIES),
-      this.documents.listAdrVehicles(carrierId),
-      this.documents.listTrailerAttachments(carrierId),
-      this.documents.listDriverAttachments(carrierId),
-    ]);
+    const [carrierDocs, vehicleRows, trailerRows, driverRows, fleet] =
+      await Promise.all([
+        // The carrier's own company documents — reuse the existing service so
+        // the DTO mapping (and soft-delete filtering) stays single-sourced.
+        this.carrierAttachments.list(carrierId),
+        this.documents.listVehicleAttachments(
+          carrierId,
+          DOCUMENT_CATEGORIES.vehicle,
+        ),
+        this.documents.listTrailerAttachments(carrierId),
+        this.documents.listDriverAttachments(carrierId),
+        this.documents.listActiveFleet(carrierId),
+      ]);
 
     return {
       carrierId,
+      registryKind: carrier.registryKind,
+      registryCountry: carrier.registryCountry,
+      registryDetails: carrier.registryDetails,
+      cabotageDe: carrier.cabotageDe,
+      missingDocuments: missingCarrierDocuments({
+        registryKind: carrier.registryKind,
+        cabotageDe: carrier.cabotageDe,
+        files: carrier.approvedDocuments,
+      }),
       carrierDocs,
-      vehicleDocs: this._groupVehicleDocs(vehicleRows),
-      vehicleAdr: vehicleAdr.map((v) => ({
-        vehicleId: v.vehicleId,
-        plate: v.plate,
-        adrClasses: v.adrClasses,
-      })),
-      trailerDocs: trailerRows.map(toTrailerEntry),
-      driverDocs: driverRows.map(toDriverEntry),
+      vehicleDocs: this._groupVehicleDocs(vehicleRows, now),
+      trailerDocs: trailerRows.map((r) => toTrailerEntry(r, now)),
+      driverDocs: driverRows.map((r) => toDriverEntry(r, now)),
+      fleet: sortFleet(fleet),
     };
   }
 
   // ── internals ────────────────────────────────────────────
 
-  private async _assertCarrierExists(carrierId: string): Promise<void> {
+  private async _loadCarrier(carrierId: string): Promise<CarrierRow> {
     const carrier = await this.carriers.findById(carrierId);
     if (!carrier) throw new NotFoundException('Przewoźnik nie znaleziony');
+    return carrier;
   }
 
   /**
@@ -99,28 +106,47 @@ export class CarrierDocumentsService {
    */
   private _groupVehicleDocs(
     rows: CarrierVehicleAttachmentRow[],
+    now: Date,
   ): CarrierDocVehicleDocs {
-    const grouped: CarrierDocVehicleDocs = {
-      gps: [],
-      agreement: [],
-      cabotage_de_insurance: [],
-    };
+    const grouped: CarrierDocVehicleDocs = { gps: [], agreement: [] };
     for (const row of rows) {
-      // Defensive: the repo query already restricts to these categories, so a
-      // stray category never lands here — but guard the index either way.
-      const bucket = grouped[row.category as CarrierDocVehicleCategory];
-      if (bucket) bucket.push(toVehicleEntry(row));
+      grouped[row.category].push(toVehicleEntry(row, now));
     }
     return grouped;
   }
 }
 
-function toVehicleEntry(row: CarrierVehicleAttachmentRow): CarrierDocVehicleEntry {
+const POLISH_COLLATOR = new Intl.Collator('pl', { sensitivity: 'base' });
+
+/**
+ * Alphabetical fleet refs: plates, then «Imię Nazwisko» (docs/14 B.5b). The
+ * vehicles stay sorted by PLATE — the label's primary half again since
+ * 2026-11-19 (docs/32 R5 — sort orders unchanged).
+ */
+function sortFleet(fleet: CarrierFleetRefRows): CarrierDocFleetRefs {
+  return {
+    vehicles: [...fleet.vehicles].sort((a, b) =>
+      POLISH_COLLATOR.compare(a.registration, b.registration),
+    ),
+    trailers: [...fleet.trailers].sort((a, b) =>
+      POLISH_COLLATOR.compare(a.registration, b.registration),
+    ),
+    drivers: [...fleet.drivers].sort((a, b) =>
+      POLISH_COLLATOR.compare(a.fullName, b.fullName),
+    ),
+  };
+}
+
+function toVehicleEntry(
+  row: CarrierVehicleAttachmentRow,
+  now: Date,
+): CarrierDocVehicleEntry {
   return {
     attachmentId: row.attachmentId,
     fileName: row.fileName,
     size: row.size,
     createdAt: row.createdAt.toISOString(),
+    ...documentLifecycleToDto(row, now),
     vehicle: {
       id: row.vehicleId,
       registration: row.registration,
@@ -131,23 +157,29 @@ function toVehicleEntry(row: CarrierVehicleAttachmentRow): CarrierDocVehicleEntr
 
 function toTrailerEntry(
   row: CarrierTrailerAttachmentRow,
+  now: Date,
 ): CarrierDocTrailerEntry {
   return {
     attachmentId: row.attachmentId,
     fileName: row.fileName,
     size: row.size,
     createdAt: row.createdAt.toISOString(),
+    ...documentLifecycleToDto(row, now),
     trailerId: row.trailerId,
     registration: row.registration,
   };
 }
 
-function toDriverEntry(row: CarrierDriverAttachmentRow): CarrierDocDriverEntry {
+function toDriverEntry(
+  row: CarrierDriverAttachmentRow,
+  now: Date,
+): CarrierDocDriverEntry {
   return {
     attachmentId: row.attachmentId,
     fileName: row.fileName,
     size: row.size,
     createdAt: row.createdAt.toISOString(),
+    ...documentLifecycleToDto(row, now),
     driverId: row.driverId,
     fullName: row.fullName,
   };

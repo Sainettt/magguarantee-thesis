@@ -9,8 +9,12 @@
 // DelegationDetailModal «Notatki» fullWidth pattern — then either:
 //   • <TeamMembers> when a team is assigned (it owns the members / empty-team /
 //     inactive states), or
-//   • the «Brak zespołu prowadzącego» amber box when the vehicle has NO team
+//   • the «Brak zespołu dyspozytorów» amber box when the vehicle has NO team
 //     (no team object exists, so the empty-members box can't be used — §7.9.7).
+//
+// `hint` (docs/14 §7.9.22 B, 2026-11-13) — one quiet line under the value: the
+// staff vehicle card puts the «no wyjazd without a planista and a team»
+// consequence here when «Brak zespołu» is the FIRST thing the vehicle lacks.
 
 import { AlertTriangle } from 'lucide-react';
 import { useTranslations } from 'next-intl';
@@ -25,9 +29,11 @@ interface Props {
   team: VehicleDispatchTeamDto | null;
   /** Visible inline caption (the field label, e.g. «Zespół»). */
   label: string;
+  /** Optional `text-xs text-text-sub` line under the value. */
+  hint?: string;
 }
 
-export function TeamFieldValue({ team, label }: Props) {
+export function TeamFieldValue({ team, label, hint }: Props) {
   const tTeam = useTranslations('team');
 
   return (
@@ -42,6 +48,7 @@ export function TeamFieldValue({ team, label }: Props) {
           {tTeam('noTeam')}
         </div>
       )}
+      {hint ? <p className="mt-1 text-xs text-text-sub">{hint}</p> : null}
     </div>
   );
 }

@@ -40,6 +40,24 @@ RCLONE_REMOTE="${MAGG_RCLONE_REMOTE:-}"
 # remote pruning entirely (use when the storage side already handles retention).
 REMOTE_KEEP_DAYS="${MAGG_REMOTE_KEEP_DAYS:-30}"
 
+# Wall-clock cap for each rclone call (`timeout` syntax: 90s, 12m, 1h). The
+# whole run has to end before the unit's TimeoutStartSec=30min: a run that
+# systemd kills there leaves nothing in the journal about why. That happened on
+# 2026-11-24 (docs/27 X-89, X-91): the 431 MB MinIO archive was re-sent about 7
+# times over 30 min, with no output, until systemd killed the unit. Worst case
+# with these defaults: 3 + 12 + 2 × 2 = 19 min of offsite work (plus up to 30 s
+# per call for a forced kill) after about a minute of dump and tar. A normal
+# night takes seconds; the same archive went up in 19 s when retried.
+RCLONE_PG_MAX="${MAGG_RCLONE_PG_MAX:-3m}"
+RCLONE_MINIO_MAX="${MAGG_RCLONE_MINIO_MAX:-12m}"
+RCLONE_PRUNE_MAX="${MAGG_RCLONE_PRUNE_MAX:-2m}"
+
+# rclone's own log level, written to the unit journal. INFO: a progress line
+# every minute, every copied or deleted file, retries and errors. DEBUG adds
+# per-chunk and low-level-retry lines: set it to chase a repeat of X-91, then
+# set it back.
+RCLONE_LOG_LEVEL="${MAGG_RCLONE_LOG_LEVEL:-INFO}"
+
 # Optional heartbeat pinged only on full success — e.g. an Uptime Kuma push
 # monitor. This is what catches "the backup quietly stopped running three weeks
 # ago", which no amount of scripting inside this file can detect on its own.
@@ -110,19 +128,53 @@ log "minio archive ok: $MINIO_FILE ($(stat -c %s "$MINIO_FILE") bytes)"
 if [ -n "$RCLONE_REMOTE" ]; then
   command -v rclone >/dev/null || die "MAGG_RCLONE_REMOTE is set but rclone is not installed"
 
+  # rclone's limits for a dead connection: 30 s to connect, 2 min with no data
+  # moving (rclone defaults: 1 min and 5 min), 2 attempts per call instead of 3,
+  # 5 low-level retries instead of 10. They do NOT stop an upload that keeps
+  # sending data and never finishes, which is what X-91 was. Only the
+  # `timeout` in offsite() below stops that.
+  RCLONE_FLAGS=(
+    --log-level "$RCLONE_LOG_LEVEL"
+    --stats 1m --stats-one-line
+    --contimeout 30s --timeout 2m
+    --retries 2 --retries-sleep 10s
+    --low-level-retries 5
+  )
+
+  # One bounded rclone call:  offsite <label> <max> <rclone args…>
+  # A failure or timeout ends the run through die() with the reason, so the
+  # journal tail in the OnFailure alert says what broke. Local files stay in
+  # $BACKUP_DIR: local rotation below never runs on a failed night.
+  # --foreground keeps rclone in the caller's process group, so Ctrl+C during
+  # a manual run reaches rclone too. rclone starts no children, so timeout's
+  # "children are not killed" caveat does not apply.
+  offsite() {
+    local label="$1" max="$2" rc=0
+    shift 2
+    log "$label (max $max)"
+    timeout --foreground --kill-after=30s "$max" rclone "${RCLONE_FLAGS[@]}" "$@" || rc=$?
+    case "$rc" in
+      0)       ;;
+      124|137) die "$label: not finished within $max, rclone stopped. Local files kept in $BACKUP_DIR" ;;
+      125)     die "$label: timeout could not run rclone (bad duration '$max'?)" ;;
+      *)       die "$label: rclone exited with code $rc (see the rclone lines above). Local files kept in $BACKUP_DIR" ;;
+    esac
+  }
+
   log "uploading to $RCLONE_REMOTE"
-  rclone copy "$PG_FILE"    "$RCLONE_REMOTE/postgres/"
-  rclone copy "$MINIO_FILE" "$RCLONE_REMOTE/minio/"
+  offsite "upload $(basename "$PG_FILE")"    "$RCLONE_PG_MAX"    copy "$PG_FILE"    "$RCLONE_REMOTE/postgres/"
+  offsite "upload $(basename "$MINIO_FILE")" "$RCLONE_MINIO_MAX" copy "$MINIO_FILE" "$RCLONE_REMOTE/minio/"
   log "offsite upload ok"
 
   # Remote rotation. `--min-age` is relative to the file's modification time, so
   # this only ever removes copies older than the window — never the one that was
   # just uploaded. Runs AFTER the upload on purpose: if the upload failed the
-  # script has already exited, and nothing gets deleted on a bad night.
+  # script has already exited, and nothing gets deleted on a bad night. A failed
+  # prune also fails the run (and alerts), as before.
   if [ "$REMOTE_KEEP_DAYS" -gt 0 ]; then
     log "pruning offsite copies older than ${REMOTE_KEEP_DAYS} days"
-    rclone delete --min-age "${REMOTE_KEEP_DAYS}d" "$RCLONE_REMOTE/postgres/"
-    rclone delete --min-age "${REMOTE_KEEP_DAYS}d" "$RCLONE_REMOTE/minio/"
+    offsite "prune postgres/" "$RCLONE_PRUNE_MAX" delete --min-age "${REMOTE_KEEP_DAYS}d" "$RCLONE_REMOTE/postgres/"
+    offsite "prune minio/"    "$RCLONE_PRUNE_MAX" delete --min-age "${REMOTE_KEEP_DAYS}d" "$RCLONE_REMOTE/minio/"
   fi
 else
   log "WARNING: MAGG_RCLONE_REMOTE is empty — backups stay on this VPS only"

@@ -8,8 +8,11 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 
+import type { Prisma } from '@magguarantee/database';
+
 import type { AuthUser } from '../../modules/auth/decorators/current-user.decorator';
 import { PrismaService } from '../../modules/prisma/prisma.service';
+import { INCLUDE_SOFT_DELETED } from '../../modules/prisma/soft-delete.extension';
 import {
   OPIEKUN_OWNERSHIP_KEY,
   type OwnershipMeta,
@@ -24,8 +27,8 @@ import {
  *
  *  - admin → pass through (global access)
  *  - non-opiekun roles → pass through (this guard has no opinion; other
- *    guards such as `CarrierOwnershipGuard` or `RolesGuard` cover them).
- *    pracownik is excluded at the @Roles level on every CRUD endpoint per
+ *    guards such as `CarrierOwnershipGuard` or `PermissionsGuard` cover them).
+ *    pracownik is excluded by `@RequirePermission` on every CRUD endpoint per
  *    docs/03-roles.md#pracownik (claims-only role).
  *  - opiekun → must own the targeted carrier; otherwise 403
  *
@@ -65,8 +68,8 @@ export class OpiekunOwnershipGuard implements CanActivate {
     }
 
     // admin bypass — global access per docs/03-roles.md. pracownik does NOT
-    // bypass: it is excluded from carrier/vehicle/driver/trailer CRUD at the
-    // @Roles level (docs/03-roles.md#pracownik), so it should never reach
+    // bypass: it is excluded from carrier/vehicle/driver/trailer CRUD by their
+    // `@RequirePermission` (docs/03-roles.md#pracownik), so it should never reach
     // this guard via those routes; if it ever did, falling through to the
     // opiekun branch below would still deny (it has no `opiekunId` match).
     if (user.role === 'admin') return true;
@@ -87,10 +90,7 @@ export class OpiekunOwnershipGuard implements CanActivate {
       throw new NotFoundException('Zasób nie znaleziony');
     }
 
-    const carrier = await this.prisma.client.carrier.findFirst({
-      where: { id: carrierId, deletedAt: null },
-      select: { id: true, opiekunId: true },
-    });
+    const carrier = await this._findCarrier(carrierId, meta.includeArchived === true);
     if (!carrier) {
       throw new NotFoundException('Przewoźnik nie znaleziony');
     }
@@ -101,6 +101,29 @@ export class OpiekunOwnershipGuard implements CanActivate {
   }
 
   // ── helpers ──────────────────────────────────────────────
+
+  /**
+   * The carrier's owner. Live carriers only by default; with
+   * `includeArchived` (docs/39 §4.6 — restore and the archived card) an
+   * archived (soft-deleted) carrier too, through the extension's escape hatch,
+   * so its own opiekun is not answered 404.
+   */
+  private async _findCarrier(
+    carrierId: string,
+    includeArchived: boolean,
+  ): Promise<{ id: string; opiekunId: string | null } | null> {
+    if (!includeArchived) {
+      return this.prisma.client.carrier.findFirst({
+        where: { id: carrierId, deletedAt: null },
+        select: { id: true, opiekunId: true },
+      });
+    }
+    return this.prisma.client.carrier.findFirst({
+      where: { id: carrierId },
+      select: { id: true, opiekunId: true },
+      [INCLUDE_SOFT_DELETED]: true,
+    } as unknown as Prisma.CarrierFindFirstArgs);
+  }
 
   private _extractId(
     req: {

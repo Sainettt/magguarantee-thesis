@@ -1,0 +1,72 @@
+-- carrier_foreign_registry — third company-registry kind `foreign` (docs/40
+-- stage 2, owner decisions 2026-11-25, variant A+). docs/12 «Carrier» /
+-- «CarrierAttachment» + «Миграции», docs/04 «Carrier».
+--
+-- A carrier registered outside Poland (first case: LEO-TRANS GmbH, HRB 19445,
+-- Amtsgericht Frankfurt (Oder)) proves its existence with a foreign register
+-- instead of CEIDG / KRS. The rule «exactly ONE kind per carrier + a live
+-- approved file of the category with the same name» (docs/30 §3 row 5) is
+-- unchanged — it simply gets a third kind.
+--
+-- DDL only, no data is touched:
+--   1. enum "CarrierRegistryKind"       += 'foreign' (after 'krs').
+--   2. enum "CarrierAttachmentCategory" += 'foreign' BEFORE 'other' — the DB
+--      order stays equal to schema.prisma and to shared
+--      `DOCUMENT_CATEGORIES.carrier`, which follows the DB order.
+--   3. "carriers"."registryCountry" TEXT NULL — ISO 3166-1 alpha-2, never PL;
+--      "carriers"."registryDetails" TEXT NULL — register name and number,
+--      free text 1–200. No DEFAULT: adding a nullable column without a default
+--      is metadata-only, no table rewrite.
+--
+-- NO CHECK and nothing that uses the literal 'foreign'. `ALTER TYPE … ADD
+-- VALUE` inside Postgres' implicit transaction (Prisma sends the file as one)
+-- is legal on PG >= 12 (prod / staging / dev run 16), but the new value cannot
+-- be USED in the same transaction ("unsafe use of new value"). The rule
+--   «registryCountry / registryDetails both set  ⇔  registryKind = 'foreign'»
+-- is therefore an api rule (docs/40 §4, §5 p. 3), like `registryKind` itself:
+-- Zod validates country /^[A-Z]{2}$/ ≠ PL and details 1–200; leaving
+-- `foreign` clears both columns in the same transaction. A CHECK, if ever
+-- wanted, goes into a SEPARATE later migration.
+--
+-- Hand-added objects on "carriers" / "carrier_attachments" — none reads the
+-- category or "registryKind" (no CHECK, partial index or view), so nothing
+-- else needs a change.
+--
+-- ── Rollback ────────────────────────────────────────────────────────────────
+-- * A Postgres enum value cannot be dropped in place (no DROP VALUE — the type
+--   would have to be rebuilt), so the name `foreign` is permanent. Leaving the
+--   value and the two NULL columns in the DB under the previous image is
+--   harmless.
+-- * Once a carrier has `foreign`, the previous image's Prisma client fails on
+--   that row (unknown enum value) — carrier card, list, gates. The same holds
+--   for ANY attachment row with category `foreign`, soft-deleted ones included
+--   (archive restore and «Usuń trwale» read them through
+--   [INCLUDE_SOFT_DELETED]). Before rolling the image back, no row may keep the
+--   value: move every `foreign` file to `other` (it stays visible as «Inne»)
+--   and put those carriers back to «no kind»:
+--
+--     UPDATE "carrier_attachments" SET "category" = 'other'
+--      WHERE "category" = 'foreign';
+--     UPDATE "carriers"
+--        SET "registryKind" = NULL, "registryCountry" = NULL, "registryDetails" = NULL
+--      WHERE "registryKind" = 'foreign';
+--
+--   (docs/40 §5 p. 8; record in docs/27 when it happens.)
+--
+-- ── Post-deploy check (staging, then prod) ──────────────────────────────────
+-- PD-40.1. {ceidg,krs,foreign}
+--   SELECT enum_range(NULL::"CarrierRegistryKind");
+-- PD-40.2. {insurance,license,kreptd,cabotage_de_insurance,ceidg,krs,foreign,other}
+--   SELECT enum_range(NULL::"CarrierAttachmentCategory");
+-- PD-40.3. Two nullable text columns, both empty right after the deploy (0, 0):
+--   SELECT count("registryCountry"), count("registryDetails") FROM "carriers";
+
+-- AlterEnum
+ALTER TYPE "CarrierRegistryKind" ADD VALUE IF NOT EXISTS 'foreign';
+
+-- AlterEnum
+ALTER TYPE "CarrierAttachmentCategory" ADD VALUE IF NOT EXISTS 'foreign' BEFORE 'other';
+
+-- AlterTable
+ALTER TABLE "carriers" ADD COLUMN "registryCountry" TEXT,
+ADD COLUMN "registryDetails" TEXT;

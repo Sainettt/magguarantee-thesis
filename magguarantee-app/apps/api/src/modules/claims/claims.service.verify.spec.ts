@@ -15,6 +15,7 @@ import { NotFoundException, UnprocessableEntityException } from '@nestjs/common'
 
 import type { Prisma } from '@magguarantee/database';
 import type {
+  BoardDay,
   ClaimStatus,
   KmCalcBreakdown,
   KmCalcResult,
@@ -32,6 +33,7 @@ import type { DriversRepository } from '../drivers/drivers.repository';
 import type { KmCalcService } from '../km-calc/km-calc.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { TrailersRepository } from '../trailers/trailers.repository';
+import type { VehicleDailyKmRepository } from '../vehicles/vehicle-daily-km.repository';
 import type { VehiclesRepository } from '../vehicles/vehicles.repository';
 import { ClaimsService } from './claims.service';
 import type {
@@ -40,6 +42,8 @@ import type {
   UpdateClaimData,
 } from './claims.repository';
 import type { NrZglService } from './nr-zgl.service';
+import { makeAuthUser, withoutPermission } from '../../common/testing/make-auth-user';
+import { makeWeekRow } from '../../common/testing/week-breakdown';
 
 // ─── helpers ─────────────────────────────────────────────────
 
@@ -58,14 +62,13 @@ async function withAuditContext<T>(
 }
 
 function makeAuth(role: AuthUser['role'], sub = 'u-actor'): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'actor',
     email: 'actor@example.com',
     name: 'Actor',
-    role,
     mustChangePassword: false,
-  };
+  });
 }
 
 function makeBreakdown(): KmCalcBreakdown {
@@ -74,23 +77,20 @@ function makeBreakdown(): KmCalcBreakdown {
     rawTotalDays: 20,
     kmGuaranteed: 10_800,
     ratePerKmEffective: 0.5,
+    // One row per ISO week of 01.04–20.04.2026 (W14 … W17), 540 km/day, no
+    // Saturday guarantee. Hand-rolled: 5 counted days each keeps the round 20.
     breakdown: [
-      {
-        yearMonth: '2026-04',
-        workingDays: 20,
-        kmPerDay: 540,
-        ratePerKm: 0.5,
-        // Odd-Saturday feature OFF in this fixture (no kmPerSaturday).
-        saturdaysCounted: 0,
-        kmPerSaturday: 0,
-        kmFromSaturdays: 0,
-        kmInMonth: 10_800,
-        saturdayDays: [],
-        excludedDays: [],
-      },
+      makeWeekRow('2026-W14', { periodStart: '2026-04-01' }),
+      makeWeekRow('2026-W15'),
+      makeWeekRow('2026-W16'),
+      makeWeekRow('2026-W17', { periodEnd: '2026-04-20' }),
     ],
     firstDay: null,
     lastDay: null,
+    // Settlement fields (2026-09-20): every week of this fixture has its
+    // guarantee ON, so the active day count equals the total.
+    daysActive: 20,
+    daysTotal: 20,
   };
 }
 
@@ -101,7 +101,7 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     carrierId: 'c-1',
     carrier: { id: 'c-1', login: 'pwz1', name: 'Pwz One' },
     vehicleId: 'v-1',
-    vehicle: { id: 'v-1', plateNumber: 'WX12345' },
+    vehicle: { id: 'v-1', plateNumber: 'WX12345', sideNumber: null },
     vehiclePlateSnapshot: 'WX12345',
     dateStart: new Date('2026-04-01T00:00:00.000Z'),
     dateEnd: new Date('2026-04-20T00:00:00.000Z'),
@@ -119,11 +119,15 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     statusChangedAt: new Date('2026-04-21T08:00:00.000Z'),
     decidedById: null,
     decidedBy: null,
+    // docs/42 stage 2 — the first decision stamp (null until decided).
+    decidedAt: null,
+    decidedFromAuthorization: false,
     // Unverified by default — that's the whole point of the checkpoint.
     verifiedAt: null,
     verifiedById: null,
     verifiedBy: null,
     comment: null,
+    decisionComment: null,
     orderNumber: null,
     orderDate: null,
     amountApproved: null,
@@ -158,6 +162,8 @@ function makeClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
     delegationPlannedReturnAt: null,
     delegationActualReturnAt: null,
     delegationStatus: null,
+    delegationBreakAnchorAt: null,
+    delegationBreakDeadlineAt: null,
     periodAdjustedByVerifier: false,
     autoRecalcState: 'none',
     createdAt: new Date('2026-04-21T08:00:00.000Z'),
@@ -189,6 +195,14 @@ function makeClaimsRepo(seed: ClaimRow[] = []): ClaimsRepoFake {
         const next: ClaimRow = {
           ...existing,
           ...(data.status !== undefined ? { status: data.status } : {}),
+          // docs/42 stage 2 — the decision path (flow test below) writes these.
+          ...(data.decidedById !== undefined ? { decidedById: data.decidedById } : {}),
+          ...(data.decidedAt !== undefined ? { decidedAt: data.decidedAt } : {}),
+          ...(data.decidedFromAuthorization !== undefined
+            ? { decidedFromAuthorization: data.decidedFromAuthorization }
+            : {}),
+          ...(data.orderNumber !== undefined ? { orderNumber: data.orderNumber } : {}),
+          ...(data.amountApproved !== undefined ? { amountApproved: data.amountApproved } : {}),
           ...(data.statusChangedAt !== undefined
             ? { statusChangedAt: data.statusChangedAt }
             : {}),
@@ -285,6 +299,8 @@ function makePrismaService(): PrismaService {
     user: { findFirst: jest.fn(async () => null) },
     carrier: { findFirst: jest.fn(async () => null) },
     vehicle: { findFirst: jest.fn(async () => null) },
+    delegation: { findFirst: jest.fn(async () => null) },
+    vehiclePlannerAssignment: { findMany: jest.fn(async () => []) },
     appConfig: { findMany: jest.fn(async () => []) },
     claim: { update: jest.fn(), findFirst: jest.fn() },
     claimSequence: { upsert: jest.fn() },
@@ -327,6 +343,7 @@ function makeService(
   prisma: PrismaService,
   mail?: MailFake,
   config?: { get: jest.Mock },
+  dailyKm?: VehicleDailyKmRepository,
 ): { svc: ClaimsService; audit: { log: jest.Mock } } {
   const noop = {} as unknown;
   const audit = { log: jest.fn(async () => undefined) };
@@ -345,8 +362,21 @@ function makeService(
       import('../../config/env.schema').Env,
       true
     >,
+    dailyKm,
   );
   return { svc, audit };
+}
+
+/** Daily-km repo fake exposing only the board read a mixed period needs. */
+function makeBoardRepo(board: BoardDay[]): {
+  repo: VehicleDailyKmRepository;
+  boardSpy: jest.Mock;
+} {
+  const boardSpy = jest.fn(async () => board);
+  return {
+    repo: { listBoardDays: boardSpy } as unknown as VehicleDailyKmRepository,
+    boardSpy,
+  };
 }
 
 /** Waits a microtask turn so the fire-and-log email `void` promise settles. */
@@ -631,6 +661,11 @@ describe('ClaimsService.verifyClaim — Approver authorization gate arming', () 
     expect(props.nrZgl).toBe(seeded.nrZgl);
     expect(props.doplata).toBe('1400.00');
     expect(props.prog).toBe('500.00');
+    // UWAGI #2 — the only employee claim page is the list; `?nrZgl=` opens
+    // the ClaimModal. `/employee/claims/{nrZgl}` does not exist.
+    expect(props.deeplink).toBe(
+      'http://localhost:3000/employee/claims?nrZgl=GWA%2F001%2F04%2F26',
+    );
     // DTO surfaces the gate + new status for the web.
     expect(out.approverGateRequired).toBe(true);
     expect(out.approverGateNotifiedAt).toBe(NOW.toISOString());
@@ -679,6 +714,121 @@ describe('ClaimsService.verifyClaim — Approver authorization gate arming', () 
     const [, , replyTo] = mail.enqueueApproverConfirmationRequest.mock.calls[0]!;
     expect(replyTo).toBeNull();
   });
+
+  it('7d. Approver deeplink tolerates a trailing slash on APP_URL and URL-encodes the nrZgl (UWAGI #2)', async () => {
+    const seeded = makeClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const km = makeKmCalcService();
+    const prisma = makePrismaService();
+    const mail = makeMailFake();
+    const config = makeConfigFake();
+    config.get.mockImplementation((key: string) => {
+      if (key === 'APP_URL') return 'https://gwarancje.example.com/';
+      if (key === 'APPROVER_EMAIL') return 'approver@example.com';
+      return undefined;
+    });
+    const { svc } = makeService(repoFake, km.svc, prisma, mail, config);
+
+    await svc.verifyClaim(makeAuth('pracownik'), seeded.nrZgl, {});
+    await flushMicrotasks();
+
+    expect(mail.enqueueApproverConfirmationRequest).toHaveBeenCalledTimes(1);
+    const [, props] = mail.enqueueApproverConfirmationRequest.mock.calls[0]!;
+    expect(props.deeplink).toBe(
+      'https://gwarancje.example.com/employee/claims?nrZgl=GWA%2F001%2F04%2F26',
+    );
+  });
+
+  it.each<{
+    label: string;
+    dates: Pick<
+      ClaimRow,
+      | 'delegationDepartureAt'
+      | 'delegationActualDepartureAt'
+      | 'delegationPlannedReturnAt'
+      | 'delegationActualReturnAt'
+    >;
+    expected: {
+      odjazdPlan: string;
+      odjazdFakt: string | null;
+      zjazdPlan: string | null;
+      zjazdFakt: string | null;
+    };
+  }>([
+    {
+      // 00:30 CET on 15.01 — the raw UTC date part is still 14.01.
+      label: 'CET',
+      dates: {
+        delegationDepartureAt: new Date('2026-01-14T23:30:00.000Z'),
+        // Warsaw wall-clock labelled UTC (docs/19 #16): the raw date part IS
+        // the business date, so the fix must not shift these. 23:30 on 29.01
+        // stays 29.01 (the #26 convention); `plannedReturnAt` is date-only.
+        delegationActualDepartureAt: new Date('2026-01-15T00:15:00.000Z'),
+        delegationPlannedReturnAt: new Date('2026-01-30T00:00:00.000Z'),
+        delegationActualReturnAt: new Date('2026-01-29T23:30:00.000Z'),
+      },
+      expected: {
+        odjazdPlan: '2026-01-15',
+        odjazdFakt: '2026-01-15',
+        zjazdPlan: '2026-01-30',
+        zjazdFakt: '2026-01-29',
+      },
+    },
+    {
+      // 00:30 CEST on 15.07 — the raw UTC date part is still 14.07.
+      label: 'CEST',
+      dates: {
+        delegationDepartureAt: new Date('2026-07-14T22:30:00.000Z'),
+        delegationActualDepartureAt: null,
+        delegationPlannedReturnAt: null,
+        delegationActualReturnAt: null,
+      },
+      expected: {
+        odjazdPlan: '2026-07-15',
+        odjazdFakt: null,
+        zjazdPlan: null,
+        zjazdFakt: null,
+      },
+    },
+    {
+      // Control: 12:00 CEST — the UTC date already equals the Warsaw date.
+      label: 'control, UTC date = Warsaw date',
+      dates: {
+        delegationDepartureAt: new Date('2026-07-15T10:00:00.000Z'),
+        delegationActualDepartureAt: null,
+        delegationPlannedReturnAt: null,
+        delegationActualReturnAt: null,
+      },
+      expected: {
+        odjazdPlan: '2026-07-15',
+        odjazdFakt: null,
+        zjazdPlan: null,
+        zjazdFakt: null,
+      },
+    },
+  ])(
+    '7e. odjazdPlan is the Warsaw date of the true-UTC departureAt, the other three dates keep their raw ISO slice — $label (UWAGI #28)',
+    async ({ dates, expected }) => {
+      const seeded = makeClaim({ ...dates });
+      const repoFake = makeClaimsRepo([seeded]);
+      const km = makeKmCalcService();
+      const prisma = makePrismaService();
+      const mail = makeMailFake();
+      const { svc } = makeService(repoFake, km.svc, prisma, mail, makeConfigFake());
+
+      await svc.verifyClaim(makeAuth('pracownik'), seeded.nrZgl, {});
+      await flushMicrotasks();
+
+      expect(mail.enqueueApproverConfirmationRequest).toHaveBeenCalledTimes(1);
+      const [, props] = mail.enqueueApproverConfirmationRequest.mock.calls[0]!;
+      expect({
+        odjazdPlan: props.odjazdPlan,
+        odjazdFakt: props.odjazdFakt,
+        zjazdPlan: props.zjazdPlan,
+        zjazdFakt: props.zjazdFakt,
+      }).toEqual(expected);
+    },
+  );
 
   it('8. re-save when ALREADY notified at the SAME amount does NOT resend (amount-aware dedup)', async () => {
     const seeded = makeClaim({
@@ -932,8 +1082,9 @@ describe('ClaimsService.verifyClaim — in-transit gate', () => {
 // docs/03-roles.md: `admin` is the superset of `pracownik`. The checkpoint is
 // open to BOTH in `NA_WERYFIKACJI`, and to `admin` ONLY in the pending
 // `OCZEKUJE_NA_AUTORYZACJE` window. The split is STATUS-dependent, so it lives
-// in the service — `@Roles('admin','pracownik')` on the controller stays the
-// coarse gate (docs/15-auth-strategy.md §Roles).
+// in the service (`can(user, 'claims.verify_pending_authorization')`) —
+// `@RequirePermission('claims.verify')` on the controller stays the coarse gate
+// (docs/15-auth-strategy.md §Roles & Guards).
 
 describe('ClaimsService.verifyClaim — status × role matrix', () => {
   beforeAll(() => {
@@ -1097,6 +1248,33 @@ describe('ClaimsService.verifyClaim — status × role matrix', () => {
     expect(roleBody.code).toBe('CLAIM_VERIFY_ADMIN_ONLY');
     expect(roleBody.message).not.toBe(statusBody.message);
   });
+
+  it('17a. the capability decides, not the role: admin WITHOUT claims.verify_pending_authorization × OCZEKUJE → same 422, no writes', async () => {
+    const seeded = makePendingClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const km = makeKmCalcService();
+    const prisma = makePrismaService();
+    const { svc } = makeService(repoFake, km.svc, prisma);
+    const admin = withoutPermission(
+      makeAuth('admin', 'u-admin'),
+      'claims.verify_pending_authorization',
+    );
+
+    try {
+      await svc.verifyClaim(admin, seeded.nrZgl, { mileage: 7_000 });
+      throw new Error('expected verifyClaim to throw');
+    } catch (err) {
+      expect(err).toBeInstanceOf(UnprocessableEntityException);
+      const body = (err as UnprocessableEntityException).getResponse() as {
+        code?: string;
+        extensions?: { code?: string };
+      };
+      expect(body.code).toBe('CLAIM_VERIFY_ADMIN_ONLY');
+      expect(body.extensions?.code).toBe('CLAIM_VERIFY_ADMIN_ONLY');
+    }
+    expect(km.calls).toHaveLength(0);
+    expect(repoFake.updateWithinCalls).toHaveLength(0);
+  });
 });
 
 // ─── Threshold-driven status auto-transition (the ONLY authorization path) ───
@@ -1198,6 +1376,9 @@ describe('ClaimsService.verifyClaim — threshold status auto-transition', () =>
     expect(patch.status).toBe('NA_WERYFIKACJI');
     expect(patch.statusChangedAt).toEqual(NOW);
     expect(patch.decidedById).toBeUndefined();
+    // docs/42 stage 2 — the roll-back is not a decision.
+    expect(patch).not.toHaveProperty('decidedAt');
+    expect(patch).not.toHaveProperty('decidedFromAuthorization');
     expect(out.status).toBe('NA_WERYFIKACJI');
     expect(out.approverGateRequired).toBe(false);
     // No email for an under-threshold save.
@@ -1245,5 +1426,367 @@ describe('ClaimsService.verifyClaim — threshold status auto-transition', () =>
     expect(patch.status).toBeUndefined();
     expect(out.status).toBe('OCZEKUJE_NA_AUTORYZACJE');
     expect(patch.verifiedAt).toEqual(NOW);
+  });
+});
+
+// ── Limits freeze on the verifier recalc (feature «wyłączane limity») ──
+
+describe('ClaimsService.verifyClaim — `_recalcClaim` limits snapshot', () => {
+  beforeAll(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  it('a verifier correction re-prices with the SUBMITTED limits, not the edited ones', async () => {
+    const seeded = makeClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const km = makeKmCalcService();
+    const { svc } = makeService(repoFake, km.svc, makePrismaService());
+
+    await withAuditContext(() =>
+      svc.verifyClaim(makeAuth('pracownik'), seeded.nrZgl, { mileage: 7_000 }),
+    );
+
+    expect(km.calls).toHaveLength(1);
+    const input = km.calls[0]!.input as {
+      limitsSnapshot?: Record<string, unknown>;
+    };
+    // `makeBreakdown()` carries W14 … W17 of 2026 @ 540 km/day, 0.5 EUR/km.
+    const week = { kmPerDay: 540, ratePerKm: 0.5, kmPerSaturday: 0 };
+    expect(input.limitsSnapshot).toEqual({
+      '2026-W14': week,
+      '2026-W15': week,
+      '2026-W16': week,
+      '2026-W17': week,
+    });
+  });
+
+});
+
+// ── Mixed period settled on the daily-km board (docs/20 §0⁵) ─────────
+
+describe('ClaimsService.verifyClaim — mixed period settled on the board', () => {
+  beforeAll(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  // The spec example per ISO week: 21.08–18.09.2025. W34 (from Thu 21.08) and
+  // W35 switched off — the 7 counted August days; W36, W37 and W38 (to Thu
+  // 18.09) on — 14 × 540 = 7560 km @ 0.50 €/km. drivenDays 21 ⇒ Approver
+  // threshold 500 €.
+  const MIXED_WEEKS = [
+    makeWeekRow('2025-W34', { periodStart: '2025-08-21', workingDays: 2, kmPerDay: 0 }),
+    makeWeekRow('2025-W35', { kmPerDay: 0 }),
+    makeWeekRow('2025-W36'),
+    makeWeekRow('2025-W37'),
+    makeWeekRow('2025-W38', { periodEnd: '2025-09-18', workingDays: 4 }),
+  ];
+  const MIXED_CALC: Partial<KmCalcResult> = {
+    totalDays: 21,
+    rawTotalDays: 21,
+    kmGuaranteed: 7_560,
+    ratePerKmEffective: 0.5,
+    breakdown: MIXED_WEEKS,
+  };
+
+  /** A wniosek last priced as a mixed period (board still empty at submit). */
+  function mixedClaim(overrides: Partial<ClaimRow> = {}): ClaimRow {
+    return makeClaim({
+      dateStart: new Date('2025-08-21T00:00:00.000Z'),
+      dateEnd: new Date('2025-09-18T00:00:00.000Z'),
+      drivenDays: 21,
+      mileage: 6_000,
+      kmGuaranteed: 7_560,
+      kmDifference: 7_560,
+      paymentEur: 3_780,
+      hoursAdjustedValue: 4,
+      breakdown: {
+        totalDays: 21,
+        rawTotalDays: 21,
+        kmGuaranteed: 7_560,
+        ratePerKmEffective: 0.5,
+        breakdown: MIXED_WEEKS,
+        firstDay: null,
+        lastDay: null,
+        daysActive: 14,
+        daysTotal: 21,
+        mileageEffective: 0,
+        mileageSource: 'board',
+      },
+      ...overrides,
+    });
+  }
+
+  /** Every September day 01..18: `km` on the 1st, the rest idle, minus `missing`. */
+  function septemberBoard(km: number, missing: readonly string[] = []): BoardDay[] {
+    const rows: BoardDay[] = [];
+    for (let d = 1; d <= 18; d += 1) {
+      const date = `2025-09-${d < 10 ? `0${d}` : d}`;
+      if (missing.includes(date)) continue;
+      rows.push(
+        d === 1 ? { date, state: 'drove', km } : { date, state: 'idle', km: null },
+      );
+    }
+    return rows;
+  }
+
+  it('an EMPTY body still re-prices (forced) with the stored inputs, incl. the applied korekta', async () => {
+    const seeded = mixedClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const km = makeKmCalcService(MIXED_CALC);
+    const board = makeBoardRepo(septemberBoard(7_400));
+    const { svc } = makeService(
+      repoFake,
+      km.svc,
+      makePrismaService(),
+      undefined,
+      undefined,
+      board.repo,
+    );
+
+    await withAuditContext(() =>
+      svc.verifyClaim(makeAuth('pracownik'), seeded.nrZgl, {}),
+    );
+
+    expect(km.calls).toHaveLength(1);
+    const input = km.calls[0]!.input as {
+      dateStart: string;
+      dateEnd: string;
+      hoursAdjusted: number;
+      limitsSnapshot?: Record<string, unknown>;
+    };
+    expect(input.dateStart).toBe('2025-08-21');
+    expect(input.dateEnd).toBe('2025-09-18');
+    // NOT the `?? 0` of the correction path — the forced refresh keeps 4 h.
+    expect(input.hoursAdjusted).toBe(4);
+    const off = { kmPerDay: 0, ratePerKm: 0.5, kmPerSaturday: 0 };
+    const on = { kmPerDay: 540, ratePerKm: 0.5, kmPerSaturday: 0 };
+    expect(input.limitsSnapshot).toEqual({
+      '2025-W34': off,
+      '2025-W35': off,
+      '2025-W36': on,
+      '2025-W37': on,
+      '2025-W38': on,
+    });
+    expect(board.boardSpy).toHaveBeenCalledWith(
+      'v-1',
+      new Date('2025-08-21T00:00:00.000Z'),
+      new Date('2025-09-19T00:00:00.000Z'),
+    );
+    const patch = repoFake.updateWithinCalls[0]!.data;
+    // 7_560 − 7_400 = 160 ⇒ 80 € (under the 500 € threshold).
+    expect(patch.paymentEur).toBe(80);
+    expect(patch.breakdown?.mileageSource).toBe('board');
+    expect(patch.breakdown?.mileageEffective).toBe(7_400);
+    // No correction ⇒ the korekta column itself is not rewritten.
+    expect(patch.hoursAdjustedValue).toBeUndefined();
+  });
+
+  it('C4: gaps on the board ⇒ numbers + stamp saved, but NO Approver gate, NO status move, NO email', async () => {
+    const seeded = mixedClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const mail = makeMailFake();
+    const { svc } = makeService(
+      repoFake,
+      makeKmCalcService(MIXED_CALC).svc,
+      makePrismaService(),
+      mail,
+      makeConfigFake(),
+      // 1_000 km on the board, the return day not recorded yet.
+      makeBoardRepo(septemberBoard(1_000, ['2025-09-18'])).repo,
+    );
+
+    const { result: out } = await withAuditContext(() =>
+      svc.verifyClaim(makeAuth('pracownik'), seeded.nrZgl, {}),
+    );
+    await flushMicrotasks();
+
+    const patch = repoFake.updateWithinCalls[0]!.data;
+    // Stamped — `ODRZUCONO` stays reachable.
+    expect(patch.verifiedAt).toEqual(NOW);
+    expect(patch.verifiedById).toBe('u-actor');
+    // The provisional numbers are saved: 7_560 − 1_000 = 6_560 ⇒ 3_280 € …
+    expect(patch.paymentEur).toBe(3_280);
+    // … which is over the 500 € threshold, yet nothing about the gate moves.
+    expect(patch.status).toBeUndefined();
+    expect(patch.statusChangedAt).toBeUndefined();
+    expect(patch.approverGateRequired).toBeUndefined();
+    expect(patch.approverGateNotifiedAt).toBeUndefined();
+    expect(patch.approverGateNotifiedAmount).toBeUndefined();
+    expect(patch.approverGateClearedAt).toBeUndefined();
+    expect(mail.enqueueApproverConfirmationRequest).not.toHaveBeenCalled();
+    expect(out.status).toBe('NA_WERYFIKACJI');
+  });
+
+  it('C4 (admin, OCZEKUJE): gaps ⇒ no roll-back to NA_WERYFIKACJI and the gate stays as it was', async () => {
+    const seeded = mixedClaim({
+      status: 'OCZEKUJE_NA_AUTORYZACJE' as ClaimStatus,
+      verifiedAt: new Date('2026-05-14T10:00:00.000Z'),
+      approverGateRequired: true,
+      approverGateNotifiedAt: new Date('2026-05-14T10:00:00.000Z'),
+      approverGateNotifiedAmount: 3_780,
+    });
+    const repoFake = makeClaimsRepo([seeded]);
+    const mail = makeMailFake();
+    const { svc } = makeService(
+      repoFake,
+      makeKmCalcService(MIXED_CALC).svc,
+      makePrismaService(),
+      mail,
+      makeConfigFake(),
+      // Under threshold on the board (80 €) — but a day (Mon 08.09) is still
+      // missing. (A Sunday would not do: no row on a Sunday = 0 km, docs/34 §11.)
+      makeBoardRepo(septemberBoard(7_400, ['2025-09-08'])).repo,
+    );
+
+    await withAuditContext(() =>
+      svc.verifyClaim(makeAuth('admin', 'u-admin'), seeded.nrZgl, {}),
+    );
+    await flushMicrotasks();
+
+    const patch = repoFake.updateWithinCalls[0]!.data;
+    expect(patch.paymentEur).toBe(80);
+    expect(patch.status).toBeUndefined();
+    expect(patch.approverGateRequired).toBeUndefined();
+    expect(patch.approverGateNotifiedAmount).toBeUndefined();
+    expect(mail.enqueueApproverConfirmationRequest).not.toHaveBeenCalled();
+  });
+
+  it('a complete board runs the normal gate: over threshold ⇒ OCZEKUJE + one Approver email at the board amount', async () => {
+    const seeded = mixedClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const mail = makeMailFake();
+    const { svc } = makeService(
+      repoFake,
+      makeKmCalcService(MIXED_CALC).svc,
+      makePrismaService(),
+      mail,
+      makeConfigFake(),
+      makeBoardRepo(septemberBoard(2_000)).repo,
+    );
+
+    await withAuditContext(() =>
+      svc.verifyClaim(makeAuth('pracownik'), seeded.nrZgl, {}),
+    );
+    await flushMicrotasks();
+
+    const patch = repoFake.updateWithinCalls[0]!.data;
+    // 7_560 − 2_000 = 5_560 ⇒ 2_780 € > 500 €.
+    expect(patch.paymentEur).toBe(2_780);
+    expect(patch.status).toBe('OCZEKUJE_NA_AUTORYZACJE');
+    expect(patch.approverGateRequired).toBe(true);
+    expect(patch.approverGateNotifiedAmount).toBe(2_780);
+    expect(mail.enqueueApproverConfirmationRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('a mileage correction on a mixed period is saved, but the payout follows the board', async () => {
+    const seeded = mixedClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const { svc } = makeService(
+      repoFake,
+      makeKmCalcService(MIXED_CALC).svc,
+      makePrismaService(),
+      undefined,
+      undefined,
+      makeBoardRepo(septemberBoard(7_400)).repo,
+    );
+
+    await withAuditContext(() =>
+      svc.verifyClaim(makeAuth('pracownik'), seeded.nrZgl, { mileage: 1 }),
+    );
+
+    const patch = repoFake.updateWithinCalls[0]!.data;
+    expect(patch.mileage).toBe(1);
+    expect(patch.breakdown?.mileageEffective).toBe(7_400);
+    expect(patch.kmDifference).toBe(160);
+    expect(patch.paymentEur).toBe(80);
+    // Day counters keep their meaning (the 7 days of W34–W35 are not active).
+    expect(patch.breakdown?.daysActive).toBe(14);
+    expect(patch.breakdown?.daysTotal).toBe(21);
+  });
+
+  it('an all-active wniosek with an empty body still skips km-calc and never reads the board', async () => {
+    const seeded = makeClaim({ paymentEur: 300 });
+    const repoFake = makeClaimsRepo([seeded]);
+    const km = makeKmCalcService();
+    const board = makeBoardRepo([]);
+    const { svc } = makeService(
+      repoFake,
+      km.svc,
+      makePrismaService(),
+      undefined,
+      undefined,
+      board.repo,
+    );
+
+    await withAuditContext(() =>
+      svc.verifyClaim(makeAuth('pracownik'), seeded.nrZgl, {}),
+    );
+
+    expect(km.calls).toHaveLength(0);
+    expect(board.boardSpy).not.toHaveBeenCalled();
+  });
+});
+
+// docs/42 stage 2 (docs/14 §27.8, step 2a) — `decidedFromAuthorization` tells
+// where the wniosek was decided FROM, not where it has been: a wniosek that
+// sat in OCZEKUJE_NA_AUTORYZACJE, rolled back to NA_WERYFIKACJI on a
+// re-verification and was decided there reads `false`.
+describe('ClaimsService — OCZEKUJE → NA_WERYFIKACJI → decided (docs/42 stage 2)', () => {
+  beforeAll(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+  afterAll(() => {
+    jest.useRealTimers();
+  });
+
+  it('the decision after the roll-back stamps decidedFromAuthorization = false', async () => {
+    const seeded = makeClaim({
+      status: 'OCZEKUJE_NA_AUTORYZACJE' as ClaimStatus,
+      verifiedAt: new Date('2026-05-14T10:00:00.000Z'),
+      verifiedById: 'u-first',
+      approverGateRequired: true,
+      approverGateNotifiedAt: new Date('2026-05-14T10:00:00.000Z'),
+      approverGateNotifiedAmount: 1_400,
+    });
+    const repoFake = makeClaimsRepo([seeded]);
+    const km = makeKmCalcService({ kmGuaranteed: 8_100 });
+    const { svc } = makeService(repoFake, km.svc, makePrismaService());
+
+    const rolledBack = await svc.verifyClaim(makeAuth('admin', 'u-admin'), seeded.nrZgl, {
+      mileage: 8_000,
+    });
+    expect(rolledBack.status).toBe('NA_WERYFIKACJI');
+    expect(rolledBack.decidedAt).toBeNull();
+
+    const decided = await svc.update(makeAuth('pracownik', 'u-decider'), seeded.nrZgl, {
+      targetStatus: 'ZAAKCEPTOWANO',
+      orderNumber: 'ZL-1',
+      orderDate: '2026-05-20',
+      amountApproved: 50,
+    });
+    const patch = repoFake.updateWithinCalls[1]!.data;
+    expect(patch.decidedAt).toEqual(NOW);
+    expect(patch.decidedFromAuthorization).toBe(false);
+    expect(decided).toMatchObject({
+      status: 'ZAAKCEPTOWANO',
+      decidedAt: NOW.toISOString(),
+      decidedFromAuthorization: false,
+    });
+  });
+
+  it('verification never writes the decision stamp', async () => {
+    const seeded = makeClaim();
+    const repoFake = makeClaimsRepo([seeded]);
+    const { svc } = makeService(repoFake, makeKmCalcService().svc, makePrismaService());
+    await svc.verifyClaim(makeAuth('pracownik'), seeded.nrZgl, {});
+    const patch = repoFake.updateWithinCalls[0]!.data;
+    expect(patch).not.toHaveProperty('decidedAt');
+    expect(patch).not.toHaveProperty('decidedFromAuthorization');
   });
 });

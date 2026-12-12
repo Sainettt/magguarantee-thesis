@@ -20,11 +20,23 @@
 //
 // The server re-validates the window, the one-per-claim flag AND the ceiling on
 // every submit — nothing here is trusted.
+//
+// docs/36 decision 10 / docs/14 §19.10.3 (2026-11-18): a 422
+// `CARRIER_DATA_INCOMPLETE` («braki danych» of the carrier or of the wniosek's
+// trip) is not knowable up front (the carrier never sees the marks), so it
+// arrives only from the submit: a toast + the body gives way to a FileWarning
+// <EmptyState> that sends to the opiekun, never naming what is missing. The
+// typed text and amount are KEPT — reopening the sheet (after the opiekun
+// completed the data) shows the form with them instead of a fresh draft.
+//
+// docs/42 stage 7 (docs/14 §27.13): that <EmptyState> ends with «Skontaktuj
+// się ze swoim opiekunem» — <ContactOpiekunLink> (the carrier's real opiekun)
+// is its own line under the text; the toast stays text only.
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Clock, Info, MessageSquareWarning } from 'lucide-react';
+import { Clock, FileWarning, Info, MessageSquareWarning } from 'lucide-react';
 import { useTranslations } from 'next-intl';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, type Resolver } from 'react-hook-form';
 import { toast } from 'sonner';
 import {
@@ -40,6 +52,7 @@ import {
   type SubmitReklamacjaDto,
 } from '@magguarantee/shared';
 
+import { ContactOpiekunLink } from '@/components/carrier/ContactOpiekunLink';
 import { CountdownBanner } from '@/components/carrier/CountdownBanner';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -56,6 +69,7 @@ import {
 import { Textarea } from '@/components/ui/Textarea';
 import { FormField } from '@/components/forms/Form';
 import { ApiResponseError } from '@/lib/api/client';
+import { isCarrierDataIncomplete } from '@/lib/api/problemCode';
 import { onInvalidToast } from '@/lib/forms/onInvalidToast';
 import { useSubmitReklamacja } from '@/lib/hooks/useClaims';
 
@@ -155,20 +169,39 @@ export function ReklamacjaSheet({ open, claim, onClose }: Props) {
     defaultValues: { tresc: '', kwotaReklamacji: 0 },
   });
 
-  // Reset on open with a fresh draft (and a fresh server-ceiling memory).
+  // §19.10.3 — the submit met «braki danych»: the body shows the block state.
+  const [dataBlocked, setDataBlocked] = useState(false);
+  // The wniosek whose draft survives the close after such a refusal.
+  const keepDraftFor = useRef<string | null>(null);
+
+  // Reset on open with a fresh draft (and a fresh server-ceiling memory) —
+  // unless the last submit of THIS wniosek was refused for «braki danych»:
+  // then the typed draft comes back for another try.
+  const nrZgl = claim?.nrZgl ?? null;
   useEffect(() => {
     if (open) {
-      form.reset({ tresc: '', kwotaReklamacji: 0 });
-      setServerMaxAmount(null);
+      if (keepDraftFor.current === null || keepDraftFor.current !== nrZgl) {
+        form.reset({ tresc: '', kwotaReklamacji: 0 });
+        setServerMaxAmount(null);
+      }
+      keepDraftFor.current = null;
+      setDataBlocked(false);
     }
-  }, [open, form]);
+  }, [open, form, nrZgl]);
 
   const submitM = useSubmitReklamacja({
     onSuccess: () => {
       toast.success(t('submittedToast'));
       onClose();
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      // §19.10.3 — «braki danych»: no field list, the opiekun completes them.
+      if (isCarrierDataIncomplete(err)) {
+        toast.error(t('dataIncomplete.toast'));
+        keepDraftFor.current = vars.nrZgl;
+        setDataBlocked(true);
+        return;
+      }
       const code = problemCode(err);
       // Ceiling breach — re-seed the ceiling from the server and pin the error on
       // the amount field so the hint and the message agree.
@@ -212,6 +245,8 @@ export function ReklamacjaSheet({ open, claim, onClose }: Props) {
   const submitting = submitM.isPending;
   const errs = form.formState.errors;
   const canFile = eligibility?.canFile ?? false;
+  // The form is on screen — fileable and not refused for «braki danych».
+  const showForm = canFile && !dataBlocked;
 
   // ── The ceiling hint (always visible while the form is open) ──
   // Two keys, no branching inside one interpolated string: a rejected wniosek
@@ -246,7 +281,16 @@ export function ReklamacjaSheet({ open, claim, onClose }: Props) {
               <CountdownBanner deadline={eligibility.deadlineAt} />
             )}
 
-            {canFile ? (
+            {dataBlocked && canFile ? (
+              // §19.10.3 — the window still runs (banner above); the typed
+              // draft is kept in the form state for the next opening.
+              <EmptyState
+                icon={FileWarning}
+                title={t('dataIncomplete.title')}
+                message={t('dataIncomplete.message')}
+                action={<ContactOpiekunLink />}
+              />
+            ) : canFile ? (
               <div className="space-y-4">
                 <FormField
                   label={t('fieldText')}
@@ -297,10 +341,10 @@ export function ReklamacjaSheet({ open, claim, onClose }: Props) {
               onClick={onClose}
               disabled={submitting}
             >
-              {canFile ? tCommon('cancel') : tCommon('close')}
+              {showForm ? tCommon('cancel') : tCommon('close')}
             </Button>
             {/* §6.5.13 — an impossible action is REMOVED, not disabled. */}
-            {canFile && (
+            {showForm && (
               <Button type="submit" size="sm" disabled={submitting}>
                 {submitting ? t('submitting') : t('submit')}
               </Button>

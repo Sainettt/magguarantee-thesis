@@ -7,16 +7,28 @@
  *     was null, i.e. this is the first digest to report the breach).
  *
  * Recipient resolves to the opiekun's PERSONAL User.email (not the DAF-OW@
- * group). Design: docs/22-email-design.md.
+ * group). Design: docs/22-email-design.md. Each row names the tractor with
+ * `formatVehicleLabel` («WGM1234 · 117», docs/32 / docs/22 §7.2). A vehicle
+ * whose declared wyjazd is planned after the deadline (it does not stop the
+ * counter, docs/33 §4.3) gets a second line «Zgłoszony wyjazd DD.MM — po
+ * terminie», in both sections.
  */
 import * as React from 'react';
 
+import { formatVehicleLabel } from '@magguarantee/shared';
+
+import { lateDelegationLine } from './_guarantee-late-delegation';
 import { colors, eyebrowStyle, fontFamily } from './_theme';
 import { Block, MailLayout, Paragraph } from './MailLayout';
 
 /** One vehicle row within a carrier group. */
 export interface GuaranteeOpiekunVehicleRow {
   plateNumber: string;
+  /**
+   * `Vehicle.sideNumber` (docs/32). Optional: a job queued before the field
+   * existed renders the plate alone.
+   */
+  sideNumber?: string | null;
   /** Formatted anchor date (dd.MM.yyyy). */
   anchorLabel: string;
   anchorSource: 'zjechal' | 'agreement';
@@ -24,6 +36,12 @@ export interface GuaranteeOpiekunVehicleRow {
   deadlineLabel: string;
   /** Working days left (signed; < 0 in the violations section). */
   daysLeft: number;
+  /**
+   * «DD.MM» of a declared wyjazd planned AFTER the deadline (docs/33 §4.3) —
+   * renders «Zgłoszony wyjazd DD.MM — po terminie». `null` / absent (a job
+   * queued before the field existed) → no line.
+   */
+  lateDelegationLabel?: string | null;
 }
 
 /** A carrier's grouped rows for one digest section. */
@@ -83,7 +101,7 @@ function CarrierGroup({
       </p>
       {group.rows.map((r) => (
         <p key={r.plateNumber} style={rowStyle}>
-          <span style={{ fontWeight: 'bold' }}>{r.plateNumber}</span>
+          <span style={{ fontWeight: 'bold' }}>{formatVehicleLabel(r)}</span>
           {' — '}
           {r.anchorLabel}
           {r.anchorSource === 'agreement' ? ' (objęcie gwarancją)' : ' (zjazd)'}
@@ -93,6 +111,14 @@ function CarrierGroup({
           <span style={{ color: accent, fontWeight: 'bold' }}>
             {daysLabel(r.daysLeft)}
           </span>
+          {r.lateDelegationLabel ? (
+            <>
+              <br />
+              <span style={{ color: AMBER, fontSize: 13 }}>
+                {lateDelegationLine(r.lateDelegationLabel)}
+              </span>
+            </>
+          ) : null}
         </p>
       ))}
     </>

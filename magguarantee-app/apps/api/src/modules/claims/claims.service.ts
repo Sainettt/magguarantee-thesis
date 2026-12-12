@@ -13,28 +13,51 @@ import {
 import { ConfigService } from '@nestjs/config';
 
 import type {
+  BoardDay,
+  ClaimBoardIdleDays,
+  ClaimBoardSettlement,
+  ClaimDelegationBreak,
   ClaimDto,
   ClaimFilters,
   ClaimListItem,
+  ClaimSettlement,
   ClaimStatus,
+  ClaimsSummaryDto,
   KmCalcBreakdown,
+  KmCalcResult,
+  RecalcLimitsChangedWeek,
+  RecalcLimitsFigures,
+  RecalcLimitsPreviewDto,
   PreviewClaimDto,
   PreviewClaimResponse,
   ReklamacjaEligibility,
+  SettlementBoard,
   SubmitClaimDto,
   SubmitReklamacjaDto,
   UpdateClaimDto,
   VerifyClaimDto,
+  WeekBreakdown,
+  WeekLimit,
 } from '@magguarantee/shared';
 import {
+  businessDateIso,
+  businessMonthRange,
   canSubmitByDuration,
+  CARRIER_DATA_INCOMPLETE,
+  CARRIER_DATA_INCOMPLETE_MESSAGE,
+  CLAIM_BOARD_CHANGED,
+  CLAIM_BOARD_INCOMPLETE,
   CLAIM_DATE_BEFORE_DEPARTURE,
+  CLAIM_LIMITS_REFRESH_BLOCKED,
   cooldownCheck,
   DEFAULTS as CARRIER_SUBMISSION_DEFAULTS,
   getAuthThreshold,
   getReklamacjaEligibility,
+  guaranteeDaysOf,
+  isAgreementEffective,
   isCompensationDue,
   isWithinReklamacjaCap,
+  limitsSnapshotFromBreakdown,
   REKLAMACJA_ALREADY_SUBMITTED,
   REKLAMACJA_AMOUNT_EXCEEDS_CAP,
   REKLAMACJA_CLAIM_NOT_DECIDED,
@@ -43,27 +66,44 @@ import {
   REKLAMACJA_WINDOW_EXPIRED,
   REKLAMACJA_WINDOW_HOURS,
   requiresApproverConfirmation,
+  settleClaim,
+  settlementNeedsBoard,
+  startOfBusinessDayUtc,
   startOfBusinessTodayUtc,
-  VEHICLE_NOT_GUARANTEED,
 } from '@magguarantee/shared';
 
 import { AuditContext } from '../../common/audit/audit-context';
+import { can } from '../../common/authz/can';
 import type { Env } from '../../config/env.schema';
 import { AuditWriter } from '../audit/audit.service';
+import type { AuditActor } from '../audit/audit.types';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
+import { delegationBreakFacts } from '../delegations/delegation-break';
+import {
+  CLAIM_GATE_MESSAGES,
+  firstFailingClaimGate,
+  isVehicleMiniOnAgreement,
+} from '../delegations/delegation-claim-gate';
 import {
   DelegationsRepository,
   type DelegationRow,
 } from '../delegations/delegations.repository';
+import { CarrierReadinessService } from '../carriers/carrier-readiness.service';
 import { CarriersRepository } from '../carriers/carriers.repository';
 import { DriversRepository } from '../drivers/drivers.repository';
 import { KmCalcService } from '../km-calc/km-calc.service';
 import { MailService } from '../mail/mail.service';
+import type { WniosekDecisionLabel } from '../mail/templates/_decision-copy';
 import type { Tone } from '../mail/templates/_theme';
 import { PrismaService } from '../prisma/prisma.service';
 import { TrailersRepository } from '../trailers/trailers.repository';
 import { VehicleDailyKmRepository } from '../vehicles/vehicle-daily-km.repository';
 import { VehiclesRepository } from '../vehicles/vehicles.repository';
+import {
+  idleCandidateDates,
+  summarizeBoardIdleDays,
+  weeksMissingFromSnapshot,
+} from './board-idle-days';
 import { assertLegalTransition } from './claim-state-machine';
 import {
   ClaimsRepository,
@@ -95,6 +135,30 @@ const APP_CONFIG_VEHICLE_COOLDOWN_DAYS = 'carrier_vehicle_cooldown_days';
 const DEFAULT_MAX_DAYS_AFTER_UNLOAD = 7;
 const DEFAULT_MAX_PERIOD_DAYS = 90;
 const DEFAULT_MAX_AVG_KM_PER_DAY = 2000;
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * Human fallback of `CARRIER_DATA_INCOMPLETE` on the reklamacja path — the
+ * shared `CARRIER_DATA_INCOMPLETE_MESSAGE` speaks of a wniosek. The web
+ * localises by code either way.
+ */
+const REKLAMACJA_DATA_INCOMPLETE_MESSAGE =
+  'Nie można złożyć reklamacji — dane przewoźnika są niekompletne. Skontaktuj się ze swoim opiekunem.';
+
+/**
+ * Audit actions of the delegation-driven auto-recalc. Written by the operator
+ * whose outing transition triggered it; with no operator in scope (a caller
+ * outside an audited HTTP request — a job, a script) the row is attributed to
+ * `system` and the action gets the `system.` prefix `AuditWriter` requires for
+ * that actor (2026-08-14 logging audit, item 17). See `_recalcAuditIdentity`.
+ */
+const RECALC_AUDIT_ACTIONS = {
+  applied: 'claim.autoRecalc',
+  skipped: 'claim.autoRecalcSkipped',
+} as const;
+type RecalcAuditAction =
+  (typeof RECALC_AUDIT_ACTIONS)[keyof typeof RECALC_AUDIT_ACTIONS];
 
 /**
  * Statuses in which the «Zapisz weryfikację» checkpoint may be saved.
@@ -136,6 +200,17 @@ interface DelegationContext {
   declaredDepartureDay: Date;
   /** Day of the weryfikator's `actualReturnAt` — anchor for the deadline rule. */
   actualReturnDay: Date;
+}
+
+/**
+ * One vehicle's km-board rows over an inclusive, strictly valid window — what
+ * the staff `boardIdleDays` hint reads (docs/31 §5.6) and a mixed-period
+ * settlement of the same window reuses. `dateStart <= dateEnd`, `YYYY-MM-DD`.
+ */
+interface BoardWindow {
+  dateStart: string;
+  dateEnd: string;
+  rows: BoardDay[];
 }
 
 function violationsException(
@@ -202,10 +277,12 @@ export class ClaimsService {
     // other notifications.
     private readonly mailService?: MailService,
     private readonly configService?: ConfigService<Env, true>,
-    // Phase 7 REWORK (#3) — claim mileage pre-fill source. Optional ctor arg so
-    // the existing positional test fakes keep compiling; production wiring
-    // always injects it via DI (exported from VehiclesModule). When absent the
-    // prefill is skipped and the carrier-supplied mileage is used as-is.
+    // The weryfikator's daily-km board: the rows a mixed period is settled on
+    // (`_settle`, docs/20 §0⁵) and the `verifierMileage` reference sum. Optional
+    // ctor arg so the existing positional test fakes keep compiling; production
+    // wiring always injects it via DI (exported from VehiclesModule). When
+    // absent a mixed period sees an EMPTY board — every counted day is reported
+    // missing, nothing is guessed.
     private readonly dailyKm?: VehicleDailyKmRepository,
     // Phase 7 REWORK (#4) — submit derives the period/ownership from the chosen
     // outing, and the delegation `returned()` auto-recalc reads the linked
@@ -215,16 +292,22 @@ export class ClaimsService {
     @Optional()
     @Inject(forwardRef(() => DelegationsRepository))
     private readonly delegations?: DelegationsRepository,
+    // docs/36 decision 10 — the «braki danych» block of a wniosek / reklamacja
+    // (`_assertCarrierDataComplete`). Optional positional arg so the existing
+    // test fakes keep compiling; production wiring always injects it via DI
+    // (CarrierReadinessModule, not `@Optional()` — a missing provider fails
+    // the boot). When absent the block is bypassed, like `dailyKm` above.
+    private readonly readiness?: CarrierReadinessService,
   ) {}
 
   /**
-   * Resolves the effective mileage for submit / preview / recalc as
-   * `Σ VehicleDailyKm.km (state=drove)` over `[dateStart, dateEnd]` of the
-   * vehicle (Phase 7 §0″ finish, docs/20 §0″). There is NO carrier override —
-   * the carrier no longer sends `mileage`; it is ALWAYS the server-computed
-   * daily-km sum. `pracownik` revises it at verification. `dateEnd` is
-   * inclusive, so we pass `dateEnd + 1d` as the half-open upper bound to the
-   * repository.
+   * `Σ VehicleDailyKm.km (state=drove)` over `[dateStart, dateEnd]` of one
+   * vehicle — a board TOTAL. Used for the `verifierMileage` reference figure,
+   * the legacy bare-vehicle preview fallback and the (defensive) delegation
+   * auto-recalc re-prefill. It is NOT what a claim is paid on: the carrier
+   * declares `mileage`, and a mixed period is settled per day on the board by
+   * `_settle`. `dateEnd` is inclusive, so we pass `dateEnd + 1d` as the
+   * half-open upper bound to the repository.
    */
   private async _resolveMileage(
     vehicleId: string,
@@ -237,14 +320,266 @@ export class ClaimsService {
   }
 
   /**
+   * Violation text for `kmGuaranteed === 0` at submit. Three distinct causes,
+   * three distinct messages — the carrier (and the support desk reading the
+   * banner) must be able to tell an admin decision from a configuration hole:
+   *
+   *  1. the period counted no days at all (weekend/holiday-only, invalid
+   *     range) → the generic legacy wording; the duration gate already
+   *     explains the real problem right above it;
+   *  2. every ISO week of the period carries an explicit `0` → the guarantee
+   *     was deliberately switched off (feature «wyłączane limity», 2026-09-20);
+   *  3. at least one week has NO `WeeklyLimit` row → nothing is configured;
+   *     the global fallback only fires for weeks with no row, so this is an
+   *     admin task, not a carrier one.
+   *
+   * The texts speak of "this period" (`okres`), never of a month or a week,
+   * so they read the same whatever the limits unit is.
+   */
+  private async _noGuaranteeViolation(
+    settlement: ClaimSettlement,
+    dateStartIso: string,
+    dateEndIso: string,
+  ): Promise<string> {
+    if (settlement.daysTotal <= 0) {
+      return 'Brak limitu km gwarantowanych w tym okresie.';
+    }
+    if (settlement.daysActive === 0) {
+      return 'Gwarancja km jest wyłączona dla tego okresu.';
+    }
+    const configured = await this.kmCalc.hasConfiguredLimits(
+      dateStartIso,
+      dateEndIso,
+    );
+    if (!configured) {
+      return (
+        'Brak skonfigurowanych limitów km dla tego okresu. ' +
+        'Skontaktuj się z administratorem.'
+      );
+    }
+    return 'Brak limitu km gwarantowanych w tym okresie.';
+  }
+
+  // ── Settlement + breakdown assembly (single seam) ───────
+  //
+  // Every km-calc consumer in this service goes through these helpers. The
+  // payout formula lives once, in `@magguarantee/shared/domain/
+  // claim-settlement.ts`; this seam only decides whether the weryfikator's
+  // daily-km board has to be fetched for it.
+
+  /**
+   * Turn a km-calc result + the declared mileage into the settled numbers
+   * (`kmDifference` / `paymentEur` / `mileageEffective` / `mileageSource`).
+   *
+   *  - every ISO week of the period active ⇒ the board is NOT queried and the
+   *    output is bit-identical to the pre-feature `kmGuaranteed − mileage`;
+   *  - some week with `kmPerDay = 0` (docs/20 §0⁵) ⇒ the vehicle's board rows
+   *    over the period are loaded and the payout is settled on them. No vehicle
+   *    (legacy row) or no board repository ⇒ an EMPTY board: every counted day
+   *    is reported missing, nothing is guessed.
+   *
+   * `period` carries the ISO dates the calc was run for (inclusive) and the
+   * vehicle whose board applies.
+   *
+   * `preloaded` — the SAME vehicle's rows over the SAME window, already read
+   * for the staff `boardIdleDays` hint (docs/31 §5.6); a mixed period settles
+   * on them instead of reading the board a second time. Callers pass it only
+   * when vehicle and window are identical to `period`, so the rows — and the
+   * settlement — are exactly what `_loadBoard` would have produced.
+   */
+  private async _settle(
+    calc: KmCalcResult,
+    mileage: number,
+    period: { vehicleId: string | null; dateStart: string; dateEnd: string },
+    preloaded: readonly BoardDay[] | null = null,
+  ): Promise<ClaimSettlement> {
+    const board = settlementNeedsBoard(calc.breakdown)
+      ? (preloaded ??
+        (await this._loadBoard(period.vehicleId, period.dateStart, period.dateEnd)))
+      : [];
+    return settleClaim({
+      breakdown: calc.breakdown,
+      mileage,
+      kmGuaranteed: calc.kmGuaranteed,
+      ratePerKmEffective: calc.ratePerKmEffective,
+      dateStart: period.dateStart,
+      dateEnd: period.dateEnd,
+      board,
+    });
+  }
+
+  /**
+   * The vehicle's board rows over `[dateStartIso … dateEndIso]` (inclusive).
+   * `[]` — never a guess — when the vehicle is unknown, the repository is not
+   * wired, or the range does not parse.
+   */
+  private async _loadBoard(
+    vehicleId: string | null,
+    dateStartIso: string,
+    dateEndIso: string,
+  ): Promise<BoardDay[]> {
+    const from = isoDateToMidnightUtc(dateStartIso);
+    const to = isoDateToMidnightUtc(dateEndIso);
+    if (!from || !to || to.getTime() < from.getTime()) return [];
+    if (!vehicleId || !this.dailyKm) {
+      this.logger.warn({
+        msg: 'claims.settle.board_unavailable',
+        reason: vehicleId ? 'no_daily_km_repository' : 'no_vehicle',
+        dateStart: dateStartIso,
+        dateEnd: dateEndIso,
+      });
+      return [];
+    }
+    return this.dailyKm.listBoardDays(
+      vehicleId,
+      from,
+      new Date(to.getTime() + MS_PER_DAY),
+    );
+  }
+
+  /**
+   * The staff hint window (docs/31 §5.6): the vehicle's board rows over the
+   * strictly parsed, inclusive `[dateStartIso … dateEndIso]`, with the window
+   * itself. `null` — never a fake empty board — when there is no vehicle, the
+   * repository is not wired, or a date is missing / invalid / the range is
+   * inverted (the `boardSumKm` convention). The read is the one `_loadBoard`
+   * does for the same vehicle and window, so a mixed-period `_settle` reuses
+   * the rows (`preloaded`).
+   */
+  private async _loadBoardWindow(
+    vehicleId: string | null,
+    dateStartIso: string | undefined,
+    dateEndIso: string | undefined,
+  ): Promise<BoardWindow | null> {
+    if (!vehicleId || !this.dailyKm) return null;
+    const from = parseStrictIsoDate(dateStartIso);
+    const to = parseStrictIsoDate(dateEndIso);
+    if (!from || !to || to.getTime() < from.getTime()) return null;
+    const rows = await this.dailyKm.listBoardDays(
+      vehicleId,
+      from,
+      new Date(to.getTime() + MS_PER_DAY),
+    );
+    return { dateStart: toIsoDateOnly(from), dateEnd: toIsoDateOnly(to), rows };
+  }
+
+  /**
+   * `boardIdleDays` — «Przewoźnik nie jeździł N dni» (docs/31 §5.6): the
+   * window's `idle` rows that fall on a guarantee day, with the weekday count
+   * and the `× 24 h` prefill (`board-idle-days.ts`). A hint: read-only, no
+   * money, no write.
+   *
+   * Week limits = what the claim is priced with: `limitsSnapshot` (the
+   * claim's frozen breakdown weeks) per ISO week; only a week it does not
+   * carry is resolved live (`KmCalcService.resolveWeekLimits` — live
+   * `weekly_limits` + fallback, the `calc` merge). No idle candidate ⇒ no
+   * limits read at all. `null` window ⇒ `null` (unknowable, not zero).
+   */
+  private async _boardIdleDays(
+    window: BoardWindow | null,
+    limitsSnapshot: Record<string, WeekLimit> | undefined,
+  ): Promise<ClaimBoardIdleDays | null> {
+    if (window === null) return null;
+    const candidates = idleCandidateDates(
+      window.rows,
+      window.dateStart,
+      window.dateEnd,
+    );
+    if (candidates.length === 0) return summarizeBoardIdleDays([], new Map());
+    const snapshot = limitsSnapshot ?? {};
+    const missing = weeksMissingFromSnapshot(candidates, snapshot);
+    if (missing.length === 0) {
+      return summarizeBoardIdleDays(candidates, guaranteeDaysOf(candidates, snapshot));
+    }
+    const { limits, fallback } = await this.kmCalc.resolveWeekLimits(missing);
+    return summarizeBoardIdleDays(
+      candidates,
+      guaranteeDaysOf(candidates, { ...limits, ...snapshot }, fallback),
+    );
+  }
+
+  /**
+   * Was this wniosek last priced as a MIXED period (settled on the board)?
+   * Read off the persisted breakdown: the explicit `mileageSource` when present,
+   * else the week rows themselves (rows written before the field existed).
+   * A legacy / empty breakdown ⇒ `false`.
+   */
+  private _storedOnBoard(claim: ClaimRow): boolean {
+    const stored = claim.breakdown;
+    if (!stored) return false;
+    if (stored.mileageSource === 'board') return true;
+    return Array.isArray(stored.breakdown) && settlementNeedsBoard(stored.breakdown);
+  }
+
+  /**
+   * Assemble the `KmCalcBreakdown` envelope persisted on `Claim.breakdown`
+   * and returned by `/preview`. Carries the engine output plus the settlement
+   * summary (`daysActive` / `daysTotal` / `mileageEffective` /
+   * `mileageSource`). The per-week board detail is deliberately NOT persisted
+   * — the board is live data, served as `boardSettlement` on read.
+   */
+  private _buildBreakdown(
+    calc: KmCalcResult,
+    settlement: ClaimSettlement,
+  ): KmCalcBreakdown {
+    return {
+      totalDays: calc.totalDays,
+      // Pre-`hoursAdjusted` raw total — surfaced so the UI can render
+      // `<HoursReadout>` with both raw and adjusted values
+      // (docs/14-design-system.md §"Phase 3.1").
+      rawTotalDays: calc.rawTotalDays,
+      kmGuaranteed: calc.kmGuaranteed,
+      ratePerKmEffective: calc.ratePerKmEffective,
+      breakdown: calc.breakdown,
+      // Credited fraction of the period's first/last calendar day (RAW, pre
+      // `hoursAdjusted`) — so the breakdown block can show exactly how much of
+      // each boundary day was counted without re-deriving the walk.
+      firstDay: calc.firstDay,
+      lastDay: calc.lastDay,
+      // Settlement summary — `mileageSource: 'board'` ⇒ some ISO week of the
+      // period has `kmPerDay = 0` and `mileageEffective` is the board sum over
+      // the counted days of the guaranteed weeks, not the declared mileage.
+      daysActive: settlement.daysActive,
+      daysTotal: settlement.daysTotal,
+      mileageEffective: settlement.mileageEffective,
+      mileageSource: settlement.mileageSource,
+    };
+  }
+
+  /**
+   * The limits SNAPSHOT a wniosek was originally priced with, rebuilt from its
+   * persisted `Claim.breakdown`. Feeding it back into km-calc is what makes a
+   * recalc of an EXISTING wniosek immune to retroactive `PUT /limits/:isoWeek`
+   * edits (business decision 2026-09-20). Keyed `YYYY-Www` (limits per ISO
+   * week since 2026-10-29). `undefined` for legacy/empty breakdowns ⇒ the
+   * live limits are used, which is the pre-feature behaviour.
+   *
+   * Deliberately NOT used by `submit` (the snapshot is BORN there) nor by
+   * `POST /claims/:nrZgl/recalc-limits` (whose entire purpose is adopting the
+   * live limits).
+   */
+  private _limitsSnapshot(
+    claim: ClaimRow,
+  ): Record<string, WeekLimit> | undefined {
+    const snapshot = limitsSnapshotFromBreakdown(claim.breakdown);
+    return Object.keys(snapshot).length > 0 ? snapshot : undefined;
+  }
+
+  /**
    * Phase 7 §0″ — resolves the chosen outing and enforces the link invariants,
    * returning the outing row itself (so the caller can DERIVE vehicle / trailer
    * / driver / plate snapshot / mileage from it — the carrier no longer sends
    * any of those). Throws:
-   *  - 422 when the outing is missing, belongs to another carrier, or is not yet
-   *    `zjechal` (i.e. still `w_trasie`/`gotowy`/`zgloszony`/`anulowany`),
+   *  - 422 when the outing is missing or belongs to another carrier,
    *  - 409 when a wniosek already exists for the outing (defence-in-depth ahead
-   *    of the unique-FK P2002 catch in `submit`).
+   *    of the unique-FK P2002 catch in `submit`),
+   *  - 422 `CARRIER_DATA_INCOMPLETE` for «braki danych» of the carrier or of
+   *    the outing's vehicle / trailer / driver (`_assertCarrierDataComplete`,
+   *    docs/36 decision 10),
+   *  - 422 with a code for the docs/33 guarantee gates (`_assertClaimGates`:
+   *    porozumienie → GPS → 48 h),
+   *  - 422 when it is not yet `zjechal` (i.e. still
+   *    `w_trasie`/`gotowy`/`zgloszony`/`anulowany`).
    *
    * Returns the outing row plus the derived period boundaries AND the derived
    * time window (`timeFrom`/`timeTo` = wall-clock `HH:mm` of the outing's
@@ -267,36 +602,103 @@ export class ClaimsService {
     if (deleg.claimId) {
       throw new ConflictException('Na ten wyjazd już złożono wniosek.');
     }
-    // Guarantee gate (single seam — covers BOTH submit and preview). A wniosek
-    // may only be filed for a vehicle under "Porozumienie" (`agreement===true`).
-    // `false` AND `null`/missing both count as NOT guaranteed → 422 with the
-    // single stable `extensions.code` envelope (NOT the `violations[]` shape).
-    await this._assertVehicleGuaranteed(deleg);
+    // docs/36 decision 10 — «braki danych» of the carrier or of THIS trip's
+    // vehicle / trailer / driver (single seam: covers BOTH submit and
+    // preview). A carrier-data block, not a property of the outing, so it is
+    // not one of the `firstFailingClaimGate` gates and runs ahead of them.
+    await this._assertCarrierDataComplete(
+      carrierId,
+      deleg.id,
+      CARRIER_DATA_INCOMPLETE_MESSAGE,
+    );
+    // docs/33 §4.8 — the guarantee gates, in order porozumienie → GPS → 48 h
+    // (single seam: covers BOTH submit and preview), then the existing rules.
+    await this._assertClaimGates(deleg);
     return { delegation: deleg, ...this._delegationFacts(deleg) };
   }
 
   /**
-   * Guarantee gate for the claims flow. Resolves the vehicle's "Porozumienie"
-   * (`Vehicle.agreement`) using the SAME eager-relation-with-fallback pattern as
-   * `_resolveVehiclePlate`: prefer the eager `delegation.vehicle.agreement`
-   * relation; if the relation wasn't hydrated, fall back to a repository lookup
-   * by `delegation.vehicleId`. Only `agreement === true` passes — `false`,
-   * `null`, and a missing vehicle all throw a 422 carrying the stable
-   * `VEHICLE_NOT_GUARANTEED` code in the single-code `extensions` envelope.
+   * 422 `CARRIER_DATA_INCOMPLETE` (docs/36 decisions 10, 12, 16, §3.1 p. 15)
+   * when the carrier has «braki danych» — its own marks (judged now), or a
+   * mandatory company document missing now AND not complete at the trip's
+   * departure (`carrierDocsCompleteAtDeparture !== true` — «departure OR
+   * now») — or the trip `delegationId` runs with a vehicle / trailer / driver
+   * that holds marks now (inactive ones count, soft-deleted ones do not; the
+   * carrier's other records never do). `delegationId = null` (a legacy
+   * wniosek without an outing) checks the carrier only, documents «now». The
+   * rule is `CarrierReadinessService.claimDataIncomplete`'s. The carrier is
+   * told only to contact the opiekun — never which field is missing (decision 11).
+   * Same single-code `extensions` envelope as the docs/33 gates, plus the
+   * top-level `code` of the reklamacja gates for in-process readers.
+   *
+   * The claim deadline and the reklamacja 48 h window keep running while
+   * blocked (user decision 2026-11-18) — nothing here stops a clock.
    */
-  private async _assertVehicleGuaranteed(deleg: DelegationRow): Promise<void> {
-    let agreement = deleg.vehicle?.agreement;
-    if (agreement === undefined) {
-      const v = await this.vehicles.findById(deleg.vehicleId);
-      agreement = v?.agreement ?? null;
-    }
-    if (agreement !== true) {
-      throw new UnprocessableEntityException({
-        message:
-          'Ta maszyna nie jest objęta gwarancją — skontaktuj się z opiekunem.',
-        extensions: { code: VEHICLE_NOT_GUARANTEED },
-      });
-    }
+  private async _assertCarrierDataComplete(
+    carrierId: string,
+    delegationId: string | null,
+    message: string,
+  ): Promise<void> {
+    if (!this.readiness) return;
+    const incomplete = await this.readiness.claimDataIncomplete(
+      carrierId,
+      delegationId,
+    );
+    if (!incomplete) return;
+    throw new UnprocessableEntityException({
+      code: CARRIER_DATA_INCOMPLETE,
+      message,
+      extensions: { code: CARRIER_DATA_INCOMPLETE },
+    });
+  }
+
+  /**
+   * The three guarantee gates of a wniosek (docs/33 §4.5–4.8), first failure
+   * wins, each a 422 with its own stable code in the single-code `extensions`
+   * envelope (NOT the `violations[]` shape):
+   *   1. porozumienie — the vehicle was «na porozumieniu» AT DEPARTURE: the
+   *      `w_trasie` snapshot `agreementEffectiveAtDeparture`, strict like GPS
+   *      (decision 9 as amended 2026-11-18 — added after the departure does
+   *      not help, deleted after it does not hurt); a trip without a snapshot
+   *      (`null`, pre-release, backfill unknown) falls back to «now» (shared
+   *      `isAgreementEffective`: flag + approved live scan) →
+   *      `VEHICLE_NOT_GUARANTEED`;
+   *   2. GPS — the `w_trasie` snapshot `gpsDeviceNumberAtDeparture` (device
+   *      only, never `isGpsEffective` — decision 24) →
+   *      `DELEGATION_NO_GPS_AT_DEPARTURE`;
+   *   3. 48 h — the creation snapshot `lateNotice` → `DELEGATION_LATE_NOTICE`.
+   * The order and the snapshot-or-now rule live in `firstFailingClaimGate`
+   * (delegations module), which the carrier picker's `claimIneligibleReason`
+   * uses too.
+   */
+  private async _assertClaimGates(deleg: DelegationRow): Promise<void> {
+    const failed = firstFailingClaimGate({
+      agreementEffectiveAtDeparture: deleg.agreementEffectiveAtDeparture,
+      agreementEffectiveNow: await this._isVehicleOnAgreement(deleg),
+      gpsDeviceNumberAtDeparture: deleg.gpsDeviceNumberAtDeparture,
+      lateNotice: deleg.lateNotice,
+    });
+    if (failed === null) return;
+    throw new UnprocessableEntityException({
+      message: CLAIM_GATE_MESSAGES[failed],
+      extensions: { code: failed },
+    });
+  }
+
+  /**
+   * «Na porozumieniu» NOW — the porozumienie gate's fallback for a trip
+   * without a departure snapshot (`firstFailingClaimGate` ignores it
+   * otherwise). Prefers the eager vehicle mini of the delegation row (flag +
+   * live scans; pure, no IO); if the relation was not hydrated, falls back to
+   * the vehicle repository (its row carries the live attachments) — the
+   * eager-relation-with-fallback pattern of `_resolveVehiclePlate`. A missing
+   * vehicle is not guaranteed.
+   */
+  private async _isVehicleOnAgreement(deleg: DelegationRow): Promise<boolean> {
+    if (deleg.vehicle) return isVehicleMiniOnAgreement(deleg.vehicle);
+    const v = await this.vehicles.findById(deleg.vehicleId);
+    if (!v) return false;
+    return isAgreementEffective({ agreement: v.agreement, attachments: v.attachments });
   }
 
   /**
@@ -310,11 +712,13 @@ export class ClaimsService {
    *   - the STATUS gate — only `zjechal` may back a wniosek (unchanged: the
    *     trip must be over before money is claimed for it);
    *   - `declaredDepartureDay` — the day the carrier said it would leave, i.e.
-   *     the FLOOR for the carrier-declared `dateStart`;
+   *     the FLOOR for the carrier-declared `dateStart`. `departureAt` is a TRUE
+   *     UTC instant, so this is its WARSAW day (docs/19 #16, UWAGI #29);
    *   - `actualReturnDay` — the weryfikator's recorded return, i.e. the anchor
    *     for the submission DEADLINE. Deliberately NOT the carrier's `dateEnd`:
    *     that one is carrier-typed, so anchoring the deadline on it would let a
-   *     late carrier type a fresher date and walk past the cut-off.
+   *     late carrier type a fresher date and walk past the cut-off. Raw UTC day:
+   *     `actualReturnAt` is wall-clock labelled UTC, `plannedReturnAt` date-only.
    *
    * The `?? departureAt` / `?? plannedReturnAt` fallbacks are defensive (a
    * `zjechal` outing always carries both actual datetimes) — they keep a
@@ -330,7 +734,7 @@ export class ClaimsService {
       );
     }
     return {
-      declaredDepartureDay: startOfUtcDay(deleg.departureAt),
+      declaredDepartureDay: startOfBusinessDayUtc(deleg.departureAt),
       actualReturnDay: startOfUtcDay(
         deleg.actualReturnAt ?? deleg.plannedReturnAt,
       ),
@@ -371,7 +775,8 @@ export class ClaimsService {
   // ── Submit ──────────────────────────────────────────────
 
   async submit(user: AuthUser, dto: SubmitClaimDto): Promise<ClaimDto> {
-    // carrier-only path, see @Roles on POST /claims
+    // carrier-only path: the route needs `claims.submit` (przewoznik only); the
+    // carrier itself comes from `_requireCarrierProfile` (scope, see there).
     const carrier = await this._requireCarrierProfile(user);
 
     // REWORK 2026-07-30 — the outing supplies the IDENTITY (vehicle, trailer,
@@ -518,8 +923,20 @@ export class ClaimsService {
       tier2.push(duration.message);
     }
 
+    // Settlement pass — a period with a switched-off week is settled on the
+    // outing vehicle's daily-km board (docs/20 §0⁵), whatever it holds right
+    // now; a day the weryfikator has not recorded yet (typically the return
+    // day) simply counts 0 km here and blocks the ACCEPT later, not the submit.
+    const settlement = await this._settle(calc, mileage, {
+      vehicleId,
+      dateStart: dateStartIso,
+      dateEnd: dateEndIso,
+    });
+
     if (calc.kmGuaranteed === 0) {
-      tier2.push('Brak limitu km gwarantowanych w tym okresie.');
+      tier2.push(
+        await this._noGuaranteeViolation(settlement, dateStartIso, dateEndIso),
+      );
     }
     // Sanity: average km/day. Trucks legitimately do up to ~1500 km/day in
     // 2-driver continuous operation; anything past that is almost always a
@@ -535,17 +952,19 @@ export class ClaimsService {
       }
     }
 
-    const kmDifference = calc.kmGuaranteed - mileage;
-    const paymentEur =
-      kmDifference > 0
-        ? round2(kmDifference * calc.ratePerKmEffective)
-        : 0;
+    const { kmDifference, paymentEur } = settlement;
     if (paymentEur === 0 && tier2.length === 0) {
       // Only surface "no underrun" if everything else is sane — otherwise
       // the user fixes the upstream issue first and this often resolves.
+      // A mixed period was NOT priced on the carrier's number, so quoting it
+      // (or the board figure next to it) would compare two unrelated sums —
+      // the sentence states the outcome without numbers from the board.
       tier2.push(
-        `Km zrealizowane (${mileage}) są równe lub wyższe niż km ` +
-          `gwarantowane (${calc.kmGuaranteed}). Brak podstaw do dopłaty.`,
+        settlement.mileageSource === 'board'
+          ? `W tygodniach objętych gwarancją przebieg jest równy lub wyższy ` +
+              `niż km gwarantowane (${calc.kmGuaranteed}). Brak podstaw do dopłaty.`
+          : `Km zrealizowane (${mileage}) są równe lub wyższe niż km ` +
+              `gwarantowane (${calc.kmGuaranteed}). Brak podstaw do dopłaty.`,
       );
     }
 
@@ -555,18 +974,7 @@ export class ClaimsService {
     // `rawTotalDays` is the pre-`hoursAdjusted` total — persisted alongside
     // `totalDays` so the carrier/verifier UI can render `<HoursReadout>` with
     // both raw and adjusted hours per docs/14-design-system.md §"Phase 3.1".
-    const breakdown: KmCalcBreakdown = {
-      totalDays: calc.totalDays,
-      rawTotalDays: calc.rawTotalDays,
-      kmGuaranteed: calc.kmGuaranteed,
-      ratePerKmEffective: calc.ratePerKmEffective,
-      breakdown: calc.breakdown,
-      // Credited fraction of the period's first/last calendar day (RAW, pre
-      // `hoursAdjusted`) — surfaced so the "Miesiąc" block can show exactly how
-      // much of each boundary day was counted without re-deriving the walk.
-      firstDay: calc.firstDay,
-      lastDay: calc.lastDay,
-    };
+    const breakdown: KmCalcBreakdown = this._buildBreakdown(calc, settlement);
 
     // `dateStart` / `dateEnd` were already parsed to UTC midnight at the top
     // of submit() for the violation checks; reuse them for the insert.
@@ -754,10 +1162,9 @@ export class ClaimsService {
       // Audit row is written regardless (the recalc trigger fired); the
       // `before`/`after` snapshot reflects whether the state column moved.
       await this.auditWriter.log({
-        action: 'claim.autoRecalcSkipped',
+        ...this._recalcAuditIdentity(RECALC_AUDIT_ACTIONS.skipped),
         targetType: 'Claim',
         targetKey: claim.nrZgl,
-        actor: AuditContext.current()?.actor ?? 'system',
         before: {
           reason: this._skipReason(claim),
           status: claim.status,
@@ -769,6 +1176,24 @@ export class ClaimsService {
     }
 
     await this._applyDelegationRecalc(claim, actualReturnAt);
+  }
+
+  /**
+   * `action` + `actor` for an auto-recalc audit row. Inside an audited request
+   * (`markReturned` / `markInTransit`) the operator who moved the outing is the
+   * actor and the action is unchanged. Outside one there is no person to
+   * attribute it to: the row goes to `system` under `system.<action>` — the
+   * old `?? 'system'` fallback kept the bare action, which `AuditWriter`
+   * rejects for a system actor, so the recalc (and its transaction) would
+   * have thrown.
+   */
+  private _recalcAuditIdentity(action: RecalcAuditAction): {
+    action: string;
+    actor: AuditActor;
+  } {
+    const actor = AuditContext.current()?.actor;
+    if (actor && actor !== 'system') return { action, actor };
+    return { action: `system.${action}`, actor: 'system' };
   }
 
   /** Human-readable skip reason for the `autoRecalcSkipped` audit row. */
@@ -797,12 +1222,11 @@ export class ClaimsService {
     const dateStart = startOfUtcDay(claim.dateStart);
     const dateEnd = startOfUtcDay(actualReturnAt);
 
-    // Re-prefill mileage via the SAME `_resolveMileage` (the daily-km sum over
-    // the NEW period) UNLESS a human has since changed it. The carrier no longer
-    // overrides at submit (mileage is always the daily-km sum), so the only way
-    // `mileage` can diverge from the immutable `origMileage` snapshot is a
-    // VERIFIER edit — and a human-corrected mileage must not be silently
-    // re-prefilled. `origMileage === mileage` ⇒ untouched ⇒ safe to re-prefill.
+    // Re-prefill mileage via `_resolveMileage` (the daily-km sum over the NEW
+    // period) UNLESS a human has since changed it: `origMileage === mileage` ⇒
+    // the declared figure is untouched ⇒ re-prefill; any divergence is a
+    // VERIFIER edit and must not be silently overwritten. (Defensive path — see
+    // the TODO above; unreachable while a wniosek needs a `zjechal` outing.)
     const mileageWasHumanEdited =
       claim.origMileage !== null && claim.origMileage !== claim.mileage;
     const mileage =
@@ -811,6 +1235,10 @@ export class ClaimsService {
         : await this._resolveMileage(claim.vehicleId, dateStart, dateEnd);
 
     // Re-run km-calc via the SAME `KmCalcService` (preview == submit == recalc).
+    // `limitsSnapshot` freezes the limits the wniosek was priced with: an
+    // outing-driven period shift must not also adopt retroactively edited
+    // limits (the explicit `POST /claims/:nrZgl/recalc-limits` does that).
+    // Weeks the shift moved INTO are not in the snapshot and are priced live.
     const calc = await this.kmCalc.calc({
       dateStart: toIsoDateOnly(dateStart),
       dateEnd: toIsoDateOnly(dateEnd),
@@ -818,25 +1246,18 @@ export class ClaimsService {
       timeTo: claim.timeTo,
       // `hoursAdjustedValue` drives km-calc; preserve the currently-applied one.
       hoursAdjusted: claim.hoursAdjustedValue ?? 0,
+      limitsSnapshot: this._limitsSnapshot(claim),
     });
 
-    const kmDifference = calc.kmGuaranteed - mileage;
-    const paymentEur =
-      kmDifference > 0 ? round2(kmDifference * calc.ratePerKmEffective) : 0;
+    const settlement = await this._settle(calc, mileage, {
+      vehicleId: claim.vehicleId,
+      dateStart: toIsoDateOnly(dateStart),
+      dateEnd: toIsoDateOnly(dateEnd),
+    });
+    const { kmDifference, paymentEur } = settlement;
     const kmPerDay =
       calc.totalDays > 0 ? round2(mileage / calc.totalDays) : 0;
-    const breakdown: KmCalcBreakdown = {
-      totalDays: calc.totalDays,
-      rawTotalDays: calc.rawTotalDays,
-      kmGuaranteed: calc.kmGuaranteed,
-      ratePerKmEffective: calc.ratePerKmEffective,
-      breakdown: calc.breakdown,
-      // Credited fraction of the period's first/last calendar day (RAW, pre
-      // `hoursAdjusted`) — surfaced so the "Miesiąc" block can show exactly how
-      // much of each boundary day was counted without re-deriving the walk.
-      firstDay: calc.firstDay,
-      lastDay: calc.lastDay,
-    };
+    const breakdown: KmCalcBreakdown = this._buildBreakdown(calc, settlement);
 
     const recalcPatch: UpdateClaimData = {
       // dateStart is unchanged (departure day); only dateEnd shifts.
@@ -862,10 +1283,9 @@ export class ClaimsService {
     const updated = await this.claims.update(claim.id, recalcPatch);
 
     await this.auditWriter.log({
-      action: 'claim.autoRecalc',
+      ...this._recalcAuditIdentity(RECALC_AUDIT_ACTIONS.applied),
       targetType: 'Claim',
       targetKey: claim.nrZgl,
-      actor: AuditContext.current()?.actor ?? 'system',
       before,
       after: this._snapshotForAudit(updated),
     });
@@ -915,10 +1335,9 @@ export class ClaimsService {
         await this.claims.update(claim.id, { autoRecalcState: 'skipped' });
       }
       await this.auditWriter.log({
-        action: 'claim.autoRecalcSkipped',
+        ...this._recalcAuditIdentity(RECALC_AUDIT_ACTIONS.skipped),
         targetType: 'Claim',
         targetKey: claim.nrZgl,
-        actor: AuditContext.current()?.actor ?? 'system',
         before: {
           reason: this._skipReason(claim),
           status: claim.status,
@@ -962,30 +1381,24 @@ export class ClaimsService {
         : await this._resolveMileage(claim.vehicleId, dateStart, dateEnd);
 
     // Re-run km-calc via the SAME `KmCalcService` (preview == submit == recalc).
+    // Same limits-freeze contract as the return-side recalc above.
     const calc = await this.kmCalc.calc({
       dateStart: toIsoDateOnly(dateStart),
       dateEnd: toIsoDateOnly(dateEnd),
       timeFrom: claim.timeFrom,
       timeTo: claim.timeTo,
       hoursAdjusted: claim.hoursAdjustedValue ?? 0,
+      limitsSnapshot: this._limitsSnapshot(claim),
     });
 
-    const kmDifference = calc.kmGuaranteed - mileage;
-    const paymentEur =
-      kmDifference > 0 ? round2(kmDifference * calc.ratePerKmEffective) : 0;
+    const settlement = await this._settle(calc, mileage, {
+      vehicleId: claim.vehicleId,
+      dateStart: toIsoDateOnly(dateStart),
+      dateEnd: toIsoDateOnly(dateEnd),
+    });
+    const { kmDifference, paymentEur } = settlement;
     const kmPerDay = calc.totalDays > 0 ? round2(mileage / calc.totalDays) : 0;
-    const breakdown: KmCalcBreakdown = {
-      totalDays: calc.totalDays,
-      rawTotalDays: calc.rawTotalDays,
-      kmGuaranteed: calc.kmGuaranteed,
-      ratePerKmEffective: calc.ratePerKmEffective,
-      breakdown: calc.breakdown,
-      // Credited fraction of the period's first/last calendar day (RAW, pre
-      // `hoursAdjusted`) — surfaced so the "Miesiąc" block can show exactly how
-      // much of each boundary day was counted without re-deriving the walk.
-      firstDay: calc.firstDay,
-      lastDay: calc.lastDay,
-    };
+    const breakdown: KmCalcBreakdown = this._buildBreakdown(calc, settlement);
 
     const recalcPatch: UpdateClaimData = {
       // dateEnd is unchanged (return day); only dateStart shifts.
@@ -1009,12 +1422,230 @@ export class ClaimsService {
     const updated = await this.claims.update(claim.id, recalcPatch);
 
     await this.auditWriter.log({
-      action: 'claim.autoRecalc',
+      ...this._recalcAuditIdentity(RECALC_AUDIT_ACTIONS.applied),
       targetType: 'Claim',
       targetKey: claim.nrZgl,
-      actor: AuditContext.current()?.actor ?? 'system',
       before,
       after: this._snapshotForAudit(updated),
+    });
+  }
+
+  // ── Limits refresh (escape hatch from the limits freeze) ──
+
+  /**
+   * `POST /claims/:nrZgl/recalc-limits` — re-price a wniosek with the LIVE
+   * `weekly_limits`, deliberately ignoring the limits snapshot frozen in its
+   * `breakdown` (docs/13-api-design.md, Claims table).
+   *
+   * Why it exists: every recalc of an existing wniosek is pinned to the limits
+   * it was submitted under (`_limitsSnapshot`), so an admin who FIXES a wrongly
+   * entered limit would otherwise have no way to make already-filed wnioski
+   * pick it up. This is that way — explicit, audited, and never automatic.
+   *
+   * Roles: `admin` + `pracownik` (docs/03-roles.md — repricing a wniosek is
+   * part of «Верифицировать заявление»; `weryfikator` has no `/claims` access).
+   *
+   * Scope: `kmGuaranteed` / `kmDifference` / `paymentEur` /
+   * `ratePerKmEffective` / `breakdown` / `drivenDays` / `kmPerDay`. The period,
+   * the time window, the mileage, the `orig*` snapshots and the status are NOT
+   * touched, and NO email is sent (this is a correction of our own data, not a
+   * decision the carrier must hear about).
+   *
+   * Status gate (`_assertLimitsRefreshAllowed`) mirrors the reasons
+   * `_skipReason` lists for the delegation auto-recalc: only `NA_WERYFIKACJI`
+   * is mutable. Audit row `claim.limitsRefresh` (before/after) is written by
+   * the `@Audit` interceptor in the SAME ambient transaction as the update.
+   */
+  async refreshLimits(user: AuthUser, nrZgl: string): Promise<ClaimDto> {
+    const existing = await this._loadForLimitsRefresh(nrZgl);
+
+    AuditContext.setBefore(this._snapshotForAudit(existing));
+
+    const { patch, next } = await this._computeLimitsRefresh(existing);
+    const current = this._limitsFigures(existing);
+
+    // The MONEY moved ⇒ any «Zapisz weryfikację» stamp no longer describes the
+    // current numbers, and a dopłata that crossed the authorization threshold
+    // would otherwise reach a decision without Approver ever seeing it. Reset the
+    // checkpoint AND the gate in lockstep — exactly like the delegation-driven
+    // recalc does. An idempotent refresh (nothing changed) leaves both alone.
+    // Narrower than the `changed` flag the dry run reports: a moved
+    // `drivenDays`/`ratePerKmEffective` with identical amounts is not a reason
+    // to force re-verification.
+    if (
+      next.kmGuaranteed !== current.kmGuaranteed ||
+      next.kmDifference !== current.kmDifference ||
+      next.paymentEur !== current.paymentEur
+    ) {
+      this._resetVerificationState(patch);
+    }
+
+    const updated = await this.claims.update(existing.id, patch);
+
+    this.logger.log({
+      msg: 'claims.limitsRefresh',
+      nrZgl: updated.nrZgl,
+      actorRole: user.role,
+      paymentEurBefore: existing.paymentEur,
+      paymentEurAfter: updated.paymentEur,
+    });
+
+    return this.toDto(updated);
+  }
+
+  /**
+   * `GET /claims/:nrZgl/recalc-limits/preview` — DRY RUN of the refresh above.
+   *
+   * Why it exists: applying a refresh overwrites the wniosek's limits snapshot
+   * with a fresh `breakdown`, so it cannot be undone by re-running anything —
+   * and the confirmation dialog (docs/14 §16.6) has to show «było → станет»
+   * BEFORE that happens. The frontend cannot derive the numbers itself:
+   * `POST /claims/:nrZgl/preview` is deliberately pinned to the wniosek's
+   * frozen snapshot, and `GET /limits` is admin-only (a `pracownik` cannot
+   * read the live limits at all).
+   *
+   * Pure read: NO write, NO audit row, no transaction — hence no `@Audit()` on
+   * the route. It runs the SAME `_computeLimitsRefresh` the write path runs
+   * (one formula, no drift) and applies the SAME status gate, so a frozen
+   * wniosek is refused before the dialog opens rather than after.
+   *
+   * Besides the five money/day figures it lists the ISO weeks whose limits
+   * the refresh would change (`changedWeeks`, docs/14 §18.8) — the stored
+   * breakdown rows (the frozen snapshot) against the fresh calc, paired by
+   * `isoWeek`. `changed` stays the five-figure comparison (the contract of
+   * `RecalcLimitsPreviewSchema`), so a limit edit that moves no figure can
+   * list a week while `changed` is `false`.
+   */
+  async previewLimitsRefresh(nrZgl: string): Promise<RecalcLimitsPreviewDto> {
+    const existing = await this._loadForLimitsRefresh(nrZgl);
+    const { next, weeks } = await this._computeLimitsRefresh(existing);
+    const current = this._limitsFigures(existing);
+    const diff = diffWeekLimits(existing.breakdown?.breakdown, weeks);
+    if (diff.unmatchedWeeks.length > 0) {
+      // Only a legacy / malformed `Claim.breakdown` lacks a week of its own
+      // period (every write path persists a breakdown over the persisted
+      // period). Such a week cannot be compared, so it is listed nowhere.
+      this.logger.warn({
+        msg: 'claims.limitsRefresh.preview.week_without_snapshot',
+        nrZgl: existing.nrZgl,
+        isoWeeks: diff.unmatchedWeeks,
+      });
+    }
+
+    return {
+      changed: (
+        Object.keys(next) as Array<keyof RecalcLimitsFigures>
+      ).some((k) => next[k] !== current[k]),
+      current,
+      next,
+      changedWeeks: diff.changedWeeks,
+      unchangedWeekCount: diff.unchangedWeekCount,
+    };
+  }
+
+  /**
+   * Shared prelude of both limits-refresh routes: load the wniosek (404) and
+   * apply the status gate (422). Keeping it in one place is what guarantees
+   * the dry run refuses exactly what the write refuses.
+   */
+  private async _loadForLimitsRefresh(nrZgl: string): Promise<ClaimRow> {
+    const existing = await this.claims.findByNrZgl(nrZgl);
+    if (!existing) throw new NotFoundException('Wniosek nie znaleziony');
+    this._assertLimitsRefreshAllowed(existing);
+    return existing;
+  }
+
+  /**
+   * Re-price a wniosek against TODAY's `weekly_limits` and return the
+   * persistable patch, the flat figure block the dry run compares and the
+   * fresh per-week rows (`weeks`, for the dry run's `changedWeeks`).
+   *
+   * Single source of the refresh math — `refreshLimits` persists the patch,
+   * `previewLimitsRefresh` throws it away. Nothing here writes.
+   */
+  private async _computeLimitsRefresh(claim: ClaimRow): Promise<{
+    patch: UpdateClaimData;
+    next: RecalcLimitsFigures;
+    weeks: readonly WeekBreakdown[];
+  }> {
+    // NOTE the absent `limitsSnapshot` — these are the ONLY km-calc calls on an
+    // existing wniosek that intentionally read today's `weekly_limits`.
+    const dateStart = toIsoDateOnly(claim.dateStart);
+    const dateEnd = toIsoDateOnly(claim.dateEnd);
+    const calc = await this.kmCalc.calc({
+      dateStart,
+      dateEnd,
+      timeFrom: claim.timeFrom,
+      timeTo: claim.timeTo,
+      hoursAdjusted: claim.hoursAdjustedValue ?? 0,
+    });
+
+    // A limit switched off/on by the refresh can turn the period mixed (or
+    // back); a mixed one is settled on the board as it stands right now.
+    const settlement = await this._settle(calc, claim.mileage, {
+      vehicleId: claim.vehicleId,
+      dateStart,
+      dateEnd,
+    });
+    const patch: UpdateClaimData = {
+      drivenDays: calc.totalDays,
+      kmPerDay: calc.totalDays > 0 ? round2(claim.mileage / calc.totalDays) : 0,
+      kmGuaranteed: calc.kmGuaranteed,
+      kmDifference: settlement.kmDifference,
+      paymentEur: settlement.paymentEur,
+      ratePerKmEffective: calc.ratePerKmEffective,
+      breakdown: this._buildBreakdown(calc, settlement),
+    };
+
+    return {
+      patch,
+      next: {
+        kmGuaranteed: calc.kmGuaranteed,
+        kmDifference: settlement.kmDifference,
+        paymentEur: settlement.paymentEur,
+        ratePerKmEffective: calc.ratePerKmEffective,
+        drivenDays: calc.totalDays,
+      },
+      weeks: calc.breakdown,
+    };
+  }
+
+  /** The five figures a limits refresh can move, read off a persisted row. */
+  private _limitsFigures(claim: ClaimRow): RecalcLimitsFigures {
+    return {
+      kmGuaranteed: claim.kmGuaranteed,
+      kmDifference: claim.kmDifference,
+      paymentEur: claim.paymentEur,
+      ratePerKmEffective: claim.ratePerKmEffective,
+      drivenDays: claim.drivenDays,
+    };
+  }
+
+  /**
+   * Status gate for the limits refresh. Only `NA_WERYFIKACJI` may be
+   * re-priced; everything else carries a number somebody already acted on.
+   * 422 with the stable `CLAIM_LIMITS_REFRESH_BLOCKED` code in the single-code
+   * `extensions` envelope (the shape `ProblemDetailsFilter` forwards) plus a
+   * Polish message that names the way out. Pure guard — no IO.
+   */
+  private _assertLimitsRefreshAllowed(claim: ClaimRow): void {
+    if (claim.status === 'NA_WERYFIKACJI') return;
+
+    const message =
+      claim.status === 'OCZEKUJE_NA_AUTORYZACJE'
+        ? 'Kwota tego wniosku jest zamrożona na czas autoryzacji — Approver ' +
+          'dostał już konkretną dopłatę do zatwierdzenia. Najpierw cofnij ' +
+          'wniosek do weryfikacji, potem przelicz limity.'
+        : 'Wniosek został już rozpatrzony — kwota jest zamknięta. Najpierw ' +
+          'zwróć wniosek do weryfikacji, potem przelicz limity.';
+
+    throw new UnprocessableEntityException({
+      code: CLAIM_LIMITS_REFRESH_BLOCKED,
+      message,
+      extensions: {
+        code: CLAIM_LIMITS_REFRESH_BLOCKED,
+        status: claim.status,
+      },
     });
   }
 
@@ -1085,9 +1716,21 @@ export class ClaimsService {
     // submit) and those branches carry no correction fields at all since the
     // REWORK 2026-07-31. The explicit skip is belt-and-braces so a future schema
     // change cannot silently reintroduce a recalc here.
+    //
+    // An ACCEPT of a mixed period (settled on the daily-km board) always
+    // re-prices: the claim is paid on the board as it stands at the decision,
+    // not at verification (docs/20 §0⁵).
     const recalc = isReklamacjaDecision
       ? null
-      : await this._recalcClaim(existing, dto);
+      : await this._recalcClaim(existing, dto, {
+          refreshBoard: dto.targetStatus === 'ZAAKCEPTOWANO',
+        });
+    // Board gates (ACCEPT of a mixed period only): every counted day must be on
+    // the board (422 CLAIM_BOARD_INCOMPLETE), and the live dopłata must be the
+    // one the verification saved and Approver — when over threshold — cleared
+    // (422 CLAIM_BOARD_CHANGED). `ODRZUCONO` and reklamacja paths are never
+    // gated by either.
+    this._assertBoardSettledForAccept(existing, dto, recalc);
     // Authoritative accept-guard (Fix 3): a claim may only be ACCEPTED when the
     // (re)calculated km-difference shows an under-run, i.e. compensation is
     // actually due. This is the server-side mirror of the carrier-UI gate so a
@@ -1138,17 +1781,22 @@ export class ClaimsService {
    *
    *   1. Load the claim (404 if missing).
    *   2. Require a verifiable status (422 otherwise): `NA_WERYFIKACJI` for
-   *      admin + pracownik alike, plus `OCZEKUJE_NA_AUTORYZACJE` for `admin`
-   *      ONLY (422 `CLAIM_VERIFY_ADMIN_ONLY` for pracownik there). The role
-   *      split lives HERE, not on `@Roles`, because it is status-dependent —
-   *      the documented pattern (docs/15-auth-strategy.md §Roles: coarse gate on
-   *      the controller, fine-grained scope in the service).
-   *   3. Re-run km-calc when the body carries a math-affecting correction (the
-   *      SAME `_recalcClaim` the decision PATCH uses; an EMPTY body → recalc is
-   *      `null` ⇒ "confirmed as-is", no math churn).
+   *      admin + pracownik alike, plus `OCZEKUJE_NA_AUTORYZACJE` only with the
+   *      `claims.verify_pending_authorization` capability — admin alone in the
+   *      catalog (422 `CLAIM_VERIFY_ADMIN_ONLY` for pracownik there). The split
+   *      lives HERE, not on the route's `@RequirePermission('claims.verify')`,
+   *      because it is status-dependent — the documented pattern
+   *      (docs/15-auth-strategy.md §Roles & Guards: coarse gate on the
+   *      controller, capability via `can()` in the service).
+   *   3. Re-run km-calc when the body carries a math-affecting correction OR
+   *      the wniosek is a mixed period settled on the daily-km board (the SAME
+   *      `_recalcClaim` the decision PATCH uses; an EMPTY body on an all-active
+   *      period → recalc is `null` ⇒ "confirmed as-is", no math churn).
    *   4. Arm / clear the Approver authorization gate from the FINAL numbers, and
    *      AUTO-TRANSITION the status accordingly (this is the ONLY authorization
-   *      mechanism — there is no manual request flow):
+   *      mechanism — there is no manual request flow). SKIPPED entirely while a
+   *      mixed period has days missing on the board: status and gate columns
+   *      stay as they are and no email goes out (docs/20 §0⁵):
    *        - over threshold + `NA_WERYFIKACJI` → move to `OCZEKUJE_NA_AUTORYZACJE`,
    *        - under threshold + `OCZEKUJE_NA_AUTORYZACJE` → roll back to
    *          `NA_WERYFIKACJI`,
@@ -1191,10 +1839,12 @@ export class ClaimsService {
     // CLAIM_DELEGATION_IN_TRANSIT.
     this._assertDelegationReturned(existing);
 
-    // Re-run km-calc only when the body carries a math-affecting correction.
-    // An empty body ⇒ `touchesMath: false` ⇒ `recalc === null` ⇒ "confirmed
-    // as-is": we stamp `verifiedAt` without touching any calc column.
-    const recalc = await this._recalcClaim(existing, dto);
+    // Re-run km-calc when the body carries a math-affecting correction, or when
+    // the wniosek is a mixed period (its payout follows the live daily-km
+    // board, which may have been filled in since the last pricing). An empty
+    // body on an all-active period ⇒ `recalc === null` ⇒ "confirmed as-is": we
+    // stamp `verifiedAt` without touching any calc column.
+    const recalc = await this._recalcClaim(existing, dto, { refreshBoard: true });
 
     const now = new Date();
     const patch: UpdateClaimData = {
@@ -1207,48 +1857,27 @@ export class ClaimsService {
     const corrections = extractCorrectionFields(dto);
     this._applyCorrectionsToPatch(patch, corrections, recalc, existing);
 
-    // Approver authorization gate — arm / clear from the FINAL numbers (recalc
-    // output when the math re-ran, otherwise the values already on the row).
-    // `_applyApproverGate` mutates `patch` and returns whether the auto-email
-    // should be dispatched (fire-and-log, OUTSIDE the tx) after commit.
-    //
-    // Runs in BOTH verifiable statuses. This is the ONLY authorization mechanism
-    // (the manual request flow was removed), so an admin re-verify while the
-    // claim sits in `OCZEKUJE_NA_AUTORYZACJE` must re-evaluate the gate too:
-    // re-notify on a moved over-threshold amount (amount-aware dedup), or clear
-    // the gate and roll the status back to `NA_WERYFIKACJI` when a correction
-    // drops the dopłata under threshold. Both harms the old scoping guarded
-    // against are now DESIRED: (a) an admin amount edit re-notifies Approver of the
-    // NEW dopłata, and (b) dropping under threshold correctly clears the
-    // clearance because the status rolls back in the same patch.
-    const finalPaymentEur = recalc ? recalc.paymentEur : existing.paymentEur;
-    const finalDrivenDays = recalc ? recalc.drivenDays : existing.drivenDays;
-    const overThreshold = requiresApproverConfirmation({
-      paymentEur: finalPaymentEur,
-      drivenDays: finalDrivenDays,
-    });
-    const shouldNotifyApprover = this._applyApproverGate(
-      patch,
-      existing,
-      finalPaymentEur,
-      finalDrivenDays,
-      now,
-    );
-
-    // Threshold-driven status auto-transition. The state machine carries both
-    // edges in/out of `OCZEKUJE_NA_AUTORYZACJE`; PATCH never targets that status
-    // — only this checkpoint moves in and out of it. An idempotent re-save over
-    // threshold while already in `OCZEKUJE_NA_AUTORYZACJE` leaves the status
-    // untouched (only the amount-aware dedup decides on re-notify). `decidedById`
-    // is deliberately NOT set — this is verification, not a decision.
-    if (overThreshold && existing.status === 'NA_WERYFIKACJI') {
-      assertLegalTransition(existing.status, 'OCZEKUJE_NA_AUTORYZACJE');
-      patch.status = 'OCZEKUJE_NA_AUTORYZACJE';
-      patch.statusChangedAt = now;
-    } else if (!overThreshold && existing.status === 'OCZEKUJE_NA_AUTORYZACJE') {
-      assertLegalTransition(existing.status, 'NA_WERYFIKACJI');
-      patch.status = 'NA_WERYFIKACJI';
-      patch.statusChangedAt = now;
+    // Mixed period with days missing on the board (docs/20 §0⁵): the numbers
+    // are saved and `verifiedAt` is stamped — so `ODRZUCONO` stays reachable —
+    // but the amount is provisional. Arming Approver's gate or moving the status
+    // on it would send him a figure that is still going to change, so BOTH are
+    // skipped; the accept is blocked by 422 CLAIM_BOARD_INCOMPLETE until the
+    // weryfikator fills the days in and the verification is saved again.
+    const missingDates = recalc?.board?.missingDates ?? [];
+    let shouldNotifyApprover = false;
+    if (missingDates.length === 0) {
+      shouldNotifyApprover = this._applyVerificationOutcome(
+        patch,
+        existing,
+        recalc,
+        now,
+      );
+    } else {
+      this.logger.log({
+        msg: 'claims.verify.board_incomplete',
+        nrZgl: existing.nrZgl,
+        missingDays: missingDates.length,
+      });
     }
 
     AuditContext.setBefore(this._snapshotForAudit(existing));
@@ -1276,13 +1905,67 @@ export class ClaimsService {
   }
 
   /**
+   * The Approver gate + the threshold-driven status auto-transition of a
+   * verification save, from the FINAL numbers (recalc output when the math
+   * re-ran, otherwise the values already on the row). Mutates `patch`; returns
+   * whether the Approver email must be dispatched (fire-and-log, OUTSIDE the tx)
+   * after commit. Not called while a mixed period still has board gaps (see
+   * `verifyClaim`).
+   *
+   * Runs in BOTH verifiable statuses. This is the ONLY authorization mechanism
+   * (the manual request flow was removed), so an admin re-verify while the
+   * claim sits in `OCZEKUJE_NA_AUTORYZACJE` must re-evaluate the gate too:
+   * re-notify on a moved over-threshold amount (amount-aware dedup), or clear
+   * the gate and roll the status back to `NA_WERYFIKACJI` when a correction
+   * drops the dopłata under threshold.
+   *
+   * The state machine carries both edges in/out of `OCZEKUJE_NA_AUTORYZACJE`;
+   * PATCH never targets that status — only this checkpoint moves in and out of
+   * it. An idempotent re-save over threshold while already in
+   * `OCZEKUJE_NA_AUTORYZACJE` leaves the status untouched. `decidedById` is
+   * deliberately NOT set — this is verification, not a decision.
+   */
+  private _applyVerificationOutcome(
+    patch: UpdateClaimData,
+    existing: ClaimRow,
+    recalc: RecalcOutputs | null,
+    now: Date,
+  ): boolean {
+    const finalPaymentEur = recalc ? recalc.paymentEur : existing.paymentEur;
+    const finalDrivenDays = recalc ? recalc.drivenDays : existing.drivenDays;
+    const overThreshold = requiresApproverConfirmation({
+      paymentEur: finalPaymentEur,
+      drivenDays: finalDrivenDays,
+    });
+    const shouldNotifyApprover = this._applyApproverGate(
+      patch,
+      existing,
+      finalPaymentEur,
+      finalDrivenDays,
+      now,
+    );
+
+    if (overThreshold && existing.status === 'NA_WERYFIKACJI') {
+      assertLegalTransition(existing.status, 'OCZEKUJE_NA_AUTORYZACJE');
+      patch.status = 'OCZEKUJE_NA_AUTORYZACJE';
+      patch.statusChangedAt = now;
+    } else if (!overThreshold && existing.status === 'OCZEKUJE_NA_AUTORYZACJE') {
+      assertLegalTransition(existing.status, 'NA_WERYFIKACJI');
+      patch.status = 'NA_WERYFIKACJI';
+      patch.statusChangedAt = now;
+    }
+    return shouldNotifyApprover;
+  }
+
+  /**
    * Status gate for the verification checkpoint. A checkpoint only makes sense
    * while the wniosek is still actionable by a verifier:
    *
    *   - `NA_WERYFIKACJI`           — the normal verification window.
    *   - `OCZEKUJE_NA_AUTORYZACJE`  — the pending-authorization window; the
-   *     numbers can still need a fix while Approver's reply is awaited. Role is
-   *     narrowed separately by `_assertMayVerifyInStatus` (admin only).
+   *     numbers can still need a fix while Approver's reply is awaited. Who may
+   *     act there is narrowed separately by `_assertMayVerifyInStatus`
+   *     (`claims.verify_pending_authorization`, admin only).
    *
    * Any other status (decided / reklamacja) → 422 with a friendly Polish
    * message, no machine code (unchanged from before). Pure guard — no IO.
@@ -1296,14 +1979,17 @@ export class ClaimsService {
   }
 
   /**
-   * Role gate for the verification checkpoint, STATUS-DEPENDENT — which is why
-   * it lives in the service and not on `@Roles('admin','pracownik')` (the
-   * controller decorator stays the coarse gate per docs/15-auth-strategy.md
-   * §Roles; docs/03-roles.md gives admin the superset of pracownik).
+   * Capability gate for the verification checkpoint, STATUS-DEPENDENT — which
+   * is why it lives in the service and not on the controller's
+   * `@RequirePermission('claims.verify')` (admin + pracownik; the decorator
+   * stays the coarse gate per docs/15-auth-strategy.md §Roles & Guards;
+   * docs/03-roles.md gives admin the superset of pracownik).
    *
    * `NA_WERYFIKACJI` is open to admin + pracownik alike (unchanged).
-   * `OCZEKUJE_NA_AUTORYZACJE` is admin-ONLY: the wniosek already left the
+   * `OCZEKUJE_NA_AUTORYZACJE` needs `claims.verify_pending_authorization`
+   * (docs/25 §3 B3; admin only in the catalog): the wniosek already left the
    * verifier's desk and is awaiting Approver, so only an admin may reach back in.
+   * The refusal keeps its admin wording and code — today they name the same set.
    *
    * Enforced HERE (server-side) rather than by merely hiding the button, so it
    * cannot be bypassed by calling the endpoint directly. Throws 422 with the
@@ -1313,7 +1999,7 @@ export class ClaimsService {
    */
   private _assertMayVerifyInStatus(user: AuthUser, existing: ClaimRow): void {
     if (existing.status !== 'OCZEKUJE_NA_AUTORYZACJE') return;
-    if (user.role === 'admin') return;
+    if (can(user, 'claims.verify_pending_authorization')) return;
 
     throw new UnprocessableEntityException({
       code: 'CLAIM_VERIFY_ADMIN_ONLY',
@@ -1566,7 +2252,7 @@ export class ClaimsService {
       this.configService?.get('APPROVER_EMAIL', { infer: true }) ??
       'approver@example.com';
     const carrierName = await this._resolveCarrierDisplayName(row.carrierId);
-    const deeplink = `${appUrl.replace(/\/$/, '')}/employee/claims/${encodeURIComponent(row.nrZgl)}`;
+    const deeplink = employeeClaimDeeplink(appUrl, row.nrZgl);
     const replyTo = await this._resolveVerifierReplyTo(row.verifiedById);
 
     // Reuse the same diff builder as the manual authorization email.
@@ -1578,6 +2264,7 @@ export class ClaimsService {
         nrZgl: row.nrZgl,
         carrierName,
         vehiclePlate: row.vehiclePlateSnapshot,
+        vehicleSideNumber: row.vehicle?.sideNumber ?? null,
         // Amounts pre-formatted here so the template stays pure. `paymentEur`
         // is the CURRENT km-calc output — i.e. post-correction, which is
         // exactly the figure Approver is being asked to authorize.
@@ -1587,10 +2274,11 @@ export class ClaimsService {
         // «Okno godzin» — the existing time window (no new "hours" field).
         godzinyFrom: row.timeFrom,
         godzinyTo: row.timeTo,
-        // Odjazd: zgłoszony (date) → faktyczny (date). Rendered as dates so a
-        // date-only `plannedReturnAt` / a `@db.Date` never shows "02:00".
+        // Odjazd: zgłoszony → faktyczny. `departureAt` is a TRUE UTC instant →
+        // its Warsaw date; the wall-clock `actual*` and the date-only
+        // `plannedReturnAt` keep the raw ISO slice (docs/19 #16, UWAGI #28).
         odjazdPlan: row.delegationDepartureAt
-          ? toDateString(row.delegationDepartureAt)
+          ? businessDateIso(row.delegationDepartureAt)
           : null,
         odjazdFakt: row.delegationActualDepartureAt
           ? toDateString(row.delegationActualDepartureAt)
@@ -1741,7 +2429,8 @@ export class ClaimsService {
     user: AuthUser,
     dto: PreviewClaimDto,
   ): Promise<PreviewClaimResponse> {
-    // carrier-only path, see @Roles on POST /claims/preview
+    // carrier-only path: the route needs `claims.submit` (przewoznik only); the
+    // carrier itself comes from `_requireCarrierProfile` (scope, see there).
     const carrier = await this._requireCarrierProfile(user);
 
     // REWORK 2026-07-30 — when the carrier has picked an outing we still run
@@ -1786,6 +2475,9 @@ export class ClaimsService {
   ): Promise<PreviewClaimResponse> {
     const claim = await this.claims.findByNrZgl(nrZgl);
     if (!claim) throw new NotFoundException('Wniosek nie znaleziony');
+    // scope: a carrier previews only its own wniosek (Claim.carrierId ↔
+    // Carrier.userId); every other role passes unscoped — today only admin /
+    // pracownik reach here, the route is the only limit (docs/25 §0, R4).
     if (user.role === 'przewoznik') {
       const carrier = await this._requireCarrierProfile(user);
       if (claim.carrierId !== carrier.id) {
@@ -1797,15 +2489,15 @@ export class ClaimsService {
     // Vehicle → Carrier); for admin / pracownik, vehicle ownership is
     // irrelevant. The DTO's `vehicleId` is consumed only as km-calc input.
     //
-    // Mileage-override gate: only VERIFIER roles (anything but `przewoznik`,
-    // i.e. `pracownik`/`admin` — the roles wired at the controller for this
-    // route) may replace the daily-km sum with `dto.mileage` so the ClaimModal's
+    // Mileage-override gate: only a VERIFIER (`claims.verify` — admin /
+    // pracownik; of the roles this route admits, everyone but `przewoznik`)
+    // may replace the daily-km sum with `dto.mileage` so the ClaimModal's
     // live dopłata tracks a km edit. The carrier reklamacja-inspection path
     // (`przewoznik`) keeps the sum — the "no carrier override" invariant from
     // Phase 7 §0″ stands. `ctx` is null here (existing-claim path), so the flag
     // is actually consulted; the carrier new-claim `previewKmCalc` path never
     // sets it.
-    const allowMileageOverride = user.role !== 'przewoznik';
+    const allowMileageOverride = can(user, 'claims.verify');
     // Times come from the persisted claim (the preview body no longer carries
     // `timeFrom`/`timeTo`); pass the loaded row so the live math keeps the
     // claim's fractional-boundary window for mileage/date/hours edits.
@@ -1871,16 +2563,28 @@ export class ClaimsService {
         ? (dto.timeTo ?? existingClaim?.timeTo ?? null)
         : (existingClaim?.timeTo ?? null);
 
+    // Limits-freeze (2026-09-20): when an EXISTING wniosek is being inspected
+    // (verifier ClaimModal / carrier reklamacja view) the preview must price
+    // it with the limits it was priced with, or the panel would show one
+    // number and the subsequent PATCH would persist another. On the carrier's
+    // NEW-claim path (`ctx`) there is no snapshot yet — live limits, and
+    // submit will be born from exactly these.
+    const limitsSnapshot =
+      ctx === null && existingClaim
+        ? this._limitsSnapshot(existingClaim)
+        : undefined;
+
     const calc = await this.kmCalc.calc({
       dateStart: dateStartIso,
       dateEnd: dateEndIso,
       timeFrom,
       timeTo,
       hoursAdjusted: dto.hoursAdjusted ?? 0,
+      ...(limitsSnapshot ? { limitsSnapshot } : {}),
     });
 
-    // Mileage resolution (REWORK 2026-07-30 — the daily-km board is no longer
-    // the source of a claim's mileage, only the verifier's reference):
+    // DECLARED mileage resolution (the figure an all-active period is paid on;
+    // a mixed period is settled on the board by `_settle` instead):
     //  • carrier new-claim path (`ctx`): the mileage the carrier just typed —
     //    exactly what submit will persist. Absent mid-form ⇒ 0.
     //  • VERIFIER inspection path (`allowMileageOverride`): a supplied
@@ -1900,11 +2604,49 @@ export class ClaimsService {
             ? await this._resolveMileage(dto.vehicleId, dateStart, dateEnd)
             : 0;
 
-    const kmDifference = calc.kmGuaranteed - mileage;
-    const paymentEur =
-      kmDifference > 0
-        ? round2(kmDifference * calc.ratePerKmEffective)
-        : 0;
+    // Board vehicle for a mixed period: the outing's on the new-claim path,
+    // the claim's own on the inspection path, the body's on the bare path.
+    const vehicleId = ctx
+      ? ctx.delegation.vehicleId
+      : existingClaim
+        ? existingClaim.vehicleId
+        : (dto.vehicleId ?? null);
+    // Staff inspecting an existing wniosek (`allowMileageOverride` is the
+    // verifier gate). Their idle-days hint (docs/31 §5.6) reads the claim
+    // vehicle's board over the previewed period; when that window is valid it
+    // is exactly `vehicleId` + `[dateStartIso … dateEndIso]`, so a mixed
+    // period settles on the same rows instead of a second read.
+    const staffInspection = ctx === null && allowMileageOverride;
+    const staffWindow = staffInspection
+      ? await this._loadBoardWindow(
+          existingClaim?.vehicleId ?? null,
+          dto.dateStart,
+          dto.dateEnd,
+        )
+      : null;
+    const settlement = await this._settle(
+      calc,
+      mileage,
+      { vehicleId, dateStart: dateStartIso, dateEnd: dateEndIso },
+      staffWindow?.rows ?? null,
+    );
+    const { kmDifference, paymentEur } = settlement;
+
+    // Staff get the per-week board detail of a mixed period, the board TOTAL
+    // over the previewed period (the ClaimModal's «Wg tablicy przebiegów»
+    // hint) and the idle guarantee days of that period, priced on the same
+    // limits snapshot as this preview. The carrier paths never carry any key.
+    const staffBoard = staffInspection
+      ? {
+          boardSettlement: toBoardSettlementDto(settlement),
+          boardSumKm: await this._previewBoardSum(
+            existingClaim?.vehicleId ?? null,
+            dto.dateStart,
+            dto.dateEnd,
+          ),
+          boardIdleDays: await this._boardIdleDays(staffWindow, limitsSnapshot),
+        }
+      : {};
 
     return {
       mileage,
@@ -1912,21 +2654,7 @@ export class ClaimsService {
       kmDifference,
       paymentEur,
       ratePerKmEffective: calc.ratePerKmEffective,
-      breakdown: {
-        totalDays: calc.totalDays,
-        // Pre-`hoursAdjusted` raw total — surfaced so the live-preview UI
-        // can render `<HoursReadout>` with both raw and adjusted values
-        // (docs/14-design-system.md §"Phase 3.1").
-        rawTotalDays: calc.rawTotalDays,
-        kmGuaranteed: calc.kmGuaranteed,
-        ratePerKmEffective: calc.ratePerKmEffective,
-        breakdown: calc.breakdown,
-        // Credited fraction of the boundary days (RAW, pre `hoursAdjusted`) so
-        // the carrier new-claim / verifier live preview can render "ile z
-        // pierwszego / ostatniego dnia zaliczono" without re-deriving the walk.
-        firstDay: calc.firstDay,
-        lastDay: calc.lastDay,
-      },
+      breakdown: this._buildBreakdown(calc, settlement),
       // Echoed only on the carrier new-claim path. The period/time window are
       // now the carrier's own input (REWORK 2026-07-30) — echoing them keeps the
       // response self-describing (what was priced) and lets the form assert it
@@ -1941,7 +2669,31 @@ export class ClaimsService {
             delegationContext: this._buildDelegationContext(ctx.delegation),
           }
         : {}),
+      ...staffBoard,
     };
+  }
+
+  /**
+   * `PreviewClaimResponse.boardSumKm` — Σ `VehicleDailyKm.km` (state `drove`)
+   * of the claim's vehicle over the PREVIEWED period (the body's inclusive
+   * dates, possibly edited by the verifier). Deliberately NOT the declared
+   * `mileage`: the pracownik hint must show what the board holds now, e.g. a
+   * day the weryfikator filled in after submit.
+   *
+   * `null` — never a fake `0` — when there is no vehicle, a date is missing,
+   * invalid or the range inverted, or the board repository is not wired
+   * (`_resolveMileage` would answer 0 there). A real board sum of 0 is returned.
+   */
+  private async _previewBoardSum(
+    vehicleId: string | null,
+    dateStartIso: string | undefined,
+    dateEndIso: string | undefined,
+  ): Promise<number | null> {
+    if (!vehicleId || !this.dailyKm) return null;
+    const from = parseStrictIsoDate(dateStartIso);
+    const to = parseStrictIsoDate(dateEndIso);
+    if (!from || !to || to.getTime() < from.getTime()) return null;
+    return this._resolveMileage(vehicleId, from, to);
   }
 
   /**
@@ -1954,6 +2706,7 @@ export class ClaimsService {
   private _buildDelegationContext(deleg: DelegationRow): {
     vehicleId: string;
     vehiclePlate: string;
+    vehicleSideNumber: string | null;
     trailerId: string;
     trailerPlate: string | null;
     driverId: string;
@@ -1962,6 +2715,9 @@ export class ClaimsService {
     return {
       vehicleId: deleg.vehicleId,
       vehiclePlate: deleg.vehicle?.plateNumber ?? '',
+      // The side number — shown after the plate (docs/32; plate first since
+      // 2026-11-19) — live from the outing's vehicle.
+      vehicleSideNumber: deleg.vehicle?.sideNumber ?? null,
       trailerId: deleg.trailerId,
       trailerPlate: deleg.trailer?.plateNumber ?? null,
       driverId: deleg.driverId,
@@ -1984,7 +2740,10 @@ export class ClaimsService {
    *   4. 422 `REKLAMACJA_CLAIM_NOT_DECIDED` — status ∉ {ZAAKCEPTOWANO, ODRZUCONO};
    *   5. 422 `REKLAMACJA_WINDOW_EXPIRED`   — past 48 h from `statusChangedAt`;
    *   6. 422 `REKLAMACJA_NO_DELTA`         — nothing left unpaid to claim;
-   *   7. 422 `REKLAMACJA_AMOUNT_EXCEEDS_CAP` — kwota > cap (STRICT, cents).
+   *   7. 422 `CARRIER_DATA_INCOMPLETE`     — «braki danych» of the carrier or
+   *      of this wniosek's trip (docs/36 decisions 10, 16: marks now,
+   *      company documents «departure OR now»);
+   *   8. 422 `REKLAMACJA_AMOUNT_EXCEEDS_CAP` — kwota > cap (STRICT, cents).
    *
    * Steps 3-6 are decided by `getReklamacjaEligibility` from
    * `@magguarantee/shared` — the SAME predicate the carrier UI evaluates, so the
@@ -2002,7 +2761,8 @@ export class ClaimsService {
     nrZgl: string,
     dto: SubmitReklamacjaDto,
   ): Promise<ClaimDto> {
-    // carrier-only path, see @Roles on POST /claims/:nrZgl/reklamacja
+    // carrier-only path: the route needs `claims.submit` (przewoznik only); the
+    // carrier itself comes from `_requireCarrierProfile` (scope, see there).
     const carrier = await this._requireCarrierProfile(user);
     const claim = await this.claims.findByNrZgl(nrZgl);
     if (!claim) throw new NotFoundException('Wniosek nie znaleziony');
@@ -2025,6 +2785,17 @@ export class ClaimsService {
       now,
     );
     this._assertReklamacjaEligible(claim, eligibility);
+    // docs/36 decisions 10, 16 — same «braki danych» rule as the wniosek,
+    // scoped to this wniosek's trip (documents «departure OR now» via its
+    // `carrierDocsCompleteAtDeparture`; carrier only, documents «now», for a
+    // legacy wniosek without one). The porozumienie gate is NOT re-run here.
+    // After the 409 / status / window gates so those answers win; ahead of the
+    // amount cap — no amount can pass while the data is incomplete.
+    await this._assertCarrierDataComplete(
+      carrier.id,
+      claim.delegationId,
+      REKLAMACJA_DATA_INCOMPLETE_MESSAGE,
+    );
     this._assertReklamacjaWithinCap(dto.kwotaReklamacji, eligibility.maxAmount);
 
     AuditContext.setBefore(this._snapshotForAudit(claim));
@@ -2173,32 +2944,90 @@ export class ClaimsService {
     if (!row) throw new NotFoundException('Wniosek nie znaleziony');
     await this._assertClaimReadable(user, row);
     const dto = this.toDto(row);
+    // Staff-only live figures, for a verifier (`claims.verify`).
+    // `_assertClaimReadable` has already narrowed the caller to admin /
+    // pracownik / przewoznik, so "staff" here means admin / pracownik (opiekun
+    // has no claims access — docs/03-roles.md#opiekun).
+    const staff = can(user, 'claims.verify');
+    const verifierMileage = await this._resolveVerifierMileage(user, row);
+    if (!staff) return { ...dto, verifierMileage, boardSettlement: null };
     return {
       ...dto,
-      verifierMileage: await this._resolveVerifierMileage(user, row),
+      verifierMileage,
+      ...(await this._staffDetailBoard(row)),
+      // docs/33 §4.4 — staff-only, same gate as `boardIdleDays`.
+      delegationBreak: claimDelegationBreak(row),
     };
   }
 
   /**
-   * Read-ownership gate for a single wniosek. admin/pracownik → any; opiekun →
-   * only their supervised carriers; przewoznik → only own. Every other role is
-   * rejected (they are also excluded at the `@Roles` level, so this is
-   * defence-in-depth). The `@CarrierOwns` guard already covers przewoznik at
-   * the route, but opiekun has NO guard on the claims controller — so its
-   * ownership check MUST live here.
+   * The staff-only board figures of the detail view, both over the STORED
+   * period of the claim's vehicle, read once: the live `boardSettlement` of a
+   * mixed period and the `boardIdleDays` hint (docs/31 §5.6) on the claim's
+   * frozen limits snapshot.
+   */
+  private async _staffDetailBoard(
+    row: ClaimRow,
+  ): Promise<Pick<ClaimDto, 'boardSettlement' | 'boardIdleDays'>> {
+    const window = await this._loadBoardWindow(
+      row.vehicleId,
+      toIsoDateOnly(row.dateStart),
+      toIsoDateOnly(row.dateEnd),
+    );
+    return {
+      boardSettlement: await this._liveBoardSettlement(row, window),
+      boardIdleDays: await this._boardIdleDays(window, this._limitsSnapshot(row)),
+    };
+  }
+
+  /**
+   * The LIVE board settlement of a mixed-period wniosek, for the staff detail
+   * view (docs/20 §0⁵ «Что видят роли»). Priced exactly like the forced recalc
+   * of a verification save / an accept: the stored period, times and
+   * `hoursAdjustedValue`, the frozen limits snapshot, today's board. `null`
+   * for an all-active period — no km-calc. `window` = the board of the stored
+   * period, already read for the idle-days hint (`null` ⇒ `_settle` reads).
+   */
+  private async _liveBoardSettlement(
+    row: ClaimRow,
+    window: BoardWindow | null,
+  ): Promise<ClaimBoardSettlement | null> {
+    if (!this._storedOnBoard(row)) return null;
+    const dateStart = toIsoDateOnly(row.dateStart);
+    const dateEnd = toIsoDateOnly(row.dateEnd);
+    const calc = await this.kmCalc.calc({
+      dateStart,
+      dateEnd,
+      timeFrom: row.timeFrom,
+      timeTo: row.timeTo,
+      hoursAdjusted: row.hoursAdjustedValue ?? 0,
+      limitsSnapshot: this._limitsSnapshot(row),
+    });
+    const settlement = await this._settle(
+      calc,
+      row.mileage,
+      { vehicleId: row.vehicleId, dateStart, dateEnd },
+      window?.rows ?? null,
+    );
+    return toBoardSettlementDto(settlement);
+  }
+
+  /**
+   * Read-ownership gate for a single wniosek. admin/pracownik → any;
+   * przewoznik → only own. Every other role — opiekun included (no claims
+   * access since 2026-10-22, docs/03-roles.md#opiekun), planista, dyspozytor,
+   * eksport, weryfikator — is rejected. They are also refused by the route's
+   * `@RequirePermission('claims.read')`, so this is defence-in-depth; the
+   * `@CarrierOwns` guard already covers przewoznik at the route.
    */
   private async _assertClaimReadable(
     user: AuthUser,
     row: ClaimRow,
   ): Promise<void> {
+    // scope: admin / pracownik → every wniosek, przewoznik → own
+    // (Claim.carrierId ↔ Carrier.userId), anyone else → 403 (docs/25 §0). Not a
+    // capability: "admin or pracownik → return" means "sees all" (docs/25 §3 B3).
     if (user.role === 'admin' || user.role === 'pracownik') return;
-    if (user.role === 'opiekun') {
-      const owned = await this.carriers.listIdsForOpiekun(user.sub);
-      if (!owned.includes(row.carrierId)) {
-        throw new ForbiddenException('Brak uprawnień do tego wniosku');
-      }
-      return;
-    }
     if (user.role === 'przewoznik') {
       const carrier = await this._requireCarrierProfile(user);
       if (row.carrierId !== carrier.id) {
@@ -2214,8 +3043,9 @@ export class ClaimsService {
    * ClaimModal shows beside the carrier's declared mileage (REWORK 2026-07-30).
    *
    * Deliberately narrow:
-   *  - verifier roles only (a carrier must not be handed the other system's
-   *    number — the two disagree by design and it is not what it is paid on);
+   *  - verifiers only (`claims.verify`) — a carrier must not be handed the
+   *    other system's number (the two disagree by design and it is not what
+   *    it is paid on);
    *  - detail only (one aggregate per opened claim, never per list row);
    *  - `null` unless the outing carries BOTH actual datetimes, so a partial
    *    window never produces a misleading half-sum.
@@ -2224,7 +3054,7 @@ export class ClaimsService {
     user: AuthUser,
     row: ClaimRow,
   ): Promise<number | null> {
-    if (user.role === 'przewoznik') return null;
+    if (!can(user, 'claims.verify')) return null;
     const from = row.delegationActualDepartureAt;
     const to = row.delegationActualReturnAt;
     if (!from || !to || !row.vehicleId) return null;
@@ -2249,6 +3079,25 @@ export class ClaimsService {
     };
   }
 
+  /**
+   * `GET /claims/summary` (docs/42 stage 2, docs/14 §27.7.1) — the «Wnioski»
+   * tiles over the same rows `GET /claims` would list for this caller with no
+   * filters. «Zaakceptowane w tym miesiącu» counts by the Europe/Warsaw month
+   * of the first decision (`decidedAt`, owner decision Y5).
+   */
+  async summary(user: AuthUser): Promise<ClaimsSummaryDto> {
+    // scope: same as `list` — `_scopeListFilters` with no client filters: all
+    // for admin / pracownik, the own carrier's (Claim.carrierId) for
+    // przewoznik, 403 otherwise (docs/25 §0).
+    const scope = await this._scopeListFilters(user, { limit: 1 });
+    const window = businessMonthRange(new Date());
+    const row = await this.claims.summary({ carrierId: scope.carrierId }, window);
+    return {
+      pending: row.pending,
+      accepted: { month: window.month, ...row.accepted },
+    };
+  }
+
   // ── Mappers ─────────────────────────────────────────────
 
   toDto(row: ClaimRow): ClaimDto {
@@ -2257,6 +3106,8 @@ export class ClaimsService {
       nrZgl: row.nrZgl,
       carrierId: row.carrierId,
       carrier: row.carrier,
+      // docs/39 §4.10 — the «Archiwum» badge; the wniosek stays listed.
+      carrierArchived: row.carrierArchived === true,
       vehicleId: row.vehicleId,
       vehicle: row.vehicle,
       vehiclePlateSnapshot: row.vehiclePlateSnapshot,
@@ -2278,10 +3129,17 @@ export class ClaimsService {
         : null,
       decidedById: row.decidedById,
       decidedBy: row.decidedBy,
+      // docs/42 stage 2 (docs/14 §27.8) — the first decision, untouched by a
+      // reklamacja.
+      decidedAt: row.decidedAt ? row.decidedAt.toISOString() : null,
+      decidedFromAuthorization: row.decidedFromAuthorization,
       verifiedAt: row.verifiedAt ? row.verifiedAt.toISOString() : null,
       verifiedById: row.verifiedById,
       verifiedBy: row.verifiedBy,
+      // `comment` = the carrier's submit note; `decisionComment` = the
+      // verifier's ZAAKCEPTOWANO / ODRZUCONO justification (UWAGI #4).
       comment: row.comment,
+      decisionComment: row.decisionComment,
       orderNumber: row.orderNumber,
       orderDate: row.orderDate ? toDateString(row.orderDate) : null,
       amountApproved: row.amountApproved,
@@ -2360,6 +3218,9 @@ export class ClaimsService {
         : null,
       // Verifier-only, detail-only — `getOne` fills it in for verifier roles.
       verifierMileage: null,
+      // Staff-only, detail-only, live — `getOne` fills it in for a mixed
+      // period; every other response carrying a ClaimDto leaves it null.
+      boardSettlement: null,
       // Linked-outing lifecycle status — surfaced so the pracownik ClaimModal
       // renders the read-only "w trasie" banner and the FE in-transit gate keys
       // off the SAME field the API gates on. `null` when no linked outing.
@@ -2380,7 +3241,9 @@ export class ClaimsService {
       status: row.status,
       carrierId: row.carrierId,
       carrierName: row.carrier?.name ?? null,
+      carrierArchived: row.carrierArchived === true,
       vehiclePlate: row.vehiclePlateSnapshot,
+      vehicleSideNumber: row.vehicle?.sideNumber ?? null,
       dateStart: row.dateStart.toISOString(),
       dateEnd: row.dateEnd.toISOString(),
       drivenDays: row.drivenDays,
@@ -2397,6 +3260,13 @@ export class ClaimsService {
       // Outcome chip on the employee table (docs/14 §6.5.15) — `null` +
       // `reklamacjaSubmitted` ⇒ «Reklamacja w toku».
       reklamacjaResolution: row.reklamacjaResolution,
+      // docs/42 stage 7 — the carrier CSV's «Kwota zatwierdzona» adds it after
+      // an UZNANA outcome, like the claim page (docs/14 §27.25, decision 1).
+      reklamacjaAmount: row.reklamacjaAmount,
+      // docs/42 stage 2 (docs/14 §27.7) — the «Wyjazd» link and the first
+      // decision date of the carrier's list.
+      delegationId: row.delegationId,
+      decidedAt: row.decidedAt ? row.decidedAt.toISOString() : null,
       createdAt: row.createdAt.toISOString(),
     };
   }
@@ -2517,13 +3387,21 @@ export class ClaimsService {
    * decision changes (status + nrZlecenia + komentarz + reklamacja flags
    * only), we skip the recalc and surface the existing values — that's
    * pure optimisation but it also keeps the audit diff clean.
+   *
+   * `refreshBoard` (verification save + ACCEPT): a wniosek last priced as a
+   * MIXED period re-prices even without corrections, because its payout
+   * follows the live daily-km board (docs/20 §0⁵). That forced re-pricing
+   * keeps every stored input — including the currently applied
+   * `hoursAdjustedValue`.
    */
   private async _recalcClaim(
     existing: ClaimRow,
     dto: UpdateClaimDto | VerifyClaimDto,
+    opts: { refreshBoard: boolean },
   ): Promise<RecalcOutputs | null> {
     const corrections = extractCorrectionFields(dto);
-    if (!corrections.touchesMath) {
+    const forced = opts.refreshBoard && this._storedOnBoard(existing);
+    if (!corrections.touchesMath && !forced) {
       return null;
     }
 
@@ -2532,39 +3410,35 @@ export class ClaimsService {
     const timeFrom = corrections.timeFrom ?? existing.timeFrom;
     const timeTo = corrections.timeTo ?? existing.timeTo;
     const mileage = corrections.mileage ?? existing.mileage;
-    const hoursAdjusted = corrections.hoursAdjusted ?? 0;
+    // A correction body prices a missing `hoursAdjusted` as 0 (long-standing
+    // rule; the verifier form always re-sends the field). The forced board
+    // refresh carries no correction at all, so it keeps the applied korekta.
+    const hoursAdjusted =
+      corrections.hoursAdjusted ??
+      (corrections.touchesMath ? 0 : (existing.hoursAdjustedValue ?? 0));
 
+    // Limits-freeze: a verifier correction re-prices the wniosek with the
+    // limits it was submitted under, never with retroactively edited ones
+    // (`POST /claims/:nrZgl/recalc-limits` is the deliberate escape hatch).
     const calc = await this.kmCalc.calc({
       dateStart,
       dateEnd,
       timeFrom,
       timeTo,
       hoursAdjusted,
+      limitsSnapshot: this._limitsSnapshot(existing),
     });
 
-    const kmDifference = calc.kmGuaranteed - mileage;
-    const paymentEur =
-      kmDifference > 0
-        ? round2(kmDifference * calc.ratePerKmEffective)
-        : 0;
+    const settlement = await this._settle(calc, mileage, {
+      vehicleId: existing.vehicleId,
+      dateStart,
+      dateEnd,
+    });
+    const { kmDifference, paymentEur } = settlement;
     const kmPerDay =
       calc.totalDays > 0 ? round2(mileage / calc.totalDays) : 0;
 
-    const breakdown: KmCalcBreakdown = {
-      totalDays: calc.totalDays,
-      // Same pre-adjustment raw total as on submit/preview — kept on the
-      // re-calc patch so PATCH-driven verifier edits also propagate
-      // `<HoursReadout>`-ready data into the persisted breakdown JSONB.
-      rawTotalDays: calc.rawTotalDays,
-      kmGuaranteed: calc.kmGuaranteed,
-      ratePerKmEffective: calc.ratePerKmEffective,
-      breakdown: calc.breakdown,
-      // Credited fraction of the period's first/last calendar day (RAW, pre
-      // `hoursAdjusted`) — surfaced so the "Miesiąc" block can show exactly how
-      // much of each boundary day was counted without re-deriving the walk.
-      firstDay: calc.firstDay,
-      lastDay: calc.lastDay,
-    };
+    const breakdown: KmCalcBreakdown = this._buildBreakdown(calc, settlement);
 
     return {
       drivenDays: calc.totalDays,
@@ -2575,7 +3449,61 @@ export class ClaimsService {
       kmPerDay,
       breakdown,
       mileage,
+      board: settlement.board,
     };
+  }
+
+  /**
+   * Board gates of an ACCEPT (`targetStatus === 'ZAAKCEPTOWANO'`) on a period
+   * settled on the daily-km board (docs/20 §0⁵). No-op for every other target
+   * and for an all-active period (`recalc.board === null`). The recalc is
+   * always present here: an accept of a mixed period is force-re-priced.
+   *
+   *  - 422 `CLAIM_BOARD_INCOMPLETE` — a counted day of a guaranteed week has
+   *    no board row; `extensions.missingDates` lists them. A Sunday without a
+   *    row is 0 km, never missing (shared `settleClaim`, docs/34 §11).
+   *  - 422 `CLAIM_BOARD_CHANGED` — the live dopłata differs from the one saved
+   *    at verification, OR it is over the Approver threshold and the gate was not
+   *    armed + cleared at exactly that amount (a verification saved while the
+   *    board had gaps skipped the gate). Re-saving the verification re-prices
+   *    and re-arms.
+   *
+   * Pure decision helper — no IO.
+   */
+  private _assertBoardSettledForAccept(
+    existing: ClaimRow,
+    dto: UpdateClaimDto,
+    recalc: RecalcOutputs | null,
+  ): void {
+    if (dto.targetStatus !== 'ZAAKCEPTOWANO') return;
+    const board = recalc?.board;
+    if (!recalc || !board) return;
+
+    if (board.missingDates.length > 0) {
+      throw boardIncompleteException(board.missingDates);
+    }
+
+    const livePayment = round2(recalc.paymentEur);
+    const moved = livePayment !== round2(existing.paymentEur);
+    const needsAuthorization = requiresApproverConfirmation({
+      paymentEur: recalc.paymentEur,
+      drivenDays: recalc.drivenDays,
+    });
+    const authorizedAtLiveAmount =
+      existing.approverGateRequired &&
+      existing.approverGateClearedAt !== null &&
+      existing.approverGateNotifiedAmount !== null &&
+      round2(existing.approverGateNotifiedAmount) === livePayment;
+    if (moved || (needsAuthorization && !authorizedAtLiveAmount)) {
+      throw new UnprocessableEntityException({
+        code: CLAIM_BOARD_CHANGED,
+        message:
+          'Kwota dopłaty różni się od zapisanej przy weryfikacji — zmieniła się ' +
+          'tablica km albo dane wniosku. Zapisz weryfikację ponownie, a ' +
+          'następnie podejmij decyzję.',
+        extensions: { code: CLAIM_BOARD_CHANGED },
+      });
+    }
   }
 
   /**
@@ -2733,6 +3661,7 @@ export class ClaimsService {
     // original decision stays attributable (and the ClaimModal keeps showing the
     // right person next to the wniosek decision).
     if (!isReklamacjaTarget(dto.targetStatus)) patch.decidedById = user.sub;
+    this._stampFirstDecision(patch, existing, dto, now);
 
     // Correction fields + recalc outputs — the SAME logic the verification
     // checkpoint (`verifyClaim`) applies. Extracted into `_applyCorrectionsToPatch`
@@ -2741,23 +3670,80 @@ export class ClaimsService {
     this._applyCorrectionsToPatch(patch, corrections, recalc, existing);
 
     // Decision payload per discriminator branch.
+    this._applyDecisionPayload(patch, dto, user, now);
+
+    return patch;
+  }
+
+  /**
+   * docs/42 stage 2 (docs/14 §27.8) — the FIRST wniosek decision stamp:
+   * `decidedAt` (the same `Date` as `statusChangedAt`) and
+   * `decidedFromAuthorization` (the wniosek left OCZEKUJE_NA_AUTORYZACJE).
+   * Written only on a decision out of the verification window (NA_WERYFIKACJI
+   * / OCZEKUJE_NA_AUTORYZACJE → ZAAKCEPTOWANO / ODRZUCONO) and only while
+   * `decidedAt` is still null. A reklamacja decision is never a first
+   * decision (its target is synthetic and its source is REKLAMACJA), and no
+   * other path (verification, auto-recalc, limits refresh, reklamacja
+   * filing) writes these columns.
+   */
+  private _stampFirstDecision(
+    patch: UpdateClaimData,
+    existing: ClaimRow,
+    dto: UpdateClaimDto,
+    now: Date,
+  ): void {
+    if (isReklamacjaTarget(dto.targetStatus)) return;
+    if (existing.decidedAt !== null) return;
+    if (
+      existing.status !== 'NA_WERYFIKACJI' &&
+      existing.status !== 'OCZEKUJE_NA_AUTORYZACJE'
+    ) {
+      return;
+    }
+    patch.decidedAt = now;
+    patch.decidedFromAuthorization = existing.status === 'OCZEKUJE_NA_AUTORYZACJE';
+  }
+
+  /**
+   * Decision payload per `UpdateClaimDto` discriminator branch, applied onto the
+   * patch `_buildUpdatePatch` is composing. `now` is that method's single `Date`
+   * instance (`reklamacjaDecidedAt` must equal `statusChangedAt`).
+   *
+   * Wire `comment` → column (UWAGI #4, 2026-10-22): the wniosek decision
+   * (ZAAKCEPTOWANO / ODRZUCONO) writes `decisionComment`, the reklamacja branches
+   * write `reklamacjaResponse`. `patch.comment` is NEVER set here:
+   * `Claim.comment` is the carrier's submit note and no staff path may
+   * overwrite it.
+   */
+  private _applyDecisionPayload(
+    patch: UpdateClaimData,
+    dto: UpdateClaimDto,
+    user: AuthUser,
+    now: Date,
+  ): void {
     switch (dto.targetStatus) {
       case 'ZAAKCEPTOWANO':
         patch.orderNumber = dto.orderNumber;
         patch.orderDate = isoDateToMidnightUtc(dto.orderDate);
         patch.amountApproved = dto.amountApproved;
-        if (dto.comment !== undefined) patch.comment = dto.comment ?? null;
+        // Optional justification; omitted ⇒ the column is left as it is.
+        if (dto.comment !== undefined) {
+          patch.decisionComment = dto.comment ?? null;
+        }
         break;
       case 'ODRZUCONO':
-        patch.comment = dto.comment;
+        // Required by the schema — this IS the rejection reason.
+        patch.decisionComment = dto.comment;
         break;
       // ── Reklamacja resolutions (REWORK 2026-07-31) ──────────
       // BOTH outcomes roll `status` back to `statusBeforeReklamacja` (already in
       // `target`); the outcome itself lives ONLY in `reklamacjaResolution`.
       // Deliberately NOT touched here: `amountApproved`, `orderNumber`,
-      // `orderDate`, `paymentEur`, `comment` and `decidedById` — the wniosek's own
-      // decision and payout stay exactly as they were, which is also what keeps
-      // the DB CHECK `claim_accepted_payment_complete` trivially satisfied on the
+      // `orderDate`, `paymentEur`, `decidedById`, the carrier's `comment` and the
+      // wniosek's `decisionComment` (a reklamacja decision's staff text goes to
+      // `reklamacjaResponse` only). The wniosek's own decision and payout stay
+      // exactly as they were, which is also what keeps the DB CHECK
+      // `claim_accepted_payment_complete` trivially satisfied on the
       // `ODRZUCONO → REKLAMACJA → uznana` path (the pre-rework code violated it
       // there by flipping the status to ZAAKCEPTOWANO without a payout).
       case 'REKLAMACJA_ZAAKCEPTOWANO':
@@ -2789,8 +3775,6 @@ export class ClaimsService {
         );
       }
     }
-
-    return patch;
   }
 
   /**
@@ -2839,7 +3823,9 @@ export class ClaimsService {
   private async _applyDecisionEmails(row: ClaimRow): Promise<void> {
     // Only terminal verification outcomes notify carrier + internal staff.
     // Reklamacja and authorization transitions carry their own email flows.
-    const meta: Partial<Record<ClaimStatus, { label: string; tone: Tone }>> = {
+    const meta: Partial<
+      Record<ClaimStatus, { label: WniosekDecisionLabel; tone: Tone }>
+    > = {
       ZAAKCEPTOWANO: { label: 'ZAAKCEPTOWANO', tone: 'success' },
       ODRZUCONO: { label: 'ODRZUCONO', tone: 'danger' },
     };
@@ -2889,10 +3875,13 @@ export class ClaimsService {
           decisionLabel: decision.label,
           tone: decision.tone,
           vehiclePlate: row.vehiclePlateSnapshot,
+          vehicleSideNumber: row.vehicle?.sideNumber ?? null,
           periodFrom,
           periodTo,
           amount,
-          comment: row.comment ?? undefined,
+          // myfloat's justification only. NEVER falls back to `row.comment`:
+          // that is the carrier's own note, not part of the verdict.
+          decisionComment: row.decisionComment ?? undefined,
           deeplink: `${appUrl}/carrier/claims/${nz}`,
         })
         .catch(warn('carrier decision enqueue failed'));
@@ -2905,11 +3894,15 @@ export class ClaimsService {
           tone: decision.tone,
           carrierName,
           vehiclePlate: row.vehiclePlateSnapshot,
+          vehicleSideNumber: row.vehicle?.sideNumber ?? null,
           periodFrom,
           periodTo,
           amount,
-          comment: row.comment ?? undefined,
-          deeplink: `${appUrl}/employee/claims/${nz}`,
+          // Two separately labelled blocks: myfloat's justification and the
+          // carrier's submit note. Neither falls back to the other.
+          decisionComment: row.decisionComment ?? undefined,
+          carrierComment: row.comment ?? undefined,
+          deeplink: employeeClaimDeeplink(appUrl, row.nrZgl),
         })
         .catch(warn('internal decision enqueue failed'));
     }
@@ -2926,8 +3919,10 @@ export class ClaimsService {
   /**
    * Resolve recipients for claim notifications (submit + decision):
    *  - `carrierEmail`   — the claim's carrier (gets `carrier-*` emails).
-   *  - `internalEmails` — admin + pracownik + opiekun + planista + lider +
-   *    the company `wnioski@` mailbox (GMAIL_FROM). The carrier address is
+   *  - `internalEmails` — admin + pracownik + opiekun + the planista(s) of the
+   *    claim's period and their current leaders (docs/29 U8, see
+   *    `_plannerRecipientEmails`) + the company `wnioski@` mailbox
+   *    (GMAIL_FROM). The carrier address is
    *    never double-sent as an internal recipient.
    *  - `openerEmails`   — subset of internal who may OPEN a wniosek
    *    (admin + pracownik only). Used to gate the deeplink button in the
@@ -2978,14 +3973,8 @@ export class ClaimsService {
         : null;
     if (carrier?.opiekun?.email) internal.add(carrier.opiekun.email.toLowerCase());
 
-    if (row.vehicleId) {
-      const v = await this.prisma.client.vehicle.findFirst({
-        where: { id: row.vehicleId },
-        select: { planner: { select: { email: true, liderEmail: true } } },
-      });
-      if (v?.planner?.email) internal.add(v.planner.email.toLowerCase());
-      if (v?.planner?.liderEmail)
-        internal.add(v.planner.liderEmail.toLowerCase());
+    for (const email of await this._plannerRecipientEmails(row)) {
+      internal.add(email);
     }
 
     const wnioski = this.configService?.get('GMAIL_FROM', { infer: true });
@@ -3000,6 +3989,69 @@ export class ClaimsService {
       internalEmails: [...internal].filter(isValidEmail),
       openerEmails,
     };
+  }
+
+  /**
+   * The planista side of the wniosek recipients (docs/29 U8) — lower-cased
+   * addresses of:
+   *  - the planista(s) of the claim's PERIOD (see `_claimPeriodPlannerIds`),
+   *    not the vehicle's current planista — a wniosek from before a transfer
+   *    goes to the planista who led that trip;
+   *  - each one's CURRENT leader (`liderId → User.email`) in CC — replaces the
+   *    former free-text `liderEmail` (R8).
+   * Deactivated / soft-deleted accounts are skipped (both planista and
+   * leader). Root client for the same reason as the caller.
+   */
+  private async _plannerRecipientEmails(row: ClaimRow): Promise<string[]> {
+    const plannerIds = await this._claimPeriodPlannerIds(row);
+    if (plannerIds.length === 0) return [];
+    const planners = await this.prisma.client.user.findMany({
+      where: { id: { in: plannerIds }, active: true, deletedAt: null },
+      select: {
+        email: true,
+        liderUser: { select: { email: true, active: true, deletedAt: true } },
+      },
+    });
+    const out: string[] = [];
+    for (const p of planners) {
+      if (p.email) out.push(p.email.toLowerCase());
+      const lider = p.liderUser;
+      if (lider?.email && lider.active && lider.deletedAt === null) {
+        out.push(lider.email.toLowerCase());
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Who led the claim's vehicle during the claim period (docs/29 U8):
+   *  - claim WITH an outing → that trip's snapshot `Delegation.plannerId`
+   *    (R5; `null` on a legacy trip of a vehicle without a planista → none);
+   *  - claim WITHOUT an outing → every planista whose journal row overlaps
+   *    the period: `validFrom < dateEnd + 1 day AND (validTo IS NULL OR
+   *    validTo >= dateStart)`. The claim dates are whole days (`@db.Date`), a
+   *    journal row is a timestamp range, so the end of the period is the END
+   *    of `dateEnd` — a transfer during the last day still counts both.
+   */
+  private async _claimPeriodPlannerIds(row: ClaimRow): Promise<string[]> {
+    if (row.delegationId) {
+      const trip = await this.prisma.client.delegation.findFirst({
+        where: { id: row.delegationId },
+        select: { plannerId: true },
+      });
+      return trip?.plannerId ? [trip.plannerId] : [];
+    }
+    if (!row.vehicleId) return [];
+    const periodEndExclusive = new Date(row.dateEnd.getTime() + MS_PER_DAY);
+    const rows = await this.prisma.client.vehiclePlannerAssignment.findMany({
+      where: {
+        vehicleId: row.vehicleId,
+        validFrom: { lt: periodEndExclusive },
+        OR: [{ validTo: null }, { validTo: { gte: row.dateStart } }],
+      },
+      select: { plannerId: true },
+    });
+    return [...new Set(rows.map((r) => r.plannerId))];
   }
 
   /**
@@ -3047,6 +4099,7 @@ export class ClaimsService {
       paymentEur: row.paymentEur,
       ratePerKmEffective: row.ratePerKmEffective,
       comment: row.comment,
+      decisionComment: row.decisionComment,
       orderNumber: row.orderNumber,
       orderDate: row.orderDate
         ? row.orderDate.toISOString().slice(0, 10)
@@ -3085,17 +4138,18 @@ export class ClaimsService {
   private async _requireCarrierProfile(
     user: AuthUser,
   ): Promise<{ id: string }> {
+    // scope: the caller's own carrier — Carrier.userId = user.sub; only a
+    // przewoznik has one (docs/25 §0).
     if (user.role !== 'przewoznik') {
       // Other roles don't have a carrier profile; the caller decides whether
       // that's an error (submit/preview) or a no-op (list).
       throw new ForbiddenException('Wymaga konta przewoźnika');
     }
-    const list = await this.carriers.list({ limit: 200 });
-    const mine = list.find((c) => c.userId === user.sub);
-    if (!mine) {
+    const carrierId = await this.carriers.findIdByUserId(user.sub);
+    if (!carrierId) {
       throw new ForbiddenException('Brak profilu przewoźnika');
     }
-    return { id: mine.id };
+    return { id: carrierId };
   }
 
   /**
@@ -3180,23 +4234,12 @@ export class ClaimsService {
     user: AuthUser,
     filters: ClaimFilters,
   ): Promise<ClaimListFilters> {
+    // scope: which wnioski the list returns — all for admin / pracownik, the own
+    // carrier's (Claim.carrierId) for przewoznik, 403 otherwise (docs/25 §0).
     // Full, unscoped access — the only two roles that see every carrier's
     // wnioski (docs/03-roles.md access matrix).
     if (user.role === 'admin' || user.role === 'pracownik') {
       return filters;
-    }
-    if (user.role === 'opiekun') {
-      // Opiekun sees ONLY wnioski of the carriers they supervise
-      // (docs/03-roles.md#opiekun). A client-supplied `carrierId` must be one
-      // of theirs (else 403); the server-injected `carrierOpiekunId` relation
-      // filter is applied unconditionally as defence-in-depth.
-      if (filters.carrierId) {
-        const owned = await this.carriers.listIdsForOpiekun(user.sub);
-        if (!owned.includes(filters.carrierId)) {
-          throw new ForbiddenException('Brak uprawnień do tego przewoźnika');
-        }
-      }
-      return { ...filters, carrierOpiekunId: user.sub };
     }
     if (user.role === 'przewoznik') {
       const carrier = await this._requireCarrierProfile(user);
@@ -3205,7 +4248,8 @@ export class ClaimsService {
       }
       return { ...filters, carrierId: carrier.id };
     }
-    // planista / dyspozytor / eksport / weryfikator — no claims access.
+    // opiekun (decision 2026-10-22, docs/03-roles.md#opiekun) / planista /
+    // dyspozytor / eksport / weryfikator — no claims access.
     throw new ForbiddenException('Brak uprawnień');
   }
 
@@ -3237,7 +4281,6 @@ export class ClaimsService {
       'http://localhost:3000'
     ).replace(/\/$/, '');
     const carrierName = await this._resolveCarrierDisplayName(row.carrierId);
-    const nz = encodeURIComponent(row.nrZgl);
     const warn = (err: unknown) =>
       this.logger.warn({
         msg: 'claim submitted enqueue failed',
@@ -3251,6 +4294,7 @@ export class ClaimsService {
       nrZgl: row.nrZgl,
       carrierName,
       vehiclePlate: row.vehiclePlateSnapshot,
+      vehicleSideNumber: row.vehicle?.sideNumber ?? null,
       periodFrom: row.dateStart.toISOString().slice(0, 10),
       periodTo: row.dateEnd.toISOString().slice(0, 10),
       kmDriven: row.mileage.toFixed(0),
@@ -3259,7 +4303,7 @@ export class ClaimsService {
       drivenDays: row.drivenDays.toFixed(2),
       paymentEur: row.paymentEur.toFixed(2),
     };
-    const employeeDeeplink = `${appUrl}/employee/claims/${nz}`;
+    const employeeDeeplink = employeeClaimDeeplink(appUrl, row.nrZgl);
 
     // Carrier gets a receipt — no open button (only staff may open wnioski).
     if (targets.carrierEmail) {
@@ -3347,6 +4391,7 @@ export class ClaimsService {
           nrZgl: row.nrZgl,
           carrierName,
           vehiclePlate: row.vehiclePlateSnapshot,
+          vehicleSideNumber: row.vehicle?.sideNumber ?? null,
           kwota,
           // Context for the decision: what was asked, what was paid, what is
           // still claimable. `origPaymentEur` is the ONLY honest "requested"
@@ -3358,9 +4403,9 @@ export class ClaimsService {
               : '0.00',
           maksimum: maxAmount.toFixed(2),
           tresc,
-          // Employee list deeplink — same `?nrZgl=` pattern the other internal
-          // claim mails use to open the ClaimModal on arrival.
-          deeplink: `${appUrl}/employee/claims?nrZgl=${nz}`,
+          // Employee list deeplink — the same `?nrZgl=` shape every internal
+          // claim mail uses to open the ClaimModal on arrival.
+          deeplink: employeeClaimDeeplink(appUrl, row.nrZgl),
         })
         .catch(warn('reklamacja internal enqueue failed'));
     }
@@ -3426,6 +4471,7 @@ export class ClaimsService {
         nrZgl: row.nrZgl,
         resolution: row.reklamacjaResolution,
         vehiclePlate: row.vehiclePlateSnapshot,
+        vehicleSideNumber: row.vehicle?.sideNumber ?? null,
         // Paid figure on UZNANA = the carrier's own frozen kwota.
         kwota: (row.reklamacjaAmount ?? 0).toFixed(2),
         orderNumber: row.reklamacjaOrderNumber ?? undefined,
@@ -3479,6 +4525,209 @@ function formatDdMmYyyy(d: Date): string {
   return `${dd}.${mm}.${yyyy}`;
 }
 
+/** ISO `YYYY-MM-DD` → `dd.MM.yyyy` (string surgery — no `Date`, no timezone). */
+function isoToDdMmYyyy(iso: string): string {
+  const [y, m, d] = iso.split('-');
+  return `${d ?? ''}.${m ?? ''}.${y ?? ''}`;
+}
+
+/**
+ * 422 `CLAIM_BOARD_INCOMPLETE` — an accept of a mixed period while counted
+ * days of a guaranteed ISO week have no board row. The machine code and the
+ * ISO dates travel under `extensions` (the only keys `ProblemDetailsFilter`
+ * forwards); the top-level `code` serves the in-process unit tests, same as
+ * the sibling gates.
+ */
+function boardIncompleteException(
+  missingDates: readonly string[],
+): UnprocessableEntityException {
+  const n = missingDates.length;
+  const dates = missingDates.map(isoToDdMmYyyy).join(', ');
+  return new UnprocessableEntityException({
+    code: CLAIM_BOARD_INCOMPLETE,
+    message:
+      `Nie można zaakceptować wniosku — brak przebiegu na tablicy km za ${n} ` +
+      `${n === 1 ? 'dzień' : 'dni'} w tygodniach z gwarancją: ${dates}. ` +
+      `Poczekaj, aż weryfikator uzupełni dane.`,
+    extensions: { code: CLAIM_BOARD_INCOMPLETE, missingDates: [...missingDates] },
+  });
+}
+
+/**
+ * Wire projection of a board settlement (`ClaimBoardSettlementSchema`).
+ * `null` for an all-active period — there is nothing on the board to show.
+ */
+function toBoardSettlementDto(
+  settlement: ClaimSettlement,
+): ClaimBoardSettlement | null {
+  if (settlement.mileageSource !== 'board' || settlement.board === null) {
+    return null;
+  }
+  return {
+    mileageEffective: settlement.mileageEffective,
+    kmDifference: settlement.kmDifference,
+    paymentEur: settlement.paymentEur,
+    weeks: settlement.board.weeks,
+    missingDates: settlement.board.missingDates,
+    complete: settlement.board.complete,
+  };
+}
+
+/**
+ * Wire projection of the break before the linked wyjazd
+ * (`ClaimDelegationBreakSchema`, docs/33 §4.4, docs/14 §22.6) — every number
+ * and flag from `delegationBreakFacts` (the derivation behind the delegation
+ * chip too). `null` without a linked wyjazd, without its break snapshots, or
+ * without an actual departure (a wniosek's wyjazd is `zjechal`, so the last
+ * only guards legacy data).
+ */
+function claimDelegationBreak(row: ClaimRow): ClaimDelegationBreak | null {
+  if (row.delegationDepartureAt === null) return null;
+  const facts = delegationBreakFacts({
+    breakAnchorAt: row.delegationBreakAnchorAt,
+    breakDeadlineAt: row.delegationBreakDeadlineAt,
+    departureAt: row.delegationDepartureAt,
+    actualDepartureAt: row.delegationActualDepartureAt,
+  });
+  if (
+    facts === null ||
+    facts.actualDepartureDay === null ||
+    facts.actualWorkingDays === null ||
+    facts.actualPastDeadline === null
+  ) {
+    return null;
+  }
+  return {
+    anchorDate: toIsoDateOnly(facts.anchorDay),
+    deadlineDate: toIsoDateOnly(facts.deadlineDay),
+    plannedDepartureDate: toIsoDateOnly(facts.plannedDepartureDay),
+    actualDepartureDate: toIsoDateOnly(facts.actualDepartureDay),
+    plannedWorkingDays: facts.plannedWorkingDays,
+    actualWorkingDays: facts.actualWorkingDays,
+    limitWorkingDays: facts.limitWorkingDays,
+    plannedPastDeadline: facts.plannedPastDeadline,
+    actualPastDeadline: facts.actualPastDeadline,
+  };
+}
+
+// ─── Limits-refresh dry run: per-week diff ───────────────
+
+/** One side ("było" / "będzie") of a week in `RecalcLimitsPreviewDto.changedWeeks`. */
+type WeekLimitFigures = RecalcLimitsChangedWeek['current'];
+
+/** A persisted breakdown row narrowed to what the diff compares. */
+interface StoredWeekFigures extends WeekLimitFigures {
+  isoWeek: string;
+}
+
+/** Result of {@link diffWeekLimits}. */
+interface WeekLimitsDiff {
+  /** Weeks whose limits differ, ascending by `isoWeek`. */
+  changedWeeks: RecalcLimitsChangedWeek[];
+  /** Weeks present on both sides with identical limits. */
+  unchangedWeekCount: number;
+  /** Fresh weeks the stored breakdown has no row for (legacy / malformed row). */
+  unmatchedWeeks: string[];
+}
+
+function finiteOrNull(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+/**
+ * Index the persisted `Claim.breakdown.breakdown` rows by `isoWeek`. The DB
+ * read path does not run Zod, so the rows are narrowed defensively: a row
+ * needs a string `isoWeek` plus finite `kmPerDay` + `ratePerKm` (exactly what
+ * `limitsSnapshotFromBreakdown` requires to freeze a week); a missing
+ * `kmPerSaturday` / `kmInWeek` reads as `0` (the engine's Saturday fold).
+ * Anything else — e.g. a pre-2026-10-29 monthly row — is skipped.
+ */
+function indexStoredWeeks(rows: unknown): Map<string, StoredWeekFigures> {
+  const out = new Map<string, StoredWeekFigures>();
+  if (!Array.isArray(rows)) return out;
+  for (const row of rows as readonly unknown[]) {
+    if (row === null || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const kmPerDay = finiteOrNull(r.kmPerDay);
+    const ratePerKm = finiteOrNull(r.ratePerKm);
+    if (typeof r.isoWeek !== 'string' || kmPerDay === null || ratePerKm === null) {
+      continue;
+    }
+    out.set(r.isoWeek, {
+      isoWeek: r.isoWeek,
+      kmPerDay,
+      ratePerKm,
+      kmPerSaturday: finiteOrNull(r.kmPerSaturday) ?? 0,
+      kmInWeek: finiteOrNull(r.kmInWeek) ?? 0,
+    });
+  }
+  return out;
+}
+
+function weekFigures(row: WeekLimitFigures): WeekLimitFigures {
+  return {
+    kmPerDay: row.kmPerDay,
+    ratePerKm: row.ratePerKm,
+    kmPerSaturday: row.kmPerSaturday,
+    kmInWeek: row.kmInWeek,
+  };
+}
+
+/**
+ * `changedWeeks` / `unchangedWeekCount` of the limits-refresh dry run
+ * (docs/13 `GET /claims/:nrZgl/recalc-limits/preview`, docs/14 §18.8).
+ *
+ * Pairs the STORED breakdown rows (the limits snapshot the wniosek carries)
+ * with the FRESH rows computed from today's `weekly_limits` by `isoWeek`. A
+ * refresh never moves the period, so both sides cover the same weeks. A week
+ * is "changed" when any of the three LIMITS differs — `kmPerDay`, `ratePerKm`
+ * or `kmPerSaturday`; `kmInWeek` is reported on both sides but does not by
+ * itself make a week changed (a `hoursAdjusted` share moving between weeks is
+ * a consequence, not a limit edit). `periodStart` / `periodEnd` are the
+ * week's days inside the claim period, from the fresh row.
+ *
+ * Pure — no IO, never throws.
+ */
+function diffWeekLimits(
+  stored: unknown,
+  fresh: readonly WeekBreakdown[],
+): WeekLimitsDiff {
+  const before = indexStoredWeeks(stored);
+  // `YYYY-Www` keys sort chronologically as plain strings (code-unit order).
+  const ordered = [...fresh].sort((a, b) =>
+    a.isoWeek < b.isoWeek ? -1 : a.isoWeek > b.isoWeek ? 1 : 0,
+  );
+  const diff: WeekLimitsDiff = {
+    changedWeeks: [],
+    unchangedWeekCount: 0,
+    unmatchedWeeks: [],
+  };
+
+  for (const row of ordered) {
+    const prev = before.get(row.isoWeek);
+    if (prev === undefined) {
+      diff.unmatchedWeeks.push(row.isoWeek);
+      continue;
+    }
+    const same =
+      prev.kmPerDay === row.kmPerDay &&
+      prev.ratePerKm === row.ratePerKm &&
+      prev.kmPerSaturday === row.kmPerSaturday;
+    if (same) {
+      diff.unchangedWeekCount += 1;
+      continue;
+    }
+    diff.changedWeeks.push({
+      isoWeek: row.isoWeek,
+      periodStart: row.periodStart,
+      periodEnd: row.periodEnd,
+      current: weekFigures(prev),
+      next: weekFigures(row),
+    });
+  }
+  return diff;
+}
+
 /**
  * "Today" as UTC midnight of the current calendar date in the business
  * timezone (Europe/Warsaw) is now sourced from the shared
@@ -3495,6 +4744,16 @@ function isoDateToMidnightUtc(iso: string): Date | null {
   return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
 }
 
+/**
+ * Strict `YYYY-MM-DD` → UTC midnight: `null` for a missing value, a malformed
+ * string or a non-existent calendar day (`2025-02-30` does not roll over).
+ */
+function parseStrictIsoDate(iso: string | undefined): Date | null {
+  if (iso === undefined) return null;
+  const d = isoDateToMidnightUtc(iso);
+  return d && toIsoDateOnly(d) === iso ? d : null;
+}
+
 /** `to - from` in whole calendar days (floor). Negative if `from > to`. */
 function daysBetween(from: Date, to: Date): number {
   const ms = to.getTime() - from.getTime();
@@ -3504,6 +4763,19 @@ function daysBetween(from: Date, to: Date): number {
 /** Inclusive day count between two UTC-midnight dates (e.g. same-day → 1). */
 function daysBetweenInclusive(from: Date, to: Date): number {
   return Math.max(0, daysBetween(from, to)) + 1;
+}
+
+/**
+ * Employee-side deeplink to ONE wniosek (UWAGI #2, 2026-10-22). The only
+ * employee claim page is the list `/employee/claims`; `ClaimsListView` consumes
+ * `?nrZgl=` once and opens the ClaimModal on arrival. There is NO
+ * `/employee/claims/{nrZgl}` route, so every internal claim mail (submit,
+ * decision, Approver authorization, reklamacja) links through here. A trailing
+ * slash on `APP_URL` is tolerated.
+ */
+function employeeClaimDeeplink(appUrl: string, nrZgl: string): string {
+  const base = appUrl.replace(/\/$/u, '');
+  return `${base}/employee/claims?nrZgl=${encodeURIComponent(nrZgl)}`;
 }
 
 function isValidEmail(s: string): boolean {
@@ -3597,6 +4869,12 @@ interface RecalcOutputs {
   kmPerDay: number;
   breakdown: KmCalcBreakdown;
   mileage: number;
+  /**
+   * Live board settlement of a mixed period (`null` for an all-active one).
+   * Read by the verification C4 branch and the accept board gates; never
+   * persisted (`_applyCorrectionsToPatch` copies the columns only).
+   */
+  board: SettlementBoard | null;
 }
 
 /**
@@ -3643,10 +4921,12 @@ function toIsoDateOnly(d: Date): string {
 }
 
 /**
- * Truncate any `Date` to UTC midnight of its calendar day. Used to derive a
- * claim period boundary from a delegation timestamp (`departureAt` carries a
- * time; `plannedReturnAt`/`actualReturnAt` are already date-only but we
- * normalise defensively).
+ * Truncate a `Date` to UTC midnight of its RAW UTC calendar day. Only for
+ * values whose UTC date part already IS the business date (docs/19 #16): the
+ * wall-clock-labelled `actualDepartureAt` / `actualReturnAt` and the date-only
+ * `plannedReturnAt` / stored claim `dateStart` / `dateEnd`. Never for a TRUE
+ * instant such as `departureAt` — a just-after-midnight Warsaw time sits on the
+ * previous UTC day; those go through `startOfBusinessDayUtc` (UWAGI #29).
  */
 function startOfUtcDay(d: Date): Date {
   return new Date(

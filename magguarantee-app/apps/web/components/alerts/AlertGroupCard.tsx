@@ -1,23 +1,33 @@
 'use client';
 
-// One category zone («Przewoźnicy» / «Pojazdy» / «Kierowcy»): a card with a
-// header (icon + title + count) over a list of alert rows, already sorted
-// most-urgent-first by the API.
+// One category zone («Przewoźnicy» / «Pojazdy» / «Naczepy» / «Kierowcy»): a
+// card with a header (icon + title + count) over a list of alert rows, already
+// sorted most-urgent-first by the API.
 
-import { Building2, Truck, Users, type LucideIcon } from 'lucide-react';
+import { Building2, Container, Truck, Users, type LucideIcon } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
 import type { AlertGroup } from '@magguarantee/shared';
+
+import { alertHref } from '@/lib/alerts/alertLinks';
 
 import { AlertRow } from './AlertRow';
 
 const CATEGORY_ICON: Record<AlertGroup['category'], LucideIcon> = {
   carrier: Building2,
   vehicle: Truck,
+  trailer: Container,
   driver: Users,
 };
 
-export function AlertGroupCard({ group }: { group: AlertGroup }) {
+export function AlertGroupCard({
+  group,
+  loginByCarrierId,
+}: {
+  group: AlertGroup;
+  /** carrierId → login, for the «Dokumenty» tab links (opiekun fleet cache). */
+  loginByCarrierId: ReadonlyMap<string, string>;
+}) {
   const t = useTranslations('alerts');
   const Icon = CATEGORY_ICON[group.category];
 
@@ -34,7 +44,7 @@ export function AlertGroupCard({ group }: { group: AlertGroup }) {
       </header>
       <div className="flex flex-col gap-2 p-3">
         {group.items.map((item) => (
-          <AlertRow key={item.id} item={item} />
+          <AlertRow key={item.id} item={item} href={alertHref(item, loginByCarrierId)} />
         ))}
       </div>
     </section>

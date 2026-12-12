@@ -3,7 +3,8 @@
 // Covers:
 //   - markReady (zgloszony→gotowy flip + rollback gotowy→zgloszony pre-w_trasie,
 //     and the rollback-after-w_trasie 422),
-//   - markInTransit (gotowy→w_trasie, stamps verifiedBy/At),
+//   - markInTransit (gotowy→w_trasie, stamps verifiedBy/At + the departure
+//     document snapshots), and that zjechał / cancel never rewrite them,
 //   - markReturned (w_trasie→zjechal: actualReturnAt, lastDroveAt = max(...),
 //     and the claims auto-recalc call),
 //   - cancel (admin any active; carrier own zgloszony unchanged).
@@ -24,6 +25,10 @@ import {
   type MarkReturnedDto,
 } from '@magguarantee/shared';
 
+import {
+  AuditContext,
+  type AuditContextStore,
+} from '../../common/audit/audit-context';
 import type { ClaimsService } from '../claims/claims.service';
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
 import type { CarrierReadinessService } from '../carriers/carrier-readiness.service';
@@ -34,22 +39,26 @@ import type { VehiclesRepository } from '../vehicles/vehicles.repository';
 import {
   DelegationsRepository,
   type DelegationRow,
+  type DepartureSnapshotInputs,
 } from './delegations.repository';
-import { DelegationsService } from './delegations.service';
+import {
+  DelegationsService,
+  MARK_READY_AUDIT_ACTIONS,
+} from './delegations.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
 
 const VEHICLE_ID = 'veh-1';
 const CARRIER_ID = 'carrier-1';
 const CARRIER_USER = 'user-1';
 
 function auth(role: AuthUser['role'], sub = `u-${role}`): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: role,
     email: `${role}@example.com`,
     name: role,
-    role,
     mustChangePassword: false,
-  };
+  });
 }
 
 function makeRow(overrides: Partial<DelegationRow> = {}): DelegationRow {
@@ -59,6 +68,7 @@ function makeRow(overrides: Partial<DelegationRow> = {}): DelegationRow {
     vehicle: {
       id: VEHICLE_ID,
       plateNumber: 'PL123',
+      sideNumber: null,
       // Porozumienie flag carried on the vehicle mini (claims guarantee gate);
       // transitions tests don't depend on it → `null` baseline.
       agreement: null,
@@ -69,11 +79,16 @@ function makeRow(overrides: Partial<DelegationRow> = {}): DelegationRow {
       rateUe: 1.2,
       rateExport: 1.3,
       rateImport: 1.4,
+      ratesPlusTolls: false,
+      agreementScans: [],
+      gpsDeviceNumber: null,
       plannerId: null,
       dispatchTeamId: null,
       dispatchTeam: null,
       planner: null,
     },
+    plannerId: null,
+    planner: null,
     trailerId: 'trl-1',
     trailer: null,
     driverId: 'drv-1',
@@ -103,6 +118,19 @@ function makeRow(overrides: Partial<DelegationRow> = {}): DelegationRow {
     spedOrderNumber: null,
     notes: null,
     claimId: null,
+    cancelledAt: null,
+    cancelledById: null,
+    cancelledBy: null,
+    cancelReason: null,
+    restoredAt: null,
+    restoredById: null,
+    restoredBy: null,
+    gpsDeviceNumberAtDeparture: null,
+    agreementEffectiveAtDeparture: null,
+    carrierDocsCompleteAtDeparture: null,
+    breakAnchorAt: null,
+    breakDeadlineAt: null,
+    lateNotice: false,
     createdAt: new Date('2026-05-31T08:00:00.000Z'),
     updatedAt: new Date('2026-05-31T08:00:00.000Z'),
     deletedAt: null,
@@ -117,6 +145,7 @@ interface Built {
   vehicleFindSpy: jest.Mock;
   recalcSpy: jest.Mock;
   recalcDepartureSpy: jest.Mock;
+  snapshotInputsSpy: jest.Mock;
 }
 
 function build(opts: {
@@ -131,9 +160,29 @@ function build(opts: {
     }),
   );
   const findByIdSpy = jest.fn(async () => opts.row);
+  // docs/33 §4.4, §4.6 + decision 2026-11-18 — markInTransit snapshot inputs:
+  // no device, no anchor, on porozumienie, every company document (the
+  // dedicated snapshot cases live in delegations.service.time-rules.spec).
+  const snapshotInputsSpy = jest.fn(async (): Promise<DepartureSnapshotInputs> => ({
+    gpsDeviceNumber: null,
+    lastReturnAt: null,
+    agreement: {
+      agreement: true,
+      attachments: [{ category: 'agreement', status: 'approved', expiresAt: null, deletedAt: null }],
+    },
+    carrierDocuments: {
+      registryKind: 'ceidg',
+      cabotageDe: false,
+      files: [
+        { category: 'insurance', status: 'approved', expiresAt: null, deletedAt: null },
+        { category: 'ceidg', status: 'approved', expiresAt: null, deletedAt: null },
+      ],
+    },
+  }));
   const delegations = {
     findById: findByIdSpy,
     update: updateSpy,
+    findDepartureSnapshotInputs: snapshotInputsSpy,
   } as unknown as DelegationsRepository;
 
   const vehicleUpdateSpy = jest.fn(async () => ({}));
@@ -154,7 +203,7 @@ function build(opts: {
   } as unknown as ClaimsService;
 
   const carriers = {
-    list: jest.fn(async () => [{ id: CARRIER_ID, userId: CARRIER_USER }]),
+    findIdByUserId: jest.fn(async (userId: string) => (userId === CARRIER_USER ? CARRIER_ID : null)),
   } as unknown as CarriersRepository;
 
   const service = new DelegationsService(
@@ -173,6 +222,7 @@ function build(opts: {
     vehicleFindSpy,
     recalcSpy,
     recalcDepartureSpy,
+    snapshotInputsSpy,
   };
 }
 
@@ -237,6 +287,75 @@ describe('DelegationsService.markReady', () => {
       service.markReady(auth('eksport'), 'deleg-1', dto),
     ).rejects.toBeInstanceOf(UnprocessableEntityException);
     expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  // ── audit contribution (2026-08-14 logging audit, item 22) ──
+  // The interceptor's store is simulated with `AuditContext.run`; the
+  // decorator→interceptor half is covered in `audit-coverage.spec.ts`.
+
+  async function inAuditContext(
+    fn: () => Promise<unknown>,
+  ): Promise<AuditContextStore> {
+    const store: AuditContextStore = {
+      actor: { userId: 'u-eksport', userRole: 'eksport' },
+      ipAddress: null,
+    };
+    await AuditContext.run(store, async () => {
+      await fn();
+    });
+    return store;
+  }
+
+  it('rollback renames the audit row to delegation.rollbackReady + before = gotowy', async () => {
+    const readyAt = new Date('2026-06-01T06:00:00.000Z');
+    const { service } = build({
+      row: makeRow({
+        status: 'gotowy',
+        spedOrderNumber: 'SPED-OLD',
+        readyById: 'u-eksport',
+        readyAt,
+      }),
+    });
+    const store = await inAuditContext(() =>
+      service.markReady(auth('eksport'), 'deleg-1', { rollback: true }),
+    );
+    expect(store.action).toBe(MARK_READY_AUDIT_ACTIONS.rollback);
+    expect(store.action).toBe('delegation.rollbackReady');
+    expect(store.before).toEqual({
+      status: 'gotowy',
+      spedOrderNumber: 'SPED-OLD',
+      readyById: 'u-eksport',
+      readyAt: readyAt.toISOString(),
+    });
+  });
+
+  it('forward flip keeps the decorator action (no override) + before = zgloszony', async () => {
+    const { service } = build({ row: makeRow({ status: 'zgloszony' }) });
+    const store = await inAuditContext(() =>
+      service.markReady(auth('eksport'), 'deleg-1', dto),
+    );
+    expect(store.action).toBeUndefined();
+    expect(store.before).toEqual({
+      status: 'zgloszony',
+      spedOrderNumber: null,
+      readyById: null,
+      readyAt: null,
+    });
+  });
+
+  it('an illegal rollback leaves the audit context untouched (no row is written anyway)', async () => {
+    const { service } = build({ row: makeRow({ status: 'w_trasie' }) });
+    const store: AuditContextStore = {
+      actor: { userId: 'u-eksport', userRole: 'eksport' },
+      ipAddress: null,
+    };
+    await expect(
+      AuditContext.run(store, () =>
+        service.markReady(auth('eksport'), 'deleg-1', { rollback: true }),
+      ),
+    ).rejects.toBeInstanceOf(UnprocessableEntityException);
+    expect(store.action).toBeUndefined();
+    expect(store.before).toBeUndefined();
   });
 });
 
@@ -309,6 +428,19 @@ describe('DelegationsService.markInTransit', () => {
     expect(out.actualDepartureAt).toBe('2026-06-03T00:00:00.000Z');
   });
 
+  // docs/37 §5.2 decision 11 — a planned trip departs even when one of its
+  // records got a «Do uzupełnienia» mark after it was reported: no readiness /
+  // marks gate here (readiness, trailers and drivers are `{}` in this harness —
+  // any read of them would throw).
+  it('a mark on the trip records does not stop «W trasie»', async () => {
+    const { service, vehicleFindSpy, updateSpy } = build({ row: makeRow({ status: 'gotowy' }) });
+    const marked = { id: VEHICLE_ID, lastDroveAt: null, pendingFields: ['gpsAgreementScan', 'type'] };
+    vehicleFindSpy.mockResolvedValue(marked);
+    const out = await service.markInTransit(auth('weryfikator'), 'deleg-1', dto);
+    expect(out.status).toBe('w_trasie');
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('stores the FULL actualDepartureAt datetime verbatim (no midnight normalisation)', async () => {
     // The weryfikator now captures the exact moment — the wall-clock time must
     // survive (the linked wniosek derives `timeFrom` from it).
@@ -327,7 +459,7 @@ describe('DelegationsService.markInTransit', () => {
 
   it('an actual-departure on the reported departure DAY is allowed (>= boundary)', async () => {
     // departureAt is 2026-06-01T08:00Z; a same-DAY actual departure (00:00Z)
-    // must pass the not-before-departureAt gate (UTC-day granularity).
+    // must pass the not-before-departureAt gate (Warsaw-day granularity).
     const { service, updateSpy } = build({ row: makeRow({ status: 'gotowy' }) });
     const out = await service.markInTransit(auth('weryfikator'), 'deleg-1', {
       actualDepartureAt: '2026-06-01',
@@ -400,6 +532,64 @@ describe('DelegationsService.markInTransit', () => {
       service.markInTransit(auth('weryfikator'), 'deleg-1', dto),
     ).rejects.toBeInstanceOf(UnprocessableEntityException);
     expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  it('writes the document snapshots (true / false, never null) in the SAME update as the status', async () => {
+    const { service, updateSpy, snapshotInputsSpy } = build({ row: makeRow({ status: 'gotowy' }) });
+    await service.markInTransit(auth('weryfikator'), 'deleg-1', dto);
+    expect(snapshotInputsSpy).toHaveBeenCalledWith(VEHICLE_ID, 'deleg-1');
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy.mock.calls[0]![1]).toMatchObject({
+      status: 'w_trasie',
+      agreementEffectiveAtDeparture: true,
+      carrierDocsCompleteAtDeparture: true,
+    });
+  });
+});
+
+// ─── departure snapshots are never rewritten after w_trasie ──
+//
+// User decision 2026-11-18: `agreementEffectiveAtDeparture` /
+// `carrierDocsCompleteAtDeparture` (like `gpsDeviceNumberAtDeparture`) are
+// written by `markInTransit` only — zjechał and cancel neither read the
+// snapshot inputs nor put the snapshot keys in their update.
+
+describe('DelegationsService — departure snapshots after w_trasie', () => {
+  const SNAPSHOT_KEYS = [
+    'gpsDeviceNumberAtDeparture',
+    'agreementEffectiveAtDeparture',
+    'carrierDocsCompleteAtDeparture',
+  ] as const;
+  const departed = (): DelegationRow =>
+    makeRow({
+      status: 'w_trasie',
+      actualDepartureAt: new Date('2026-06-02T08:00:00.000Z'),
+      gpsDeviceNumberAtDeparture: 'GPS-1',
+      // On porozumienie at departure, documents missing at departure.
+      agreementEffectiveAtDeparture: true,
+      carrierDocsCompleteAtDeparture: false,
+    });
+
+  function expectSnapshotUntouched(built: Built): void {
+    expect(built.snapshotInputsSpy).not.toHaveBeenCalled();
+    expect(built.updateSpy).toHaveBeenCalledTimes(1);
+    const patch = built.updateSpy.mock.calls[0]![1] as Record<string, unknown>;
+    for (const key of SNAPSHOT_KEYS) expect(patch).not.toHaveProperty(key);
+  }
+
+  it('w_trasie → zjechał keeps them', async () => {
+    const built = build({ row: departed() });
+    const out = await built.service.markReturned(auth('weryfikator'), 'deleg-1', {
+      actualReturnAt: '2026-06-07',
+    });
+    expect(out.status).toBe('zjechal');
+    expectSnapshotUntouched(built);
+  });
+
+  it('w_trasie → anulowany (admin) keeps them', async () => {
+    const built = build({ row: departed() });
+    await built.service.cancel(auth('admin'), 'deleg-1', {});
+    expectSnapshotUntouched(built);
   });
 });
 
@@ -529,6 +719,209 @@ describe('DelegationsService.markReturned', () => {
     ).rejects.toBeInstanceOf(UnprocessableEntityException);
     expect(updateSpy).not.toHaveBeenCalled();
     expect(recalcSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ─── "not in the future" = Warsaw wall-clock now (UWAGI #1, 2026-10-22) ──────
+//
+// `actualDepartureAt` / `actualReturnAt` are Warsaw wall-clock LABELLED UTC (the
+// weryfikator dialogs append `:00Z` to the typed wall-clock), so the guards must
+// compare them with `businessWallClockUtc()`, not the real instant `Date.now()`
+// — otherwise a wall-clock within the last 1 h (CET) / 2 h (CEST) is rejected as
+// "in the future". The literal `2999-01-01` cases above never reach that
+// boundary, so the clock is frozen here in both offsets.
+//
+// Only `Date` is faked: every timer / tick API stays real so the async service
+// chain (awaited repository fakes) never stalls. A `jest.spyOn(Date, 'now')`
+// would NOT be enough — the helper reads a no-arg `new Date()`.
+
+/** Everything `jest.useFakeTimers` can fake EXCEPT `Date` (global type from @types/jest). */
+const NON_DATE_FAKEABLE_APIS: FakeableAPI[] = [
+  'hrtime',
+  'nextTick',
+  'performance',
+  'queueMicrotask',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
+  'requestIdleCallback',
+  'cancelIdleCallback',
+  'setImmediate',
+  'clearImmediate',
+  'setInterval',
+  'clearInterval',
+  'setTimeout',
+  'clearTimeout',
+];
+
+/** Shift an ISO instant by whole minutes → ISO string (fixture helper). */
+function plusMinutes(iso: string, minutes: number): string {
+  return new Date(new Date(iso).getTime() + minutes * 60_000).toISOString();
+}
+
+async function captureError(fn: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await fn();
+  } catch (e) {
+    return e;
+  }
+  return undefined;
+}
+
+function expect422(thrown: unknown, code: string): void {
+  expect(thrown).toBeInstanceOf(UnprocessableEntityException);
+  expect((thrown as UnprocessableEntityException).getResponse()).toMatchObject({
+    extensions: { code },
+  });
+}
+
+describe('DelegationsService — "now" bound is Warsaw wall-clock (UWAGI #1)', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: NON_DATE_FAKEABLE_APIS });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  describe.each([
+    {
+      season: 'CEST (+02:00)',
+      // 10:00 UTC = 12:00 Warsaw → wall-clock-labelled-UTC "now" = 12:00Z.
+      realNow: '2026-07-15T10:00:00.000Z',
+      warsawNowLabelledUtc: '2026-07-15T12:00:00.000Z',
+      // Reported + captured actual departure days before "now", so neither
+      // lower bound interferes with the upper-bound assertions.
+      departureAt: '2026-07-10T06:00:00.000Z',
+      actualDepartureAt: '2026-07-10T08:00:00.000Z',
+    },
+    {
+      season: 'CET (+01:00)',
+      // 10:00 UTC = 11:00 Warsaw → wall-clock-labelled-UTC "now" = 11:00Z.
+      realNow: '2026-01-15T10:00:00.000Z',
+      warsawNowLabelledUtc: '2026-01-15T11:00:00.000Z',
+      departureAt: '2026-01-10T07:00:00.000Z',
+      actualDepartureAt: '2026-01-10T08:00:00.000Z',
+    },
+  ])('clock frozen in $season', (c) => {
+    beforeEach(() => {
+      jest.setSystemTime(new Date(c.realNow));
+    });
+
+    // ── markInTransit ──
+
+    it('markInTransit: Warsaw now − 30 min passes (it is AFTER the real UTC instant)', async () => {
+      const { service, updateSpy } = build({
+        row: makeRow({ status: 'gotowy', departureAt: new Date(c.departureAt) }),
+      });
+      const actual = plusMinutes(c.warsawNowLabelledUtc, -30);
+      // Sanity: the fixture really sits in the buggy window (after real now)
+      // and the no-arg `new Date()` is frozen.
+      expect(new Date(actual).getTime()).toBeGreaterThan(Date.now());
+      expect(new Date().toISOString()).toBe(c.realNow);
+
+      const out = await service.markInTransit(auth('weryfikator'), 'deleg-1', {
+        actualDepartureAt: actual,
+      });
+
+      expect(out.status).toBe('w_trasie');
+      expect(
+        (updateSpy.mock.calls[0]![1].actualDepartureAt as Date).toISOString(),
+      ).toBe(actual);
+    });
+
+    it('markInTransit: Warsaw now + 30 min → 422 DEPARTURE_DATE_FUTURE — writes nothing', async () => {
+      const { service, updateSpy } = build({
+        row: makeRow({ status: 'gotowy', departureAt: new Date(c.departureAt) }),
+      });
+      const thrown = await captureError(() =>
+        service.markInTransit(auth('weryfikator'), 'deleg-1', {
+          actualDepartureAt: plusMinutes(c.warsawNowLabelledUtc, 30),
+        }),
+      );
+      expect422(thrown, 'DEPARTURE_DATE_FUTURE');
+      expect(updateSpy).not.toHaveBeenCalled();
+    });
+
+    // ── markReturned ──
+
+    it('markReturned: Warsaw now − 30 min passes (it is AFTER the real UTC instant)', async () => {
+      const { service, updateSpy } = build({
+        row: makeRow({
+          status: 'w_trasie',
+          departureAt: new Date(c.departureAt),
+          actualDepartureAt: new Date(c.actualDepartureAt),
+        }),
+      });
+      const actual = plusMinutes(c.warsawNowLabelledUtc, -30);
+      expect(new Date(actual).getTime()).toBeGreaterThan(Date.now());
+
+      const out = await service.markReturned(auth('weryfikator'), 'deleg-1', {
+        actualReturnAt: actual,
+      });
+
+      expect(out.status).toBe('zjechal');
+      expect(
+        (updateSpy.mock.calls[0]![1].actualReturnAt as Date).toISOString(),
+      ).toBe(actual);
+    });
+
+    it('markReturned: Warsaw now + 30 min → 422 RETURN_DATE_FUTURE — writes nothing', async () => {
+      const { service, updateSpy, recalcSpy } = build({
+        row: makeRow({
+          status: 'w_trasie',
+          departureAt: new Date(c.departureAt),
+          actualDepartureAt: new Date(c.actualDepartureAt),
+        }),
+      });
+      const thrown = await captureError(() =>
+        service.markReturned(auth('weryfikator'), 'deleg-1', {
+          actualReturnAt: plusMinutes(c.warsawNowLabelledUtc, 30),
+        }),
+      );
+      expect422(thrown, 'RETURN_DATE_FUTURE');
+      expect(updateSpy).not.toHaveBeenCalled();
+      expect(recalcSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── lower bound: the reported departure DAY is the WARSAW calendar day ──
+  //
+  // `departureAt` is a TRUE UTC instant; `actualDepartureAt` is wall-clock
+  // labelled UTC. The floor is the Warsaw calendar date of `departureAt` at
+  // wall-clock midnight (`startOfBusinessDayUtc`). The former UTC-day
+  // truncation put a reported departure between 00:00–01:59 CEST on the
+  // PREVIOUS day, so the floor was a day too lenient.
+  describe('markInTransit lower bound (reported 2026-07-15 00:30 CEST)', () => {
+    // = 2026-07-15 00:30 Warsaw (CEST). UTC-day truncation would give 14 Jul.
+    const departureAt = new Date('2026-07-14T22:30:00.000Z');
+
+    beforeEach(() => {
+      jest.setSystemTime(new Date('2026-07-20T10:00:00.000Z'));
+    });
+
+    it('rejects wall-clock 14 Jul 23:00 (previous Warsaw day) → 422 DEPARTURE_BEFORE_REPORTED', async () => {
+      const { service, updateSpy } = build({
+        row: makeRow({ status: 'gotowy', departureAt }),
+      });
+      const thrown = await captureError(() =>
+        service.markInTransit(auth('weryfikator'), 'deleg-1', {
+          actualDepartureAt: '2026-07-14T23:00:00.000Z',
+        }),
+      );
+      expect422(thrown, 'DEPARTURE_BEFORE_REPORTED');
+      expect(updateSpy).not.toHaveBeenCalled();
+    });
+
+    it('accepts wall-clock 15 Jul 00:10 (same Warsaw day, earlier than the reported 00:30)', async () => {
+      const { service, updateSpy } = build({
+        row: makeRow({ status: 'gotowy', departureAt }),
+      });
+      const out = await service.markInTransit(auth('weryfikator'), 'deleg-1', {
+        actualDepartureAt: '2026-07-15T00:10:00.000Z',
+      });
+      expect(out.status).toBe('w_trasie');
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

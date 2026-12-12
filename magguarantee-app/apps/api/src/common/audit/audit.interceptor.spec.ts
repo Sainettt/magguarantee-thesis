@@ -191,6 +191,34 @@ describe('AuditInterceptor (pre-Phase-4.4 ambient-tx variant)', () => {
     expect(w.tx).toBe(fp.txClient);
   });
 
+  it('a service-side AuditContext.setTargetType wins over the decorator targetType', async () => {
+    const { writer, logs } = makeAudit();
+    const fp = makePrisma();
+    const config: AuditConfig = {
+      action: 'approveDocument',
+      targetType: 'CarrierAttachment',
+      targetKey: (req) => req.params?.attachmentId,
+    };
+    const interceptor = new AuditInterceptor(makeReflector(config), writer, fp.prisma);
+    const ctx = makeCtx({
+      user: { sub: 'pr-1', role: 'pracownik' },
+      params: { kind: 'vehicle', attachmentId: 'att-1' },
+      method: 'POST',
+      headers: {},
+    });
+    const handler = new Observable<unknown>((subscriber) => {
+      AuditContext.setTargetType('VehicleAttachment');
+      subscriber.next({ attachmentId: 'att-1' });
+      subscriber.complete();
+    });
+
+    await lastValueFrom(interceptor.intercept(ctx, makeNext(handler)));
+
+    expect(logs).toHaveLength(1);
+    expect(logs[0]!.targetType).toBe('VehicleAttachment');
+    expect(logs[0]!.targetKey).toBe('att-1');
+  });
+
   it('handler throws → transaction rolls back, no audit row', async () => {
     const { writer, logs } = makeAudit();
     const fp = makePrisma();
@@ -531,6 +559,51 @@ describe('AuditInterceptor (pre-Phase-4.4 ambient-tx variant)', () => {
     expect(logs[0]!.after).toBeUndefined();
   });
 
+  it('records the route template, never the query string', async () => {
+    const { writer, logs } = makeAudit();
+    const fp = makePrisma();
+    const interceptor = new AuditInterceptor(
+      makeReflector({ action: 'updateCarrier', targetType: 'Carrier' }),
+      writer,
+      fp.prisma,
+    );
+
+    // Matched route: the template wins over the concrete URL.
+    await lastValueFrom(
+      interceptor.intercept(
+        makeCtx({
+          user: { sub: 'admin-1', role: 'admin' },
+          method: 'PATCH',
+          url: '/api/v1/carriers/c-1?nip=1234567890',
+          baseUrl: '',
+          route: { path: '/api/v1/carriers/:id' },
+          headers: {},
+        }),
+        makeNext(of({ id: 'c-1' })),
+      ),
+    );
+    // No route info: the concrete path, query string stripped.
+    await lastValueFrom(
+      interceptor.intercept(
+        makeCtx({
+          user: { sub: 'admin-1', role: 'admin' },
+          method: 'PATCH',
+          url: '/api/v1/carriers/c-1?account=12345678901234567890123456',
+          headers: {},
+        }),
+        makeNext(of({ id: 'c-1' })),
+      ),
+    );
+
+    expect(logs.map((l) => l.metadata?.route)).toEqual([
+      '/api/v1/carriers/:id',
+      '/api/v1/carriers/c-1',
+    ]);
+    expect(JSON.stringify(logs.map((l) => l.metadata))).not.toMatch(
+      /1234567890/,
+    );
+  });
+
   it('merges service-side metadata onto routing metadata', async () => {
     const { writer, logs } = makeAudit();
     const fp = makePrisma();
@@ -567,5 +640,151 @@ describe('AuditInterceptor (pre-Phase-4.4 ambient-tx variant)', () => {
       userAgent: 'jest',
       reason: 'duplicate registration',
     });
+  });
+});
+
+// docs/34 — a route may raise the interactive-transaction timeout
+// (`POST /vehicles/daily-km/import`: the upload is read inside it).
+describe('AuditInterceptor — transactionTimeoutMs', () => {
+  const req = {
+    user: { sub: 'wer-1', role: 'weryfikator' },
+    params: {},
+    body: {},
+    url: '/api/v1/vehicles/daily-km/import',
+    method: 'POST',
+    headers: {},
+  };
+
+  it('passes { timeout } to $transaction when the route sets it', async () => {
+    const { writer } = makeAudit();
+    const fp = makePrisma();
+    const interceptor = new AuditInterceptor(
+      makeReflector({ action: 'vehicle.importDailyKm', transactionTimeoutMs: 30_000 }),
+      writer,
+      fp.prisma,
+    );
+    await lastValueFrom(interceptor.intercept(makeCtx(req), makeNext(of({ ok: true }))));
+    expect(fp.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 30_000 });
+    expect(fp.committed).toBe(true);
+  });
+
+  it('keeps the one-argument call (Prisma defaults) otherwise', async () => {
+    const { writer } = makeAudit();
+    const fp = makePrisma();
+    const interceptor = new AuditInterceptor(
+      makeReflector({ action: 'vehicle.setDailyKm' }),
+      writer,
+      fp.prisma,
+    );
+    await lastValueFrom(interceptor.intercept(makeCtx(req), makeNext(of({ ok: true }))));
+    expect((fp.prisma.$transaction as jest.Mock).mock.calls[0]).toHaveLength(1);
+  });
+});
+
+// docs/39 §4.6 — `AuditContext.afterCommit`: a side effect (the «konto
+// przywrócone» mail) leaves the process only once the data is durable.
+describe('AuditInterceptor — afterCommit callbacks', () => {
+  const REQ = {
+    user: { sub: 'a-1', role: 'admin' },
+    params: { id: 'c-1' },
+    body: {},
+    url: '/api/v1/carriers/c-1/restore',
+    method: 'POST',
+    headers: {},
+  };
+
+  /** A handler that registers `fn` as an after-commit callback, then answers (or throws). */
+  function handlerRegistering(fn: () => void, fail?: Error): Observable<unknown> {
+    return new Observable<unknown>((subscriber) => {
+      AuditContext.afterCommit(fn);
+      if (fail) {
+        subscriber.error(fail);
+        return;
+      }
+      subscriber.next({ id: 'c-1' });
+      subscriber.complete();
+    });
+  }
+
+  it('runs after the commit, not inside the transaction', async () => {
+    const { writer } = makeAudit();
+    const fp = makePrisma();
+    const interceptor = new AuditInterceptor(makeReflector({ action: 'restoreCarrier' }), writer, fp.prisma);
+    const seen: Array<{ committed: boolean }> = [];
+
+    await lastValueFrom(
+      interceptor.intercept(makeCtx(REQ), makeNext(handlerRegistering(() => seen.push({ committed: fp.committed })))),
+    );
+
+    expect(seen).toEqual([{ committed: true }]);
+  });
+
+  it('a handler error rolls back and drops the callbacks', async () => {
+    const { writer } = makeAudit();
+    const fp = makePrisma();
+    const interceptor = new AuditInterceptor(makeReflector({ action: 'restoreCarrier' }), writer, fp.prisma);
+    const fn = jest.fn();
+
+    await expect(
+      lastValueFrom(interceptor.intercept(makeCtx(REQ), makeNext(handlerRegistering(fn, new Error('boom'))))),
+    ).rejects.toThrow('boom');
+
+    expect(fp.rolledBack).toBe(true);
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('a failed audit write rolls back and drops the callbacks too', async () => {
+    const { writer } = makeAudit({ throwOnLog: true });
+    const fp = makePrisma();
+    const interceptor = new AuditInterceptor(makeReflector({ action: 'restoreCarrier' }), writer, fp.prisma);
+    const fn = jest.fn();
+
+    await expect(
+      lastValueFrom(interceptor.intercept(makeCtx(REQ), makeNext(handlerRegistering(fn)))),
+    ).rejects.toThrow('audit write blew up');
+
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('manualTransaction: runs after the handler and the standalone audit write', async () => {
+    const { writer, logs } = makeAudit();
+    const fp = makePrisma();
+    const interceptor = new AuditInterceptor(
+      makeReflector({ action: 'restoreCarrier', manualTransaction: true }),
+      writer,
+      fp.prisma,
+    );
+    const seen: number[] = [];
+
+    await lastValueFrom(
+      interceptor.intercept(makeCtx(REQ), makeNext(handlerRegistering(() => seen.push(logs.length)))),
+    );
+
+    expect(seen).toEqual([1]);
+    expect(fp.txCalls).toBe(0);
+  });
+
+  it('a throwing callback is logged and does not fail the committed request nor the next callback', async () => {
+    const { writer } = makeAudit();
+    const fp = makePrisma();
+    const interceptor = new AuditInterceptor(makeReflector({ action: 'restoreCarrier' }), writer, fp.prisma);
+    const second = jest.fn();
+    const handler = new Observable<unknown>((subscriber) => {
+      AuditContext.afterCommit(() => {
+        throw new Error('queue down');
+      });
+      AuditContext.afterCommit(second);
+      subscriber.next({ id: 'c-1' });
+      subscriber.complete();
+    });
+
+    await expect(lastValueFrom(interceptor.intercept(makeCtx(REQ), makeNext(handler)))).resolves.toEqual({ id: 'c-1' });
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('outside any audited request the callback runs at once (nothing to wait for)', () => {
+    const fn = jest.fn();
+    AuditContext.afterCommit(fn);
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,4 +1,139 @@
+import { createECDH, createPrivateKey } from 'node:crypto';
+
 import { z } from 'zod';
+
+/** "" / whitespace-only → undefined, so "blank in .env" == "absent". */
+const blankToUndefined = (v: unknown): unknown =>
+  typeof v === 'string' && v.trim() === '' ? undefined : v;
+
+// BugBot's own formats (MAGGuaranteeBugBot packages/shared: SLUG_RE in
+// config/project-identity.ts, KID_RE in config/auth-config.ts). Checking them
+// here turns a typo into a boot error instead of every handoff landing on
+// BugBot's opaque `invalid` page.
+const BUGBOT_SLUG_RE = /^[a-z][a-z0-9-]{1,39}$/;
+const BUGBOT_KID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+/** The three keys that switch the BugBot handoff on — all of them or none. */
+const BUGBOT_HANDOFF_KEYS = [
+  'BUGBOT_URL',
+  'BUGBOT_HANDOFF_KID',
+  'BUGBOT_HANDOFF_PRIVATE_KEY',
+] as const;
+
+/**
+ * True when `pem` parses as an unencrypted EC private key on P-256 — the only
+ * key ES256 can sign with, and the only one BugBot will hold a public half of.
+ */
+function isP256PrivateKey(pem: string): boolean {
+  try {
+    const key = createPrivateKey({ key: pem, format: 'pem' });
+    return (
+      key.asymmetricKeyType === 'ec' &&
+      key.asymmetricKeyDetails?.namedCurve === 'prime256v1'
+    );
+  } catch {
+    // Not swallowed: the caller turns `false` into a validation issue with a
+    // fixed message. crypto's own message is dropped on purpose — it describes
+    // the input, and the input is a private key.
+    return false;
+  }
+}
+
+/** The three keys that switch Web Push on — all of them or none (docs/35 decision 21). */
+const WEB_PUSH_KEYS = [
+  'WEB_PUSH_VAPID_PUBLIC_KEY',
+  'WEB_PUSH_VAPID_PRIVATE_KEY',
+  'WEB_PUSH_SUBJECT',
+] as const;
+
+/** Unpadded base64url — what `web-push generate-vapid-keys` prints and what web-push accepts. */
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+/** VAPID public key: an uncompressed P-256 point. */
+const VAPID_PUBLIC_KEY_BYTES = 65;
+const VAPID_PRIVATE_KEY_BYTES = 32;
+const UNCOMPRESSED_POINT_PREFIX = 0x04;
+
+/** Bytes of an unpadded base64url value, or `null` when it is not one. */
+function base64UrlBytes(value: string): Buffer | null {
+  return BASE64URL_RE.test(value) ? Buffer.from(value, 'base64url') : null;
+}
+
+/**
+ * The VAPID public key derived from `privateKey` (raw 32 bytes, P-256), or
+ * `null` when the scalar is not a valid private key. Not swallowed: the caller
+ * turns `null` into a validation issue with a fixed message — crypto's own
+ * message would describe the input.
+ */
+function vapidPublicKeyOf(privateKey: Buffer): Buffer | null {
+  try {
+    const ecdh = createECDH('prime256v1');
+    ecdh.setPrivateKey(privateKey);
+    return ecdh.getPublicKey();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Format and consistency of a COMPLETE Web Push set. Every message is fixed
+ * text: a key value never reaches the boot log.
+ *
+ * The pair check is what makes decision 33 safe — a push service answering
+ * 403 means "another VAPID key" and the sender deletes the subscription. With a
+ * mismatched pair EVERY send would get 403 and the first wyjazd would wipe all
+ * subscriptions; checked here, a mismatch stops the boot instead.
+ */
+function checkWebPushKeys(
+  env: { WEB_PUSH_VAPID_PUBLIC_KEY?: string; WEB_PUSH_VAPID_PRIVATE_KEY?: string; WEB_PUSH_SUBJECT?: string },
+  ctx: z.RefinementCtx,
+): void {
+  const issue = (key: (typeof WEB_PUSH_KEYS)[number], message: string): void => {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message });
+  };
+  const publicKey =
+    env.WEB_PUSH_VAPID_PUBLIC_KEY === undefined ? null : base64UrlBytes(env.WEB_PUSH_VAPID_PUBLIC_KEY);
+  const publicOk =
+    publicKey !== null &&
+    publicKey.length === VAPID_PUBLIC_KEY_BYTES &&
+    publicKey[0] === UNCOMPRESSED_POINT_PREFIX;
+  if (env.WEB_PUSH_VAPID_PUBLIC_KEY !== undefined && !publicOk) {
+    issue(
+      'WEB_PUSH_VAPID_PUBLIC_KEY',
+      'WEB_PUSH_VAPID_PUBLIC_KEY must be unpadded base64url of an uncompressed P-256 point (65 bytes, first 0x04)',
+    );
+  }
+  const privateKey =
+    env.WEB_PUSH_VAPID_PRIVATE_KEY === undefined ? null : base64UrlBytes(env.WEB_PUSH_VAPID_PRIVATE_KEY);
+  const derived =
+    privateKey !== null && privateKey.length === VAPID_PRIVATE_KEY_BYTES ? vapidPublicKeyOf(privateKey) : null;
+  if (env.WEB_PUSH_VAPID_PRIVATE_KEY !== undefined && derived === null) {
+    issue(
+      'WEB_PUSH_VAPID_PRIVATE_KEY',
+      'WEB_PUSH_VAPID_PRIVATE_KEY must be unpadded base64url of a 32-byte P-256 private key',
+    );
+  }
+  if (publicOk && publicKey !== null && derived !== null && !derived.equals(publicKey)) {
+    issue(
+      'WEB_PUSH_VAPID_PUBLIC_KEY',
+      'WEB_PUSH_VAPID_PUBLIC_KEY is not the public half of WEB_PUSH_VAPID_PRIVATE_KEY',
+    );
+  }
+  if (env.WEB_PUSH_SUBJECT !== undefined && !isVapidSubject(env.WEB_PUSH_SUBJECT)) {
+    issue('WEB_PUSH_SUBJECT', 'WEB_PUSH_SUBJECT must be a mailto: address or an https: URL');
+  }
+}
+
+/** `mailto:<address>` or an `https:` URL with a host — the two forms RFC 8292 §2.1 allows. */
+function isVapidSubject(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol === 'mailto:') return /^[^@\s]+@[^@\s]+$/u.test(url.pathname);
+  return url.protocol === 'https:' && url.hostname !== '';
+}
 
 /**
  * Environment variables schema.
@@ -116,6 +251,74 @@ export const envSchema = z.object({
     (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
     z.string().optional(),
   ),
+  // ── Google SSO + MAGSpace directory (docs/24, трек A) ──
+  // Employees sign in with Google; MAGSpace answers "is this an active employee
+  // and on which stanowisko"; a mapping table here turns that into a role.
+  //
+  // GOOGLE_OAUTH_CLIENT_ID is the *Web application* client from the company GCP
+  // project — the SAME id the browser bundle is built with
+  // (NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID), because it is what the `aud` claim of
+  // the incoming id_token must equal. It is a public value, not a secret; there
+  // is deliberately no client SECRET here, since the front-side GIS flow never
+  // exchanges an authorization code (docs/24 decision #5).
+  //
+  // Blank == absent (same `z.preprocess` idiom as the optional keys above), and
+  // absent means the Google path is simply off: `POST /auth/google` answers 503
+  // and everything else — password + 2FA — keeps working. That is what makes a
+  // dev or test environment able to boot without any GCP setup.
+  GOOGLE_OAUTH_CLIENT_ID: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().optional(),
+  ),
+  // Workspace domain the `hd` claim must equal. Checking it is NOT optional
+  // security theatre: without `hd` any personal @gmail.com whose address
+  // happens to match an employee's would verify successfully.
+  SSO_ALLOWED_HD: z.string().min(1).default('example.com'),
+
+  // Base URL of the MAGSpace directory API, reached over the shared docker
+  // network `myfloat-internal` — never through Caddy, the `/internal/*` routes
+  // are not published. The path prefix (`/internal/v1`) is added by the client,
+  // so this is host + port only.
+  MAGSPACE_API_URL: z.string().url().default('http://magspace-api:3001'),
+  // Bearer token for that API — the same value as in MAGSpace's own `.env`.
+  // MAGSpace accepts a comma-separated list so a rotation is add-new → switch
+  // here → remove-old; we only ever present one. Blank == absent == the
+  // directory is not configured, which degrades exactly like a missing
+  // GOOGLE_OAUTH_CLIENT_ID above.
+  MAGSPACE_INTERNAL_TOKEN: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().min(32).optional(),
+  ),
+
+  // Reconcile job — pulls the full roster and re-syncs every magspace-managed
+  // user. `enforce` applies the changes; `report` only e-mails the admins what
+  // it WOULD do, which is the debugging mode. Default is enforce: production is
+  // not live yet, so there is no legacy roster to babysit (docs/24 decision #13).
+  DIRECTORY_RECONCILE_MODE: z.enum(['enforce', 'report']).default('enforce'),
+  // Minutes between runs. This is the worst-case delay between "fired in
+  // MAGSpace" and "cannot open MAGGuarantee"; the check at sign-in is always
+  // live. Cannot be a @Cron expression — those are fixed at decoration time —
+  // so the service registers a dynamic interval instead.
+  DIRECTORY_RECONCILE_INTERVAL_MIN: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(1440)
+    .default(15),
+  // Kill-switch, same explicit-coercion pattern as GUARANTEE_WATCHDOG_ENABLED:
+  // only "true"/"1" mean enabled, an empty/absent value falls through to the
+  // default (on). Turning it off freezes the roster — sign-in still syncs the
+  // person who signs in, but nobody gets deprovisioned in the background.
+  DIRECTORY_RECONCILE_ENABLED: z.preprocess((v) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'string') {
+      const s = v.trim().toLowerCase();
+      if (s === '') return undefined; // fall through to default(true)
+      return s === 'true' || s === '1';
+    }
+    return undefined;
+  }, z.boolean().default(true)),
+
   // ── App URL (used for deeplinks in transactional emails) ──
   // Same value as WEB_URL today; kept as a separate key so we can later
   // point email links at a different host (e.g. a public mirror) without
@@ -123,7 +326,7 @@ export const envSchema = z.object({
   APP_URL: z.string().url().default('http://localhost:3000'),
 
   // ── S3 / object storage (MinIO in dev) ────────────────
-  // Vehicle umowa / cabotage screenshot uploads (VehicleAttachment). Per
+  // Document uploads (carrier / vehicle / trailer / driver / claim attachments). Per
   // docs/16-jobs-and-integrations.md#файловое-хранилище--s3.
   S3_ENDPOINT: z.string().url(),
   S3_REGION: z.string().default('us-east-1'),
@@ -236,6 +439,184 @@ export const envSchema = z.object({
     .min(1)
     .max(90)
     .default(3),
+
+  // ── Document-expiry alert (docs/30 §3 rows 7, 9, decisions C, D) ──
+  // Daily cron (07:30 Europe/Warsaw, staggered after the vehicle-removal alert's
+  // 07:20) that mails one digest per carrier and one per opiekun when an
+  // approved, effective document file reaches a deeper expiry stage. The
+  // thresholds are the SHARED `DOCUMENT_ALERT_THRESHOLDS` (same as `GET
+  // /alerts`), NOT env.
+  //
+  // DOCUMENT_EXPIRY_ALERT_ENABLED — kill-switch, default ON (decision D). Same
+  // explicit-coercion pattern as `VEHICLE_REMOVAL_ALERT_ENABLED`: only
+  // "true"/"1" mean enabled; any other non-empty value disables; "" or absent
+  // fall through to the `.default(true)`.
+  DOCUMENT_EXPIRY_ALERT_ENABLED: z.preprocess((v) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'string') {
+      const s = v.trim().toLowerCase();
+      if (s === '') return undefined; // fall through to default(true)
+      return s === 'true' || s === '1';
+    }
+    return undefined;
+  }, z.boolean().default(true)),
+
+  // ── Low-km alert (docs/31 §3 п. 12, §5.4, 2026-11-04) ──
+  // Daily cron (13:00 Europe/Warsaw — after the weryfikator has filled
+  // yesterday; clear of the 07:00–07:30 crons) that mails every planista his
+  // vehicles' unexplained low-km days of the last 7 days. The threshold is
+  // `app_config.km_low_threshold` (KontrolaConfigService), NOT env.
+  //
+  // LOW_KM_ALERT_ENABLED — kill-switch, default ON. Same explicit-coercion
+  // pattern as `DOCUMENT_EXPIRY_ALERT_ENABLED`: only "true"/"1" mean enabled;
+  // any other non-empty value disables; "" or absent fall through to the
+  // `.default(true)`.
+  LOW_KM_ALERT_ENABLED: z.preprocess((v) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'string') {
+      const s = v.trim().toLowerCase();
+      if (s === '') return undefined; // fall through to default(true)
+      return s === 'true' || s === '1';
+    }
+    return undefined;
+  }, z.boolean().default(true)),
+
+  // ── Stale-wyjazd auto-cancel (docs/33 §4.1, decision 23, 2026-11-06) ──
+  // Daily cron (06:55 Europe/Warsaw — before the watchdog's 07:10, so the
+  // watchdog sees the cancelled wyjazdy the same morning) that cancels every
+  // `zgloszony` wyjazd still hanging one full Polish working day after its
+  // planned day (`auto_stale`) and mails carrier / opiekun / planista. The
+  // grace window is `app_config.delegation_stale_grace_working_days`, NOT env.
+  //
+  // DELEGATION_STALE_CANCEL_ENABLED — kill-switch, default ON (no Komodo step
+  // needed). Same explicit-coercion pattern as `LOW_KM_ALERT_ENABLED`: only
+  // "true"/"1" mean enabled; any other non-empty value disables; "" or absent
+  // fall through to the `.default(true)`.
+  DELEGATION_STALE_CANCEL_ENABLED: z.preprocess((v) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'string') {
+      const s = v.trim().toLowerCase();
+      if (s === '') return undefined; // fall through to default(true)
+      return s === 'true' || s === '1';
+    }
+    return undefined;
+  }, z.boolean().default(true)),
+
+  // ── Token cleanup (2026-08-14 logging audit, items 11 + 14) ──
+  // Daily cron (03:30 Europe/Warsaw) that hard-deletes refresh tokens expired or
+  // revoked more than 30 days ago and prunes `email_logs` rows older than
+  // EMAIL_LOG_RETENTION_DAYS. Each step writes a `system.*` audit row.
+  //
+  // TOKEN_CLEANUP_ENABLED — kill-switch, same explicit-coercion pattern as
+  // `GUARANTEE_WATCHDOG_ENABLED`: only "true"/"1" enable; "false"/"0" disable;
+  // ""/absent fall through to the `.default(true)`.
+  TOKEN_CLEANUP_ENABLED: z.preprocess((v) => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'string') {
+      const s = v.trim().toLowerCase();
+      if (s === '') return undefined; // fall through to default(true)
+      return s === 'true' || s === '1';
+    }
+    return undefined;
+  }, z.boolean().default(true)),
+
+  // Days an `email_logs` delivery row is kept before the cleanup cron deletes
+  // it. Default 180 (half a year of "did the carrier get the decision mail?").
+  EMAIL_LOG_RETENTION_DAYS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(3650)
+    .default(180),
+
+  // ── Ops alerts (2026-08-14 logging audit, item 6) ─────
+  // Google Chat incoming-webhook URL of the OPS space (NOT the wyjazdy space).
+  // Receives final BullMQ job failures, cron crashes and Redis/queue connection
+  // errors, rate-limited to one message per alert key per 10 minutes. UNSET →
+  // alerts are log-only. The URL embeds the webhook key — it is a secret and is
+  // never logged. Blank is coerced to undefined like the other optional URLs.
+  OPS_ALERT_WEBHOOK_URL: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().url().optional(),
+  ),
+
+  // ── BugBot handoff (docs/16-jobs-and-integrations.md#bugbot-handoff) ──
+  // BugBot is the separate myfloat bug/idea intake. Our users have no account
+  // there: `GET /integrations/bugbot/handoff` signs a 60-second ES256 token for
+  // the signed-in user and returns the BugBot URL carrying it. Contract:
+  // MAGGuaranteeBugBot docs/06-contracts.md §1.
+  //
+  // BUGBOT_URL, BUGBOT_HANDOFF_KID and BUGBOT_HANDOFF_PRIVATE_KEY are all-or-
+  // nothing (superRefine below). All blank == the integration is off: the
+  // endpoint answers 404 and the app boots normally, which is the dev/test
+  // default. A half-filled set fails boot rather than surfacing as a 404 nobody
+  // can explain.
+  //
+  // BugBot's web origin, e.g. https://bugbot.example.com. A trailing `/` is
+  // tolerated (stripped when the URL is built). http(s) only: the browser opens
+  // it in a new tab.
+  BUGBOT_URL: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .url()
+      .refine((u) => /^https?:\/\//iu.test(u), {
+        message: 'BUGBOT_URL must be an http(s) URL',
+      })
+      .optional(),
+  ),
+  // Our project slug in BugBot. It is the `/p/<slug>/` path segment AND the
+  // `iss` claim (BugBot's issuer is the slug by convention). Not a secret and
+  // not part of the all-or-nothing set — it has a working default.
+  BUGBOT_PROJECT_SLUG: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .regex(BUGBOT_SLUG_RE, 'BUGBOT_PROJECT_SLUG must match ^[a-z][a-z0-9-]{1,39}$')
+      .default('magguarantee'),
+  ),
+  // Id of the key pair, sent as the `kid` JWT header. Must equal the kid the
+  // public half is registered under in BugBot's Access panel. A new kid per
+  // rotation is what makes a zero-downtime switch possible.
+  BUGBOT_HANDOFF_KID: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .regex(BUGBOT_KID_RE, 'BUGBOT_HANDOFF_KID must be letters, digits, ".", "_" or "-" (max 64)')
+      .optional(),
+  ),
+  // The SECRET half: PEM, PKCS#8 (`BEGIN PRIVATE KEY`), EC P-256. Never leaves
+  // this server — BugBot only ever sees the public key. An env line cannot hold
+  // real newlines in most tooling, so the PEM is usually pasted as one line with
+  // literal `\n`; those are turned back into newlines HERE, so every consumer
+  // gets a ready PEM. A value with real newlines passes through unchanged.
+  BUGBOT_HANDOFF_PRIVATE_KEY: z.preprocess(
+    (v) => {
+      const blank = blankToUndefined(v);
+      return typeof blank === 'string' ? blank.replace(/\\n/gu, '\n') : blank;
+    },
+    z.string().optional(),
+  ),
+
+  // ── Web Push (docs/16-jobs-and-integrations.md#web-push, docs/35 §3) ──
+  // VAPID identity of THIS deployment (decision 21). All three or none
+  // (superRefine below): all blank == push is off — `GET /push/config` says
+  // `enabled: false`, the subscribe / test routes answer 404, the queue no-ops
+  // and the app boots normally (the dev / test default). A half-filled set
+  // fails the boot. Staging and prod have DIFFERENT pairs; changing a pair
+  // voids every subscription of that deployment (users re-enable push).
+  //
+  // Generate: `npx web-push generate-vapid-keys` (outside the checkout).
+  //
+  // Public half, unpadded base64url (87 chars) — the web reads it at run time
+  // through `GET /push/config`. Not a secret.
+  WEB_PUSH_VAPID_PUBLIC_KEY: z.preprocess(blankToUndefined, z.string().optional()),
+  // SECRET half, unpadded base64url (43 chars). Must derive the public key
+  // above (checked at boot — decision 33).
+  WEB_PUSH_VAPID_PRIVATE_KEY: z.preprocess(blankToUndefined, z.string().optional()),
+  // Contact for the push services (RFC 8292): `mailto:no-reply@example.com`
+  // (decision 24) or an https: URL.
+  WEB_PUSH_SUBJECT: z.preprocess(blankToUndefined, z.string().optional()),
 }).superRefine((env, ctx) => {
   // Gmail secrets are required only when the Gmail provider is selected — keeps
   // dev/staging `.env` (Mailhog) clean while still failing fast at boot in prod
@@ -257,6 +638,50 @@ export const envSchema = z.object({
       }
     }
   }
+
+  // BugBot handoff: all three keys or none. An issue on EACH missing key, so the
+  // boot error names exactly what to fill in.
+  const bugbotSet = BUGBOT_HANDOFF_KEYS.filter((key) => env[key] !== undefined);
+  if (bugbotSet.length > 0 && bugbotSet.length < BUGBOT_HANDOFF_KEYS.length) {
+    for (const key of BUGBOT_HANDOFF_KEYS) {
+      if (env[key] === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: `${key} is required when any of ${BUGBOT_HANDOFF_KEYS.join(', ')} is set`,
+        });
+      }
+    }
+  }
+  // A key that cannot sign ES256 is caught at boot, not at the first click. The
+  // message is fixed text: neither the value nor crypto's error (which
+  // describes the value) may end up in the boot log.
+  if (
+    env.BUGBOT_HANDOFF_PRIVATE_KEY !== undefined &&
+    !isP256PrivateKey(env.BUGBOT_HANDOFF_PRIVATE_KEY)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['BUGBOT_HANDOFF_PRIVATE_KEY'],
+      message:
+        'BUGBOT_HANDOFF_PRIVATE_KEY must be an unencrypted PKCS#8 PEM private key on EC P-256 (prime256v1)',
+    });
+  }
+
+  // Web Push: all three keys or none — an issue on EACH missing key, like BugBot.
+  const webPushSet = WEB_PUSH_KEYS.filter((key) => env[key] !== undefined);
+  if (webPushSet.length > 0 && webPushSet.length < WEB_PUSH_KEYS.length) {
+    for (const key of WEB_PUSH_KEYS) {
+      if (env[key] === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: `${key} is required when any of ${WEB_PUSH_KEYS.join(', ')} is set`,
+        });
+      }
+    }
+  }
+  checkWebPushKeys(env, ctx);
 });
 
 export type Env = z.infer<typeof envSchema>;

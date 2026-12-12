@@ -1,31 +1,17 @@
+// The slug itself is tested in shared (`packages/shared/tests/login-slug.test.ts`,
+// moved there with the function — docs/36 decision 15). Here: the api util is
+// the shared function, not a drifting copy.
+
+import { buildLoginSlug as sharedBuildLoginSlug } from '@magguarantee/shared';
+
 import { buildLoginSlug } from './login-slug';
 
-describe('buildLoginSlug', () => {
-  it('lowercases and joins first.last', () => {
-    expect(buildLoginSlug('Jan', 'Kowalski')).toBe('jan.kowalski');
+describe('buildLoginSlug (api re-export)', () => {
+  it('is the shared implementation', () => {
+    expect(buildLoginSlug).toBe(sharedBuildLoginSlug);
   });
 
-  it('strips Polish diacritics (NFD path)', () => {
+  it('builds firstname.lastname', () => {
     expect(buildLoginSlug('Łukasz', 'Żółć')).toBe('lukasz.zolc');
-  });
-
-  it('strips ł / Ł explicitly', () => {
-    expect(buildLoginSlug('Wojciech', 'Łazarek')).toBe('wojciech.lazarek');
-  });
-
-  it('replaces spaces inside names with dot', () => {
-    expect(buildLoginSlug('Anna Maria', 'Nowak')).toBe('anna.maria.nowak');
-  });
-
-  it('replaces non-ASCII non-letter chars with hyphen and trims', () => {
-    expect(buildLoginSlug('John', 'O Brien')).toBe('john.o.brien');
-  });
-
-  it('falls back to "driver" when both names empty', () => {
-    expect(buildLoginSlug('', '')).toBe('driver');
-  });
-
-  it('does not produce double-dot for empty middle', () => {
-    expect(buildLoginSlug('Jan', 'Kowalski')).not.toMatch(/\.\./);
   });
 });

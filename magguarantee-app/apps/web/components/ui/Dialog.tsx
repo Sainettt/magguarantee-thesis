@@ -21,6 +21,8 @@ import { createPortal } from 'react-dom';
 
 import { cn } from '@/lib/utils';
 
+import { isTopOverlay, popOverlay, pushOverlay } from './overlayStack';
+
 interface DialogCtx {
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -68,11 +70,22 @@ export function DialogClose({
 
 export const DialogTrigger = DialogClose;
 
+export interface DialogContentProps extends React.HTMLAttributes<HTMLDivElement> {
+  /**
+   * Radix-shaped hook into the focus-on-open: called with a cancelable event
+   * right before the dialog focuses its first focusable; `preventDefault()`
+   * leaves focus alone so the caller can place it itself (the jump to a
+   * «Do uzupełnienia» field, docs/14 §19.11.7). Omitted — focus as always.
+   */
+  onOpenAutoFocus?: (event: Event) => void;
+}
+
 export function DialogContent({
   className,
   children,
+  onOpenAutoFocus,
   ...props
-}: React.HTMLAttributes<HTMLDivElement>) {
+}: DialogContentProps) {
   const { open, setOpen, titleId, descriptionId } = useDialog();
   const tCommon = useTranslations('common');
   const ref = useRef<HTMLDivElement | null>(null);
@@ -88,6 +101,9 @@ export function DialogContent({
   // manifested as focus/scroll yanking mid-typing. Mirrors <Sheet>.
   const setOpenRef = useRef(setOpen);
   setOpenRef.current = setOpen;
+  // Same for the autofocus hook — read at open, never a dependency.
+  const onOpenAutoFocusRef = useRef(onOpenAutoFocus);
+  onOpenAutoFocusRef.current = onOpenAutoFocus;
 
   useEffect(() => {
     setMounted(true);
@@ -98,16 +114,30 @@ export function DialogContent({
     previous.current = document.activeElement as HTMLElement | null;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    // Stacked dialogs (docs/14 §17.2): Escape closes only the topmost one.
+    const token = pushOverlay();
+    // Skip disabled and hidden controls: `.focus()` on them is a no-op and
+    // left focus behind the overlay (e.g. the carrier edit form, whose first
+    // control is the login input, disabled in edit).
     const focusable = ref.current?.querySelector<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), ' +
+        'select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
     );
-    focusable?.focus();
+    const handleAutoFocus = onOpenAutoFocusRef.current;
+    let autoFocusPrevented = false;
+    if (handleAutoFocus) {
+      const autoFocus = new Event('dialog.openAutoFocus', { cancelable: true });
+      handleAutoFocus(autoFocus);
+      autoFocusPrevented = autoFocus.defaultPrevented;
+    }
+    if (!autoFocusPrevented) focusable?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenRef.current(false);
+      if (e.key === 'Escape' && isTopOverlay(token)) setOpenRef.current(false);
     };
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
+      popOverlay(token);
       document.body.style.overflow = previousOverflow;
       previous.current?.focus();
     };

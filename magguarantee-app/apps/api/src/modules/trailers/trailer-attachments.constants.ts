@@ -22,7 +22,10 @@ export {
 
 /**
  * Multipart file-field name → attachment category. Web MUST use this exact
- * field name (`certXl`) for the XL-certificate file part.
+ * field name (`certXl`) for the XL-certificate file part. No expiry part goes
+ * with it: the certificate has no expiry since 2026-11-23
+ * (`DOCUMENT_EXPIRY_RULE.trailer` = `none`; the legacy `certXlExpiresAt` part
+ * is dropped by `coerceTrailerMultipartBody`).
  */
 export const ATTACHMENT_FILE_FIELDS: ReadonlyArray<{
   field: string;

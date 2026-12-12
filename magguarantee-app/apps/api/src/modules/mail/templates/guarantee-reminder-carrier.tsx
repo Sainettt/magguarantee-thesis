@@ -6,18 +6,34 @@
  * email per carrier per day, listing every vehicle due today. Carriers get NO
  * violation mail — only reminders (client decision, plan §9.2).
  *
- * Design: docs/22-email-design.md. Columns: Nr rej. | Ostatni zjazd / Objęcie
- * gwarancją | Termin | Pozostało dni roboczych. CTA "Zgłoś wyjazd".
+ * Design: docs/22-email-design.md. Columns: Ciągnik | Ostatni zjazd / Objęcie
+ * gwarancją | Termin | Pozostało dni roboczych. CTA "Zgłoś wyjazd" — the
+ * service points it at the wyjazd form, or at `/carrier/porozumienie` when a
+ * listed vehicle already has a declared wyjazd after the deadline (docs/33
+ * §4.3, docs/14 §22.7).
+ *
+ * The «Ciągnik» cell (header was «Nr rej.» until 2026-11-05) and the plain
+ * text name the tractor with `formatVehicleLabel` («WGM1234 · 117», docs/32 /
+ * docs/22 §7.2) — the carrier sees the side number too (D5). Under it, for
+ * such a vehicle, the line «Zgłoszony wyjazd DD.MM — po terminie».
  */
 import * as React from 'react';
 
+import { formatVehicleLabel } from '@magguarantee/shared';
+
+import { lateDelegationLine } from './_guarantee-late-delegation';
 import { colors, eyebrowStyle, fontFamily } from './_theme';
 import { Block, MailLayout, Paragraph } from './MailLayout';
 
 /** One vehicle row in the carrier reminder. */
 export interface GuaranteeReminderCarrierRow {
-  /** Numer rejestracyjny (plate). */
+  /** Numer rejestracyjny (plate) — also the row key. */
   plateNumber: string;
+  /**
+   * `Vehicle.sideNumber` (docs/32). Optional: a job queued before the field
+   * existed renders the plate alone.
+   */
+  sideNumber?: string | null;
   /**
    * Formatted anchor date (dd.MM.yyyy). Labelled "Ostatni zjazd" when
    * `anchorSource='zjechal'`, "Objęcie gwarancją" when `='agreement'`.
@@ -29,6 +45,13 @@ export interface GuaranteeReminderCarrierRow {
   deadlineLabel: string;
   /** Working days remaining (>= 0 here — carriers only get reminders). */
   daysLeft: number;
+  /**
+   * «DD.MM» of a declared wyjazd planned AFTER the deadline (it does not stop
+   * the counter, docs/33 §4.3) — renders «Zgłoszony wyjazd DD.MM — po
+   * terminie». `null` / absent (a job queued before the field existed) → no
+   * line.
+   */
+  lateDelegationLabel?: string | null;
 }
 
 export interface GuaranteeReminderCarrierProps {
@@ -36,11 +59,21 @@ export interface GuaranteeReminderCarrierProps {
   /** Deadline window in working days (config-driven; default 10). */
   deadlineWorkingDays: number;
   rows: GuaranteeReminderCarrierRow[];
-  /** Deeplink to the carrier "zgłoś wyjazd" form (already includes APP_URL). */
+  /**
+   * CTA target (already includes APP_URL): the carrier "zgłoś wyjazd" form,
+   * or `/carrier/porozumienie` when a row carries `lateDelegationLabel`.
+   */
   deeplink: string;
 }
 
 const AMBER = '#8A5A16';
+
+/** Second line under the tractor — amber, regular weight (docs/22 §1, §5). */
+const lateLineStyle: React.CSSProperties = {
+  fontWeight: 'normal',
+  fontSize: 13,
+  color: AMBER,
+};
 
 const cellHead: React.CSSProperties = {
   ...eyebrowStyle,
@@ -97,7 +130,7 @@ export function GuaranteeReminderCarrierEmail({
         >
           <thead>
             <tr>
-              <th style={cellHead}>Nr rej.</th>
+              <th style={cellHead}>Ciągnik</th>
               <th style={cellHead}>Ostatni zjazd / Objęcie gwarancją</th>
               <th style={cellHead}>Termin</th>
               <th style={cellHead}>Pozostało</th>
@@ -106,7 +139,17 @@ export function GuaranteeReminderCarrierEmail({
           <tbody>
             {rows.map((r) => (
               <tr key={r.plateNumber}>
-                <td style={{ ...cell, fontWeight: 'bold' }}>{r.plateNumber}</td>
+                <td style={{ ...cell, fontWeight: 'bold' }}>
+                  {formatVehicleLabel(r)}
+                  {r.lateDelegationLabel ? (
+                    <>
+                      <br />
+                      <span style={lateLineStyle}>
+                        {lateDelegationLine(r.lateDelegationLabel)}
+                      </span>
+                    </>
+                  ) : null}
+                </td>
                 <td style={cell}>
                   {r.anchorLabel}
                   <span style={{ color: colors.text }}>

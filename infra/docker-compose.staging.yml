@@ -19,6 +19,15 @@
 #
 # Required pre-step (one-time, both VPS and local):
 #   docker network create proxy-net
+#
+# POSTGRES_DATA / REDIS_DATA / MINIO_DATA have NO defaults — compose refuses to
+# start until .env sets them. VPS: absolute /opt/magguarantee/data/*. Local
+# smoke test: any explicit path, e.g. ./data/postgres (resolves to infra/data/,
+# gitignored) — a conscious choice rather than a silent fallback.
+
+# Fixed project name, same as docker-compose.prod.yml (the directory name `infra`
+# was the implicit default before 2026-10-13).
+name: magguarantee
 
 services:
   postgres:
@@ -30,12 +39,25 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required in .env}
       POSTGRES_DB: magguarantee
     volumes:
-      - ${POSTGRES_DATA:-./data/postgres}:/var/lib/postgresql/data
+      # No default on purpose (all three data paths): a silent `./data/...`
+      # fallback put live data inside the git checkout, where the backup job
+      # does not look and `git clean -xfd` deletes it. Set it in .env — see
+      # .env.staging.example.
+      - ${POSTGRES_DATA:?POSTGRES_DATA required in .env — use an absolute path}:/var/lib/postgresql/data
     # Bind to loopback only — Postgres is reachable from the VPS host via
     # 127.0.0.1:5432, but NOT from the public internet (ufw blocks 5432).
     # GUI clients (DBeaver, databasus, psql) connect through an SSH tunnel.
     ports:
       - '127.0.0.1:5432:5432'
+    # Same logging flags as prod — see the note in docker-compose.prod.yml
+    # (connections for direct-DB forensics; slow statements WITHOUT parameter
+    # values, which would otherwise leak NIPs / emails / hashes into the log).
+    command: >
+      postgres
+      -c log_connections=on
+      -c log_disconnections=on
+      -c log_min_duration_statement=1000
+      -c log_parameter_max_length=0
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U magguarantee']
       interval: 10s
@@ -48,18 +70,22 @@ services:
       options:
         max-size: '50m'
         max-file: '3'
+        compress: 'true'
 
   redis:
     image: redis:7-alpine
     container_name: magguarantee-redis
     restart: unless-stopped
+    # `noeviction` is REQUIRED by BullMQ — an LRU policy silently deletes queue
+    # keys under memory pressure (lost jobs, stalled workers). With noeviction a
+    # full Redis fails writes loudly instead. See docker-compose.prod.yml.
     command: >
       redis-server
       --maxmemory 256mb
-      --maxmemory-policy allkeys-lru
+      --maxmemory-policy noeviction
       --appendonly yes
     volumes:
-      - ${REDIS_DATA:-./data/redis}:/data
+      - ${REDIS_DATA:?REDIS_DATA required in .env — use an absolute path}:/data
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 10s
@@ -72,11 +98,14 @@ services:
       options:
         max-size: '20m'
         max-file: '3'
+        compress: 'true'
 
   # Mailhog catches all outgoing email. Web UI bound to 127.0.0.1 only — on
   # the VPS reach it via SSH tunnel:  ssh -L 8025:localhost:8025 magguarantee-staging
   mailhog:
-    image: mailhog/mailhog:latest
+    # Pinned: `latest` has not moved since v1.0.1 (2020), but a floating tag is a
+    # floating tag.
+    image: mailhog/mailhog:v1.0.1
     container_name: magguarantee-mailhog
     restart: unless-stopped
     ports:
@@ -88,13 +117,16 @@ services:
       options:
         max-size: '10m'
         max-file: '2'
+        compress: 'true'
 
   # S3-compatible object storage — vehicle umowa / cabotage screenshot
   # uploads (VehicleAttachment). For real production this can be swapped for
   # a managed provider (Cloudflare R2 / Hetzner) by repointing the S3_* env
   # vars and dropping this service + minio-init.
   minio:
-    image: minio/minio:latest
+    # Same image as docker-compose.prod.yml (our GHCR mirror — MinIO withdrew its
+    # public images in 2026-09). Local smoke test needs `docker login ghcr.io`.
+    image: ghcr.io/sainettt/minio:RELEASE.2025-09-07T16-13-09Z
     container_name: magguarantee-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -102,7 +134,7 @@ services:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:?S3_ACCESS_KEY required in .env}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?S3_SECRET_KEY required in .env}
     volumes:
-      - ${MINIO_DATA:-./data/minio}:/data
+      - ${MINIO_DATA:?MINIO_DATA required in .env — use an absolute path}:/data
     # Loopback-only — the API reaches MinIO over the `internal` network; the
     # host ports are just for SSH-tunnel admin (console on 9001).
     ports:
@@ -120,11 +152,13 @@ services:
       options:
         max-size: '20m'
         max-file: '3'
+        compress: 'true'
 
   # One-shot: waits for MinIO, creates the `magguarantee` bucket if missing,
   # then exits 0. `api` waits for this so uploads never hit a missing bucket.
   minio-init:
-    image: minio/mc:latest
+    # Same image as docker-compose.prod.yml (our GHCR mirror).
+    image: ghcr.io/sainettt/mc:2026-10-13
     container_name: magguarantee-minio-init
     restart: 'no'
     depends_on:
@@ -143,6 +177,7 @@ services:
       options:
         max-size: '5m'
         max-file: '2'
+        compress: 'true'
 
   api:
     build:
@@ -166,11 +201,14 @@ services:
     networks:
       - internal
       - proxy-net
+      # Google SSO — the MAGSpace employee directory (docs/24 §A6).
+      - myfloat-internal
     logging:
       driver: json-file
       options:
         max-size: '100m'
         max-file: '5'
+        compress: 'true'
 
   web:
     build:
@@ -186,6 +224,15 @@ services:
         # Must be kept in sync with the api-side `ALLOW_PAST_DEPARTURE` — the
         # two flags are independent, and only the api one is authoritative.
         NEXT_PUBLIC_ALLOW_PAST_DEPARTURE: ${NEXT_PUBLIC_ALLOW_PAST_DEPARTURE:-false}
+        # Google sign-in client id (docs/24 §A6). Baked into the CLIENT bundle at
+        # BUILD time — changing it in .env requires `docker compose build web`,
+        # a restart keeps the stale value. Empty = the Google button is not
+        # rendered at all and only the password form is shown.
+        NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID:-}
+        # BugBot header buttons. Baked at BUILD time like the keys above —
+        # changing it requires `docker compose build web`. Only `true` shows
+        # them; the api also needs its BUGBOT_* keys or the handoff is a 404.
+        NEXT_PUBLIC_BUGBOT_ENABLED: ${NEXT_PUBLIC_BUGBOT_ENABLED:-}
     container_name: magguarantee-web
     restart: unless-stopped
     env_file: .env
@@ -206,9 +253,19 @@ services:
       options:
         max-size: '50m'
         max-file: '3'
+        compress: 'true'
 
 networks:
   internal:
     driver: bridge
   proxy-net:
+    external: true
+  # Shared with the MAGSpace stack — this is how `magguarantee-api` reaches the
+  # employee directory at `http://magspace-api:3001/internal/v1` (docs/24 §A6).
+  # Deliberately NOT `proxy-net`: that one exists for Caddy, and the directory
+  # API is never published. Created once per VPS, by hand:
+  #   docker network create myfloat-internal
+  # MAGSpace joins it from its own staging overlay.
+  myfloat-internal:
+    name: ${INTERNAL_NETWORK:-myfloat-internal}
     external: true

@@ -1,13 +1,18 @@
 // Document-expiry alert severity — the single source of truth shared by the
-// API (which classifies rows) and the web (which renders badges/tiles).
+// API (which classifies rows), the expiry cron and the web (which renders
+// badges/tiles).
 //
-// Feature: surface documents (carrier OCP insurance + transport licence,
-// vehicle fuel card, driver licence) whose expiry date is approaching or has
-// passed, purely IN-APP (no email). Because it is stateless and in-app, the
-// classification is computed LIVE on every request against "today" in the
-// myfloat timezone — that already IS a per-request (hence daily) check, with
-// none of the drift / duplicate-notification / multi-replica problems a cron
-// would carry.
+// Feature: surface documents whose expiry date is approaching or has passed —
+// every dated carrier / vehicle / trailer / driver attachment (`expiresAt` on
+// the file, docs/30 §3 rows 1, 4: the approved, live, latest-dated file per
+// entity and category, see `document-expiry.ts`) plus the two entity-field
+// dates `Vehicle.fuelCardExpiry` and `Driver.licenseExpiry`.
+//  - In the app, `GET /alerts` classifies them LIVE on every request against
+//    "today" in Europe/Warsaw (no persisted state).
+//  - By email, the daily `document-expiry-alert` cron (docs/16, docs/30 §3
+//    rows 7, 9) mails a digest to the carrier and its opiekun when a file
+//    enters a deeper stage than the one already mailed. It uses these SAME
+//    thresholds — change them here and both move together.
 //
 // Three escalation points requested by the product owner — a week out, three
 // days out, and the last day — map onto the buckets below, with an extra

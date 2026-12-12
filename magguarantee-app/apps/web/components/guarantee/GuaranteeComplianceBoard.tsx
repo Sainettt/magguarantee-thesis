@@ -17,6 +17,11 @@
 // across every in-scope carrier, the whole board collapses to one calm
 // all-clear card — the good state, never an empty red/amber shell.
 //
+// docs/33 §4.3 / docs/14 §22.7 (stage 5b): a row whose tractor has a reported
+// wyjazd planned past the deadline (`lateDelegation`) stays in its `daysLeft`
+// section and gains the line «Zgłoszony wyjazd DD.MM — po terminie». No CTA
+// change — the row still leads to the drill-down.
+//
 // Rows deep-link to the carrier drill-down «Porozumienia» tab
 // (`/employee/opieka/carriers/[login]?tab=porozumienia&vehicleId=…`). The board
 // item carries `carrier.id` (UUID); the human-readable `login` for the URL is
@@ -27,20 +32,32 @@ import { AlertTriangle, CheckCircle2, Clock, SearchX } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
-import type { GuaranteeComplianceItem } from '@magguarantee/shared';
+import {
+  formatVehicleLabel,
+  vehicleMatchesQuery,
+  type GuaranteeComplianceItem,
+} from '@magguarantee/shared';
 
 import { GuaranteeCountdownBadge } from '@/components/carrier/GuaranteeCountdownBadge';
 import { KpiCard } from '@/components/dashboard/KpiCard';
+import { LateDelegationLine } from '@/components/guarantee/LateDelegationLine';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorState } from '@/components/ui/ErrorState';
 import { Input } from '@/components/ui/Input';
-import { Select } from '@/components/ui/Select';
+import { SearchSelect, type SearchSelectOption } from '@/components/ui/SearchSelect';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { VehicleLabel } from '@/components/vehicles/VehicleLabel';
 import { formatDateFull } from '@/lib/format/numbers';
-import { compareByUrgency, watchdogSeverity } from '@/lib/guarantee';
+import {
+  compareByUrgency,
+  lateDelegationLineDate,
+  watchdogSeverity,
+} from '@/lib/guarantee';
 import { useGuaranteeCompliance } from '@/lib/hooks/useGuarantee';
 import { useOpiekunFleet } from '@/lib/hooks/useOpiekunFleet';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
 import { cn } from '@/lib/utils';
 
 /** Filter-select state values (`''` = all). */
@@ -49,7 +66,8 @@ type StateFilter = '' | 'violated' | 'dueSoon' | 'watched';
 export function GuaranteeComplianceBoard() {
   const t = useTranslations('guarantee.board');
   const tCommon = useTranslations('common');
-  const { data, isLoading } = useGuaranteeCompliance();
+  const boardQ = useGuaranteeCompliance();
+  const { data, isLoading } = boardQ;
 
   // login lookup (carrierId → login) for the drill-down deep-link. Shares the
   // opiekun-fleet cache; when cold it fetches once. A missing login falls back
@@ -63,14 +81,26 @@ export function GuaranteeComplianceBoard() {
 
   const [search, setSearch] = useState('');
   const [stateFilter, setStateFilter] = useState<StateFilter>('');
+  // docs/41 stage 5c (docs/14 §26.9) — «Wszystkie» a pinned row with
+  // `value=""` (SS3); the local state unchanged.
+  const stateOptions = useMemo<SearchSelectOption[]>(
+    () => [
+      { value: '', label: t('stateAll'), pinned: true },
+      { value: 'violated', label: t('sectionViolated') },
+      { value: 'dueSoon', label: t('sectionDueSoon') },
+      { value: 'watched', label: t('sectionWatched') },
+    ],
+    [t],
+  );
 
   // Partition owed rows into the three §12.0 buckets. `inactive`/`ok_active`
-  // never appear. Search matches plate OR carrier name.
+  // never appear. Search matches the vehicle (plate OR side number — the
+  // shared matcher, docs/32) OR the carrier name.
   const { violated, dueSoon, watched } = useMemo(() => {
     const q = search.trim().toLowerCase();
     const matches = (i: GuaranteeComplianceItem) =>
       q.length < 2 ||
-      i.plateNumber.toLowerCase().includes(q) ||
+      vehicleMatchesQuery(i, q) ||
       (i.carrier?.name ?? '').toLowerCase().includes(q);
 
     const v: GuaranteeComplianceItem[] = [];
@@ -161,17 +191,14 @@ export function GuaranteeComplianceBoard() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <Select
+        <SearchSelect
+          id="guarantee-state-filter"
+          ariaLabel={t('filterState')}
           className="sm:max-w-xs"
           value={stateFilter}
-          onChange={(e) => setStateFilter(e.target.value as StateFilter)}
-          aria-label={t('filterState')}
-        >
-          <option value="">{t('stateAll')}</option>
-          <option value="violated">{t('sectionViolated')}</option>
-          <option value="dueSoon">{t('sectionDueSoon')}</option>
-          <option value="watched">{t('sectionWatched')}</option>
-        </Select>
+          onChange={(next) => setStateFilter(next as StateFilter)}
+          options={stateOptions}
+        />
       </div>
 
       {/* Loading — per-section skeletons, don't block the whole board. */}
@@ -179,6 +206,11 @@ export function GuaranteeComplianceBoard() {
         <div className="space-y-4">
           <BoardSectionSkeleton />
           <BoardSectionSkeleton />
+        </div>
+      ) : boardQ.isError && !data ? (
+        // A failed load must never read as the calm «all clear» card below.
+        <div className="rounded-xl border border-border bg-card shadow-card">
+          <ErrorState {...queryErrorProps(boardQ)} />
         </div>
       ) : !hasAnyOwed && !hasActiveFilters ? (
         // Nothing owed across every in-scope carrier → one calm all-clear card.
@@ -318,8 +350,20 @@ function BoardSection({
   rowHref,
 }: BoardSectionProps) {
   const t = useTranslations('guarantee.board');
+  const tLate = useTranslations('guarantee.lateDelegation');
   const s = SECTION[severity];
   const Icon = s.icon;
+
+  // The row is a <Link> with an explicit `aria-label` (it overrides the
+  // content), so the «po terminie» line must be spoken there too (§22.7).
+  const rowAriaLabel = (item: GuaranteeComplianceItem): string => {
+    const late = lateDelegationLineDate(item);
+    return [
+      formatVehicleLabel(item),
+      anchorLine(item),
+      ...(late ? [tLate('line', { date: late })] : []),
+    ].join(' · ');
+  };
 
   return (
     <section className={cn('rounded-xl border bg-card shadow-card', s.card)}>
@@ -343,7 +387,7 @@ function BoardSection({
             <li key={item.vehicleId}>
               <Link
                 href={rowHref(item)}
-                aria-label={`${item.plateNumber} · ${anchorLine(item)}`}
+                aria-label={rowAriaLabel(item)}
                 className={cn(
                   'flex items-center gap-2 rounded-md px-2 py-2',
                   'cursor-pointer transition-colors',
@@ -352,13 +396,14 @@ function BoardSection({
                 )}
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate">
-                    <span className="font-mono font-semibold text-text">
-                      {item.plateNumber}
-                    </span>{' '}
-                    <span className="text-xs text-text-sub">
-                      · {item.sideNumber ?? '—'}
-                    </span>
+                  {/* «WGM1234 · 117» (inline: the anchor line
+                      below is the row's second line). */}
+                  <span className="block truncate text-text">
+                    <VehicleLabel
+                      layout="inline"
+                      plateNumber={item.plateNumber}
+                      sideNumber={item.sideNumber}
+                    />
                   </span>
                   <span className="block truncate text-xs text-text-sub tabular-nums">
                     {anchorLine(item)}
@@ -368,6 +413,8 @@ function BoardSection({
                         })}`
                       : ''}
                   </span>
+                  {/* docs/33 §4.3 — a reported wyjazd past the deadline. */}
+                  <LateDelegationLine item={item} as="span" />
                 </span>
                 <GuaranteeCountdownBadge daysLeft={item.daysLeft ?? 0} />
               </Link>

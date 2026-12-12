@@ -8,6 +8,15 @@
 // Escape, with the trigger width exposed as a CSS var so callers can match it.
 //
 // Deviation logged in the web-agent report.
+//
+// docs/14 §26.6 (docs/41 stage 3) — additive: the panel is measured against
+// `window.visualViewport` (the phone keyboard shrinks it, not the window), it
+// opens UPWARD when the room below the anchor is under 240 px and the room
+// above is larger (`popoverPlacement.ts`), and the room on the chosen side is
+// exposed as `--popover-available-height` for panels that cap their height
+// (`max-h-[var(--popover-available-height)]` — `<SearchSelect>`). Panels that
+// do not read the variable are unaffected by it. `onOpenChange` also gets the
+// close reason (`'escape'` / `'outside'`) — callers that ignore it keep working.
 
 import {
   createContext,
@@ -24,9 +33,14 @@ import { createPortal } from 'react-dom';
 
 import { cn } from '@/lib/utils';
 
+import { popoverPlacement, type PopoverSide } from './popoverPlacement';
+
+/** Why the popover closed itself: Escape, or a pointerdown outside the anchor and the panel. */
+export type PopoverCloseReason = 'escape' | 'outside';
+
 interface PopoverCtx {
   open: boolean;
-  setOpen: (open: boolean) => void;
+  setOpen: (open: boolean, reason?: PopoverCloseReason) => void;
   anchorRef: React.RefObject<HTMLElement | null>;
   contentRef: React.RefObject<HTMLDivElement | null>;
 }
@@ -41,7 +55,8 @@ function usePopover(): PopoverCtx {
 
 export interface PopoverProps {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  /** `reason` is set when the popover closes itself (Escape / outside pointerdown). */
+  onOpenChange: (open: boolean, reason?: PopoverCloseReason) => void;
   children: ReactNode;
 }
 
@@ -104,27 +119,47 @@ export function PopoverContent({
   const { open, setOpen, anchorRef, contentRef } = usePopover();
   const [mounted, setMounted] = useState(false);
   const [pos, setPos] = useState<{
-    top: number;
+    top?: number;
+    bottom?: number;
     left?: number;
     right?: number;
     width: number;
+    side: PopoverSide;
+    availableHeight: number;
   } | null>(null);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  // Position the panel under the anchor. Re-measure on open and on
-  // scroll/resize so it tracks the trigger.
+  // Position the panel under (or, short of room, over) the anchor. Re-measure
+  // on open and on scroll / resize of the window and of the visual viewport
+  // (the phone keyboard), so it tracks the trigger.
   useLayoutEffect(() => {
     if (!open) return;
+    const vv = window.visualViewport;
     const measure = () => {
       const anchor = anchorRef.current;
       if (!anchor) return;
       const r = anchor.getBoundingClientRect();
+      const viewTop = vv ? vv.offsetTop : 0;
+      const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+      const { side, availableHeight } = popoverPlacement({
+        anchorTop: r.top,
+        anchorBottom: r.bottom,
+        viewTop,
+        viewBottom,
+        sideOffset,
+      });
       setPos({
-        top: r.bottom + sideOffset,
+        // `position: fixed` counts from the layout viewport: opening upward
+        // pins the panel's bottom edge `sideOffset` above the anchor.
+        ...(side === 'top'
+          ? { bottom: document.documentElement.clientHeight - r.top + sideOffset }
+          : { top: r.bottom + sideOffset }),
         width: r.width,
+        side,
+        availableHeight,
         ...(align === 'end'
           ? { right: window.innerWidth - r.right }
           : { left: r.left }),
@@ -133,9 +168,13 @@ export function PopoverContent({
     measure();
     window.addEventListener('resize', measure);
     window.addEventListener('scroll', measure, true);
+    vv?.addEventListener('resize', measure);
+    vv?.addEventListener('scroll', measure);
     return () => {
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, true);
+      vv?.removeEventListener('resize', measure);
+      vv?.removeEventListener('scroll', measure);
     };
   }, [open, sideOffset, align, anchorRef]);
 
@@ -150,12 +189,12 @@ export function PopoverContent({
       ) {
         return;
       }
-      setOpen(false);
+      setOpen(false, 'outside');
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        setOpen(false);
+        setOpen(false, 'escape');
       }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -172,15 +211,19 @@ export function PopoverContent({
     <div
       ref={contentRef}
       role="presentation"
+      data-side={pos.side}
       style={{
         position: 'fixed',
-        top: pos.top,
+        ...(pos.top != null ? { top: pos.top } : {}),
+        ...(pos.bottom != null ? { bottom: pos.bottom } : {}),
         ...(pos.left != null ? { left: pos.left } : {}),
         ...(pos.right != null ? { right: pos.right } : {}),
         // `--radix-popover-trigger-width` is referenced by docs/14 § Phase 5
         // so MultiSelect can size the panel to the trigger; we expose the
         // same custom-property name for spec compatibility.
         ['--radix-popover-trigger-width' as string]: `${pos.width}px`,
+        // docs/14 §26.6 — the room on the chosen side (− 8 px margin).
+        ['--popover-available-height' as string]: `${pos.availableHeight}px`,
       }}
       className={cn(
         'z-50 rounded border border-border bg-card shadow-card',

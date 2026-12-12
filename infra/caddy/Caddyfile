@@ -1,43 +1,21 @@
-# Caddy reverse-proxy config for the MAGGuarantee staging VPS.
+# Caddy config for the shared STAGING / pre-prod VPS (template of
+# /opt/caddy/Caddyfile).
 #
-# This VPS uses the default hostname provided by OVH (staging.example.com).
-# We don't control its DNS zone, so creating real subdomains (app.* and api.*)
-# isn't possible. Instead we serve web AND api from the same origin via
-# path-based routing.
+# The VPS runs one Caddy for several projects, so the server file is NOT a
+# copy of this one: it holds the global options below, other projects' site
+# blocks (e.g. magspace.example.com) and the import line for MAGGuarantee. The
+# MAGGuarantee site itself lives in sites/magguarantee.caddy and is read
+# straight from the app checkout through the `sites` volume
+# (docker-compose.yml) — edit it there, never in /opt/caddy.
 #
-# This also sidesteps the cross-origin cookie problem: a single origin means
-# cookies set by the API are sent automatically on every request from web,
-# and we keep SameSite=Strict + Secure (the strongest setting).
+# Fresh VPS: copy this file to /opt/caddy/Caddyfile and add other projects'
+# site blocks below the import.
 #
-# When a real domain is registered (e.g. *.example.com), split this back into
-# two `domain.com { ... }` blocks for cleaner URLs.
+# Prod uses Caddyfile.prod instead (behind the corporate nginx, no ACME).
 
 {
     # Email used by Let's Encrypt for expiry notifications.
     email admin@example.com
 }
 
-staging.example.com {
-    # /api/* → API container. The full path (including /api/v1/...) is
-    # preserved — Nest already mounts its routes under /api/v1, so Caddy
-    # doesn't need to rewrite anything.
-    @api path /api/*
-    handle @api {
-        reverse_proxy magguarantee-api:3001
-    }
-
-    # Everything else → web container.
-    handle {
-        reverse_proxy magguarantee-web:3000
-    }
-
-    encode gzip zstd
-
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains"
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "DENY"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        -Server
-    }
-}
+import /etc/caddy/sites/magguarantee.caddy

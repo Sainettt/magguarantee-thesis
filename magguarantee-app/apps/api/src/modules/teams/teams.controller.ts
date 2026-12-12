@@ -9,41 +9,53 @@ import {
   Patch,
   Post,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 
 import {
   CreateTeamSchema,
   TeamFiltersSchema,
+  TeamPlannerImpactRequestSchema,
   UpdateTeamSchema,
   UuidSchema,
   type CreateTeamDto,
   type TeamDto,
   type TeamFilters,
+  type TeamPlannerImpactDto,
+  type TeamPlannerImpactRequestDto,
   type UpdateTeamDto,
 } from '@magguarantee/shared';
 
 import { Audit } from '../../common/audit';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
-import { Roles } from '../auth/decorators/roles.decorator';
-import { RolesGuard } from '../auth/guards/roles.guard';
+import { RequirePermission } from '../auth/decorators/require-permission.decorator';
 import { TeamsService } from './teams.service';
+import { LiveTopic, NoLiveTopic } from '../live/live-topic.decorator';
 
 /**
- * Dispatch-team admin CRUD per docs/13-api-design.md#teams-admin-only.
+ * Team admin CRUD per docs/13-api-design.md#teams-admin-only.
  *
- * Every endpoint is `admin`-only (Phase 11). A `Team` is the dispatch unit a
- * vehicle is assigned to — it replaces the legacy single `Vehicle.dispatcherId`.
- * The team catalog is an explicit replacement for the external "raport DAF"
- * Excel.
+ * Every endpoint requires `teams.manage` (class-level `@RequirePermission`,
+ * docs/25 §3 B2; global `PermissionsGuard`), held only by `admin` — the
+ * Phase 11 "admin-only" gate. A `Team` is a company-wide team (revised
+ * 2026-11-12) with two rosters — dispatchers and planiści (`dispatcherIds` /
+ * `plannerIds` in the bodies); a vehicle is assigned to a team through
+ * `Vehicle.dispatchTeamId` (it replaced the legacy single
+ * `Vehicle.dispatcherId`). The team catalog is an explicit replacement for the
+ * external "raport DAF" Excel.
  *
- * Hard-delete is GUARDED (409 if the team still references users/vehicles) —
- * deactivate via `/teams/:id/deactivate` to take a referenced team out of
- * service.
+ * Every mutation is audited on the team (`before` → `after` carry both
+ * rosters) and publishes the `user` live topic, which also re-reads every
+ * lookup (`/lookups/teams`, `/lookups/planisci`) on the web (docs/35 §4.3).
+ * Since T2 (2026-11-13) create / update / reactivate may move vehicles into the
+ * team (their planista joined it, or it came back to life), so those three
+ * publish `vehicle` too; deactivate and delete move nothing.
+ *
+ * Hard-delete is GUARDED (409 if the team still references dispatchers,
+ * planiści or vehicles) — deactivate via `/teams/:id/deactivate` to take a
+ * referenced team out of service.
  */
 @Controller('teams')
-@UseGuards(RolesGuard)
-@Roles('admin')
+@RequirePermission('teams.manage')
 export class TeamsController {
   constructor(private readonly teams: TeamsService) {}
 
@@ -61,7 +73,24 @@ export class TeamsController {
     return this.teams.getById(id);
   }
 
+  /**
+   * Read-only preview (T2): the vehicles a save of the planiści roster would
+   * move into the team — for the web confirmation dialog (docs/14 §7.9.20 B).
+   * POST because the body carries up to 50 uuids; nothing is written, so no
+   * `@Audit` (allowlisted in `audit-coverage.inverse.spec.ts`) and no topic.
+   * Declared before `:id/...` routes for readability only (no overlap).
+   */
+  @Post('planner-impact')
+  @NoLiveTopic('read-only preview of a roster save, persists nothing')
+  @HttpCode(HttpStatus.OK)
+  async plannerImpact(
+    @Body(new ZodValidationPipe(TeamPlannerImpactRequestSchema)) dto: TeamPlannerImpactRequestDto,
+  ): Promise<TeamPlannerImpactDto> {
+    return this.teams.plannerImpact(dto);
+  }
+
   @Post()
+  @LiveTopic('user', 'vehicle') // T2: joining planiści bring their vehicles
   @HttpCode(HttpStatus.CREATED)
   @Audit({
     action: 'createTeam',
@@ -75,6 +104,7 @@ export class TeamsController {
   }
 
   @Patch(':id')
+  @LiveTopic('user', 'vehicle') // T2: joining planiści bring their vehicles
   @Audit({
     action: 'updateTeam',
     targetType: 'Team',
@@ -88,6 +118,7 @@ export class TeamsController {
   }
 
   @Post(':id/deactivate')
+  @LiveTopic('user')
   @HttpCode(HttpStatus.OK)
   @Audit({
     action: 'deactivateTeam',
@@ -101,6 +132,7 @@ export class TeamsController {
   }
 
   @Post(':id/reactivate')
+  @LiveTopic('user', 'vehicle') // T2: its planiści' vehicles come back into it
   @HttpCode(HttpStatus.OK)
   @Audit({
     action: 'reactivateTeam',
@@ -115,10 +147,11 @@ export class TeamsController {
 
   /**
    * Hard-delete (admin-only). GUARDED: 409 when the team still references
-   * dispatchers or vehicles — deactivate instead. No `reason` body (Team is a
+   * dispatchers, planiści or vehicles — deactivate instead. No `reason` body (Team is a
    * small admin catalog, unlike Vehicle/Carrier hard-delete which require one).
    */
   @Delete(':id')
+  @LiveTopic('user')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Audit({
     action: 'deleteTeam',

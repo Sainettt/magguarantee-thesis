@@ -5,7 +5,9 @@
 // the more-presentable §7.8 sibling of the plain §7.7.7 report at
 // `/planista/km`. The `(planista)` route-group layout gates access + wraps in
 // <RoleShell>; this page delegates to <KmBoardScreen mode="view"> with the
-// §7.8 chrome, the in-motion filter OFF by default, and carrier grouping on.
+// §7.8 chrome, the in-motion filter OFF by default, and carrier grouping on
+// (no «Grupuj» for the planista — docs/31 §5.5; «Sortuj» and the low-km
+// modifier come with every internal board).
 
 import { KmBoardScreen } from '@/components/km/KmBoardScreen';
 
@@ -17,7 +19,7 @@ export default function PlanistaMyKmPage() {
       mode="view"
       myKmScope="planista"
       inMotionDefault={false}
-      groupByCarrier
+      groupDefault="carrier"
     />
   );
 }

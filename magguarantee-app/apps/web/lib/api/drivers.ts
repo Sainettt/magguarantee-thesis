@@ -3,7 +3,8 @@
 // `createDriver` / `updateDriver` are `multipart/form-data` since the
 // 2026-05-29 migration: the ADR certificate (świadectwo ADR) is a scanned file
 // (DriverAttachment), required when `adr=true`. Scalar fields (including the
-// `adr` boolean) go in as text parts the API coerces; files go in as `adr`
+// `adr` boolean and `adrExpiresAt`, the expiry of the new `adr` files —
+// docs/30 §3 row 1) go in as text parts the API coerces; files go in as `adr`
 // parts; PATCH may also carry `removeAttachmentIds` (a JSON-encoded id array).
 
 import type {
@@ -153,5 +154,22 @@ export function deleteDriverAttachment(
   return apiJson<void>(
     `/drivers/${driverId}/attachments/${attachmentId}`,
     { method: 'DELETE' },
+  );
+}
+
+/**
+ * `PATCH /drivers/:id/attachments/:attachmentId` `{ expiresAt }` — admin
+ * changes the expiry of an existing świadectwo ADR
+ * (`carrier_documents.edit_expiry` since 2026-11-03, docs/14 B.5a). The
+ * category requires a date.
+ */
+export function updateDriverAttachmentExpiry(
+  driverId: string,
+  attachmentId: string,
+  expiresAt: string | null,
+): Promise<DriverAttachmentDto> {
+  return apiJson<DriverAttachmentDto>(
+    `/drivers/${driverId}/attachments/${attachmentId}`,
+    { method: 'PATCH', json: { expiresAt } },
   );
 }

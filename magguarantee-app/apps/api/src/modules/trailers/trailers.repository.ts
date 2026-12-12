@@ -2,13 +2,25 @@ import { Injectable } from '@nestjs/common';
 
 import type { Prisma } from '@magguarantee/database';
 
-import type { TrailerAttachmentCategory } from '@magguarantee/shared';
+import type {
+  DocumentStatus,
+  DocumentUploader,
+  TrailerAttachmentCategory,
+} from '@magguarantee/shared';
 
+import {
+  UPLOADED_BY_SELECT,
+  type AttachmentLifecycleRow,
+} from '../../common/attachments';
+import { NO_MATCH_ID } from '../../common/utils/no-match-id';
 import { PrismaService } from '../prisma/prisma.service';
 import { INCLUDE_SOFT_DELETED } from '../prisma/soft-delete.extension';
 
-/** Included attachment row on a trailer (live rows only). */
-export interface TrailerRowAttachment {
+/**
+ * Included attachment row on a trailer (live rows, every status — the cert_xl
+ * rule counts only `approved`, docs/30 §3 row 3).
+ */
+export interface TrailerRowAttachment extends AttachmentLifecycleRow {
   id: string;
   trailerId: string;
   category: TrailerAttachmentCategory;
@@ -27,7 +39,9 @@ export interface TrailerRowAttachment {
  * (`phase2_required_fields_carrier_driver_trailer`); the joined
  * `trailerType` object is therefore always present on a fresh fetch.
  * `airSuspension` was dropped; `sideClearanceCm`/`liftingRoof`/`slidingRoof`/
- * `edscha`/`palletBox`/`beams`/`beamsCount` were added.
+ * `edscha`/`palletBox`/`beams`/`beamsCount` were added. `sideClearanceCm`
+ * (Int, cm) became `sideClearance` (Decimal(8,2), METRES) on 2026-11-05 —
+ * read through `decimalToNumber` like `innerLength`.
  */
 export interface TrailerRow {
   id: string;
@@ -51,14 +65,23 @@ export interface TrailerRow {
   innerWidth: number | null;
   innerHeight: number | null;
   capacity: number | null;
-  sideClearanceCm: number;
+  /** Boczny prześwit ładunkowy, metres — NOT NULL. */
+  sideClearance: number;
   liftingRoof: boolean;
   slidingRoof: boolean;
   edscha: boolean | null;
   palletBox: boolean;
   certXl: boolean | null;
+  /**
+   * «Jest, ważny» (`true`) / «Jest, nieważny» (`false`) — set exactly when
+   * `certXl` is true, else `null` (DB CHECK `trailer_cert_xl_valid_when_cert_xl`,
+   * 2026-11-23).
+   */
+  certXlValid: boolean | null;
   multilock: boolean | null;
   notes: string | null;
+  /** «Do uzupełnienia» — keys holding an import placeholder (docs/36 §2); `[]` = complete. */
+  pendingFields: string[];
   carrier: { id: string; login: string; name: string | null } | null;
   attachments: TrailerRowAttachment[];
   createdAt: Date;
@@ -105,7 +128,7 @@ export class TrailersRepository {
       if (filters.carrierIds.length === 0) {
         // Empty union → 0 rows. Postgres rejects `IN ()`, so we short-circuit
         // with an impossible id filter and keep the canonical empty-page shape.
-        where.id = '__no_such_trailer__';
+        where.id = NO_MATCH_ID;
       } else {
         where.carrierId = { in: filters.carrierIds };
       }
@@ -134,7 +157,8 @@ export class TrailersRepository {
     plateNumber: string;
     active?: boolean;
     trailerTypeId: string;
-    sideClearanceCm: number;
+    /** Metres; Prisma writes the number into the Decimal(8,2) column. */
+    sideClearance: number;
     belts?: boolean | null;
     beltsCount?: number | null;
     mats?: boolean | null;
@@ -150,8 +174,15 @@ export class TrailersRepository {
     edscha?: boolean | null;
     palletBox?: boolean | null;
     certXl?: boolean | null;
+    /**
+     * Written in the SAME statement as `certXl` (DB CHECK): the answer under
+     * `certXl: true`, `null` otherwise — the caller passes it so.
+     */
+    certXlValid?: boolean | null;
     multilock?: boolean | null;
     notes?: string | null;
+    /** «Do uzupełnienia» marks of a data-fill mode create (docs/37 §4.4); omitted = `{}`. */
+    pendingFields?: string[];
   }): Promise<TrailerRow> {
     const row = await this.prisma.tx.trailer.create({
       data: {
@@ -159,7 +190,7 @@ export class TrailersRepository {
         plateNumber: data.plateNumber,
         active: data.active ?? true,
         trailerTypeId: data.trailerTypeId,
-        sideClearanceCm: data.sideClearanceCm,
+        sideClearance: data.sideClearance,
         belts: data.belts ?? null,
         beltsCount: data.beltsCount ?? null,
         mats: data.mats ?? null,
@@ -175,8 +206,10 @@ export class TrailersRepository {
         edscha: data.edscha ?? null,
         palletBox: data.palletBox ?? false,
         certXl: data.certXl ?? null,
+        certXlValid: data.certXlValid ?? null,
         multilock: data.multilock ?? null,
         notes: data.notes ?? null,
+        ...(data.pendingFields !== undefined ? { pendingFields: data.pendingFields } : {}),
       },
       include: this.includeShape(),
     });
@@ -190,6 +223,33 @@ export class TrailersRepository {
       include: this.includeShape(),
     });
     return this.flatten(row);
+  }
+
+  /**
+   * «Jest, nieważny» → «Jest, ważny» after a NEW approved certyfikat XL file
+   * (owner decision 2026-11-23 (e)): one conditional UPDATE — only a live
+   * trailer whose `certXl` is true and `certXlValid` is false; `certXl` is
+   * never touched, an already valid or «Brak» trailer is left alone. Answers
+   * whether a row changed. Goes through `prisma.tx` — call it inside the
+   * transaction that stored / approved the file.
+   */
+  async markCertXlValid(id: string): Promise<boolean> {
+    const { count } = await this.prisma.tx.trailer.updateMany({
+      where: { id, deletedAt: null, certXl: true, certXlValid: false },
+      data: { certXlValid: true },
+    });
+    return count > 0;
+  }
+
+  /**
+   * Runs `fn` in ONE DB transaction that every repository call inside it joins
+   * (`PrismaService.inTransaction`). The multipart trailer routes
+   * (`@Audit({ manualTransaction: true })`) use it so the row of a new
+   * staff-approved certyfikat XL and the «ważny» flip of its trailer commit
+   * together. Inside an ambient transaction `fn` joins it.
+   */
+  transaction<T>(fn: () => Promise<T>): Promise<T> {
+    return this.prisma.inTransaction(fn);
   }
 
   async setActive(id: string, active: boolean): Promise<TrailerRow> {
@@ -250,6 +310,7 @@ export class TrailersRepository {
       // explicit here (cert_xl enforcement reads this set).
       attachments: {
         where: { deletedAt: null },
+        include: { uploadedBy: UPLOADED_BY_SELECT },
         orderBy: { createdAt: 'asc' },
       },
     } as const;
@@ -278,14 +339,18 @@ export class TrailersRepository {
       innerWidth: decimalToNumber(row.innerWidth),
       innerHeight: decimalToNumber(row.innerHeight),
       capacity: decimalToNumber(row.capacity),
-      sideClearanceCm: row.sideClearanceCm ?? 0,
+      // NOT NULL column — the `?? 0` only satisfies the helper's nullable
+      // return type (it yields null for null/undefined, impossible here).
+      sideClearance: decimalToNumber(row.sideClearance) ?? 0,
       liftingRoof: row.liftingRoof ?? false,
       slidingRoof: row.slidingRoof ?? false,
       edscha: row.edscha,
       palletBox: row.palletBox ?? false,
       certXl: row.certXl,
+      certXlValid: row.certXlValid ?? null,
       multilock: row.multilock,
       notes: row.notes,
+      pendingFields: row.pendingFields ?? [],
       carrier: row.carrier
         ? {
             id: row.carrier.id,
@@ -303,6 +368,11 @@ export class TrailersRepository {
         size: a.size,
         uploadedById: a.uploadedById,
         createdAt: a.createdAt,
+        expiresAt: a.expiresAt,
+        status: a.status,
+        reviewedAt: a.reviewedAt,
+        rejectReason: a.rejectReason,
+        uploadedBy: a.uploadedBy ?? null,
       })),
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -337,14 +407,18 @@ interface TrailerPrismaShape {
   innerWidth: { toNumber(): number } | number | null;
   innerHeight: { toNumber(): number } | number | null;
   capacity: { toNumber(): number } | number | null;
-  sideClearanceCm: number | null;
+  sideClearance: { toNumber(): number } | number | null;
   liftingRoof: boolean | null;
   slidingRoof: boolean | null;
   edscha: boolean | null;
   palletBox: boolean | null;
   certXl: boolean | null;
+  // Optional — a test double without it reads as `null` («Brak» / not set).
+  certXlValid?: boolean | null;
   multilock: boolean | null;
   notes: string | null;
+  // Optional — a row without it (a test double) reads as «nothing pending».
+  pendingFields?: string[] | null;
   carrier: {
     id: string;
     user: { login: string; name: string | null };
@@ -359,6 +433,11 @@ interface TrailerPrismaShape {
     size: number;
     uploadedById: string | null;
     createdAt: Date;
+    expiresAt: Date | null;
+    status: DocumentStatus;
+    reviewedAt: Date | null;
+    rejectReason: string | null;
+    uploadedBy?: DocumentUploader | null;
   }> | null;
   createdAt: Date;
   updatedAt: Date;

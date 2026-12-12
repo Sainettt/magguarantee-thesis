@@ -1,15 +1,24 @@
 'use client';
 
-// Phase 11 — Admin CRUD «Zespoły prowadzące» (dispatch teams). A numbered team
-// (code `1.1.13`) that vehicles are assigned to; every dispatcher in the team
-// sees the vehicle. Admin-only (lives under the `(admin)` route group) — an
-// explicit replacement for the external "raport DAF" Excel.
+// Phase 11 — Admin CRUD «Zespoły». Since 2026-11-12 (T1, docs/14 §7.9.13) a
+// team (one identifier, `name`, e.g. `1.23`) is company-wide with two rosters:
+// dyspozytorzy (they see the vehicles assigned to the team) and planiści (one
+// team per planista; membership does not widen what he sees). Admin-only
+// (lives under the `(admin)` route group) — an explicit replacement for the
+// external "raport DAF" Excel.
 //
 // `Team` uses an `active` flag (NOT a soft-delete). Hard-delete is guarded
-// server-side (409 if referenced by users/vehicles) — deactivate via the
-// `active=false` toggle instead. The row's member roster renders via the
-// shared <TeamMembers showCode={false}> (the row already prints the code, so
-// the chip is deduped — docs/14 §7.9.6).
+// server-side (409 if referenced by dispatchers/planiści/vehicles) —
+// deactivate via the `active=false` toggle instead. Each roster column renders
+// the shared <TeamMembers showIdentity={false} collapseAfter={5}>: the row
+// prints the name and the status in their own columns, so the cells carry the
+// people only (one «Nieaktywny» badge per row — §7.9.14).
+//
+// T2 (2026-11-13, §7.9.20 G) — reactivating a team moves its planiści'
+// vehicles into it. «Aktywować zespół?» asks `POST /teams/planner-impact`
+// (`{ teamId, active: true }`) on every open and prints the total under the
+// body; «Aktywuj» stays disabled until the number is known (skeleton while
+// it loads, an inline alert when it failed — reopen to ask again).
 
 import {
   CheckCircle2,
@@ -34,14 +43,27 @@ import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/Input';
 import { RowActionsMenu, type RowAction } from '@/components/ui/RowActionsMenu';
+import { Skeleton } from '@/components/ui/Skeleton';
 import {
   useDeactivateTeam,
   useHardDeleteTeam,
   useReactivateTeam,
+  useReactivationImpact,
   useTeams,
 } from '@/lib/hooks/useTeams';
+import { queryErrorProps } from '@/lib/query/queryErrorProps';
+import { SUPPRESS_GLOBAL_ERROR } from '@/lib/query/globalErrors';
+import {
+  reactivationConfirmDisabled,
+  reactivationImpactRequest,
+  reactivationPreview,
+  type ReactivationPreview,
+} from '@/lib/teams/teamVehicleMoves';
 
 import { TeamSheet } from './TeamSheet';
+
+/** Roster cells show 5 people and «+N więcej» from 7 on (6 show in full). */
+const ROSTER_COLLAPSE_AFTER = 5;
 
 export default function TeamsPage() {
   const t = useTranslations('teams');
@@ -49,21 +71,24 @@ export default function TeamsPage() {
   const tConfirm = useTranslations('confirmDelete');
   const [search, setSearch] = useState('');
 
-  const { data, isLoading } = useTeams({
+  const listQ = useTeams({
     q: search.length >= 2 ? search : undefined,
   });
+  const { data, isLoading } = listQ;
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [target, setTarget] = useState<TeamDto | null>(null);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<TeamDto | null>(null);
-  const hardDeleteM = useHardDeleteTeam();
+  const hardDeleteM = useHardDeleteTeam({ meta: SUPPRESS_GLOBAL_ERROR });
 
   const [toggleOpen, setToggleOpen] = useState(false);
   const [toggleTarget, setToggleTarget] = useState<TeamDto | null>(null);
-  const deactivateM = useDeactivateTeam();
-  const reactivateM = useReactivateTeam();
+  // Bumped on every open of the toggle dialog — a fresh reactivation preview.
+  const [toggleAskId, setToggleAskId] = useState(0);
+  const deactivateM = useDeactivateTeam({ meta: SUPPRESS_GLOBAL_ERROR });
+  const reactivateM = useReactivateTeam({ meta: SUPPRESS_GLOBAL_ERROR });
 
   const hasActiveFilters = search.length >= 2;
   const clearFilters = () => setSearch('');
@@ -82,41 +107,44 @@ export default function TeamsPage() {
   }, []);
   const openToggle = useCallback((row: TeamDto) => {
     setToggleTarget(row);
+    setToggleAskId((n) => n + 1);
     setToggleOpen(true);
   }, []);
 
   const columns = useMemo<DataTableColumn<TeamDto>[]>(
     () => [
       {
-        id: 'code',
-        header: t('fields.code'),
-        cell: (row) => (
-          <span className="font-mono font-semibold tabular-nums">
-            {row.code}
-          </span>
-        ),
-      },
-      {
         id: 'name',
         header: t('fields.name'),
-        cell: (row) =>
-          row.name ? (
-            <span className="text-text">{row.name}</span>
-          ) : (
-            <span className="text-text-sub">—</span>
-          ),
+        cell: (row) => (
+          <span className="font-semibold text-text">{row.name}</span>
+        ),
       },
       {
         id: 'dispatchers',
         header: t('fields.dispatchers'),
-        // The row already prints the code → suppress the chip (showCode=false),
-        // but the name + member roster still render (docs/14 §7.9.6).
         cell: (row) => (
           <TeamMembers
             team={row}
+            roster="dispatchers"
             variant="list"
             size="md"
-            showCode={false}
+            showIdentity={false}
+            collapseAfter={ROSTER_COLLAPSE_AFTER}
+          />
+        ),
+      },
+      {
+        id: 'planners',
+        header: t('fields.planners'),
+        cell: (row) => (
+          <TeamMembers
+            team={row}
+            roster="planners"
+            variant="list"
+            size="md"
+            showIdentity={false}
+            collapseAfter={ROSTER_COLLAPSE_AFTER}
           />
         ),
       },
@@ -176,7 +204,7 @@ export default function TeamsPage() {
           return (
             <div className="flex items-center justify-end">
               <RowActionsMenu
-                label={`${tCommon('actions')} — ${row.code}`}
+                label={`${tCommon('actions')} — ${row.name}`}
                 actions={actions}
               />
             </div>
@@ -188,6 +216,16 @@ export default function TeamsPage() {
   );
 
   const isToggleActive = toggleTarget?.active === true;
+
+  // §7.9.20 G — only a reactivation moves vehicles; deactivation asks nothing.
+  const reactivating = toggleOpen && toggleTarget !== null && !toggleTarget.active;
+  const reactivationQ = useReactivationImpact(
+    toggleTarget && !toggleTarget.active ? reactivationImpactRequest(toggleTarget.id) : null,
+    { enabled: reactivating, askId: toggleAskId },
+  );
+  const preview: ReactivationPreview | null = reactivating
+    ? reactivationPreview(reactivationQ)
+    : null;
 
   return (
     <section className="px-4 sm:px-6 lg:px-10 xl:px-12 py-8">
@@ -220,6 +258,7 @@ export default function TeamsPage() {
         rowKey={(r) => r.id}
         onRowClick={openEdit}
         isLoading={isLoading}
+        {...queryErrorProps(listQ)}
         hasActiveFilters={hasActiveFilters}
         empty={
           <EmptyState
@@ -269,14 +308,31 @@ export default function TeamsPage() {
         }
         body={
           isToggleActive
-            ? t('confirmToggle.deactivateBody', { code: toggleTarget?.code ?? '' })
-            : t('confirmToggle.reactivateBody', { code: toggleTarget?.code ?? '' })
+            ? t('confirmToggle.deactivateBody', { name: toggleTarget?.name ?? '' })
+            : t('confirmToggle.reactivateBody', { name: toggleTarget?.name ?? '' })
+        }
+        details={
+          preview?.kind === 'loading' ? (
+            <Skeleton className="h-4 w-56" />
+          ) : preview?.kind === 'error' ? (
+            <p role="alert" className="text-sm text-danger">
+              {t('moveVehicles.previewError')}
+            </p>
+          ) : preview?.kind === 'count' ? (
+            <p className="text-sm text-text">
+              {t('confirmToggle.reactivateVehicles', {
+                count: preview.count,
+                name: toggleTarget?.name ?? '',
+              })}
+            </p>
+          ) : null
         }
         confirmLabel={
           isToggleActive
             ? t('actions.deactivate')
             : t('actions.reactivate')
         }
+        confirmDisabled={preview !== null && reactivationConfirmDisabled(preview)}
         cancelLabel={tCommon('cancel')}
         onConfirm={async () => {
           if (!toggleTarget) return;
@@ -298,7 +354,7 @@ export default function TeamsPage() {
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         entityLabel={tConfirm('entityLabel.team')}
-        entityName={deleteTarget?.code ?? ''}
+        entityName={deleteTarget?.name ?? ''}
         isLoading={hardDeleteM.isPending}
         onConfirm={async (reason) => {
           if (!deleteTarget) return;
@@ -309,8 +365,8 @@ export default function TeamsPage() {
             });
             toast.success(tConfirm('deletedToast'));
           } catch (err) {
-            // The API 409s when the team is still referenced by users/vehicles
-            // — surface the guard message so the admin knows to reassign first.
+            // The API 409s when the team still has dispatchers, planiści or
+            // vehicles — the admin has to move them (or deactivate) first.
             toast.error(tConfirm('errorToast'));
             throw err;
           }

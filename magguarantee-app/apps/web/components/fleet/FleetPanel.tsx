@@ -31,14 +31,15 @@ import {
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
-import type {
-  DelegationDto,
-  DriverListItem,
-  DyspozytorFleetStats,
-  DyspozytorStojacyItem,
-  TrailerListItem,
-  VehicleLifecycleStatus,
-  VehicleListItem,
+import {
+  formatVehicleLabel,
+  type DelegationDto,
+  type DriverListItem,
+  type DyspozytorFleetStats,
+  type DyspozytorStojacyItem,
+  type TrailerListItem,
+  type VehicleLifecycleStatus,
+  type VehicleListItem,
 } from '@magguarantee/shared';
 
 import { KpiCard } from '@/components/dashboard/KpiCard';
@@ -56,6 +57,8 @@ import { ReadOnlyBanner } from '@/components/fleet/ReadOnlyBanner';
 import { VehicleStatusFilterBar } from '@/components/fleet/VehicleStatusFilterBar';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs';
+import { VehicleLabel } from '@/components/vehicles/VehicleLabel';
+import type { QueryErrorProps } from '@/lib/query/queryErrorProps';
 
 /** The fleet payload the panel reads — shared by planista + dyspozytor. */
 interface FleetData {
@@ -87,6 +90,10 @@ interface Props {
   delegations: DelegationDto[];
   /** Delegations query loading flag. */
   delegationsLoading: boolean;
+  /** Fleet query failure state — rendered in the Auta/Kierowcy/Naczepy tables. */
+  fleetError?: QueryErrorProps;
+  /** Delegations query failure state — rendered in the Wyjazdy table. */
+  delegationsError?: QueryErrorProps;
   /**
    * Optional «Moje pojazdy — przebieg» link target — the §7.8 multi-carrier
    * read-only km tab (the more-presentable, grouped, full-fleet sibling of the
@@ -103,6 +110,12 @@ interface Props {
    * modals are identical for both roles.
    */
   fullVehicleDetail?: boolean;
+  /**
+   * Teams T3 (§7.9.21) — the «Zespół» column of the «Auta» tab. The
+   * dyspozytor page sets it when the viewer is in ≥ 2 teams; default off
+   * (planista — his team never widens what he sees).
+   */
+  showTeamColumn?: boolean;
 }
 
 export function FleetPanel({
@@ -114,8 +127,11 @@ export function FleetPanel({
   isLoading,
   delegations,
   delegationsLoading,
+  fleetError,
+  delegationsError,
   myKmHref,
   fullVehicleDetail = false,
+  showTeamColumn = false,
 }: Props) {
   const t = useTranslations(namespace);
   const tVehStatus = useTranslations('vehicleStatus');
@@ -126,10 +142,16 @@ export function FleetPanel({
   const stats = data?.stats;
   const idle = data?.stojaceList ?? [];
 
-  // §6.3.6 — the AUTA tile is the ENABLED fleet (the four idle-clock buckets
-  // partition it); `wylaczona` vehicles are excluded from these counts.
+  // §6.3.6 — the AUTA tile is the ENABLED fleet: the four idle-clock buckets
+  // plus `bezWyjazdu` (no completed wyjazd yet — counted, but deliberately
+  // without a tile of its own: a rollout-only state, 2026-11-12); `wylaczona`
+  // vehicles are excluded from these counts.
   const autaTotal = stats
-    ? stats.aktywne + stats.stojace + stats.nieaktywne + stats.doUsuniecia
+    ? stats.aktywne +
+      stats.bezWyjazdu +
+      stats.stojace +
+      stats.nieaktywne +
+      stats.doUsuniecia
     : 0;
 
   // Two-tier needs-attention watchlist (§6.3.6): «Do usunięcia» (≥29 dni,
@@ -296,7 +318,11 @@ export function FleetPanel({
             {removeList.map((v) => (
               <li key={v.plateNumber}>
                 <span className="inline-flex items-center gap-1 rounded-sm border border-danger/40 bg-card px-2 py-0.5 text-xs font-medium text-text">
-                  <span className="font-mono">{v.plateNumber}</span>
+                  <VehicleLabel
+                    layout="inline"
+                    plateNumber={v.plateNumber}
+                    sideNumber={v.sideNumber}
+                  />
                   <span className="text-text-sub">
                     · {t('needsAttention.days', { days: v.daysSinceReturn })}
                   </span>
@@ -319,7 +345,11 @@ export function FleetPanel({
             {longIdleList.map((v) => (
               <li key={v.plateNumber}>
                 <span className="inline-flex items-center gap-1 rounded-sm border border-warning/40 bg-card px-2 py-0.5 text-xs font-medium text-text">
-                  <span className="font-mono">{v.plateNumber}</span>
+                  <VehicleLabel
+                    layout="inline"
+                    plateNumber={v.plateNumber}
+                    sideNumber={v.sideNumber}
+                  />
                   <span className="text-text-sub">
                     · {t('needsAttention.days', { days: v.daysSinceReturn })}
                   </span>
@@ -349,9 +379,11 @@ export function FleetPanel({
           <FleetVehiclesTable
             rows={shownVehicles}
             isLoading={isLoading}
+            {...fleetError}
             namespace={`${namespace}.vehicles`}
+            showTeam={showTeamColumn}
             onRowClick={setVehicleTarget}
-            rowAriaLabel={(v) => tA11y('showDetails', { name: v.plateNumber })}
+            rowAriaLabel={(v) => tA11y('showDetails', { name: formatVehicleLabel(v) })}
             hasActiveFilters={statusFilter !== null}
             emptyFiltered={
               <EmptyState
@@ -367,10 +399,13 @@ export function FleetPanel({
           <DelegationsTable
             rows={delegations}
             isLoading={delegationsLoading}
+            {...delegationsError}
             namespace={`${namespace}.delegations`}
+            // docs/14 §22.1 U6 — internal role: «Po terminie przerwy» + GPS number.
+            audience="internal"
             rowAriaLabel={(r) =>
               tA11y('showDelegationDetails', {
-                name: r.vehicle?.plateNumber ?? '—',
+                name: r.vehicle ? formatVehicleLabel(r.vehicle) : '—',
               })
             }
           />
@@ -380,6 +415,7 @@ export function FleetPanel({
           <FleetDriversTable
             rows={data?.drivers ?? []}
             isLoading={isLoading}
+            {...fleetError}
             namespace={`${namespace}.drivers`}
             onRowClick={setDriverTarget}
             rowAriaLabel={(d) =>
@@ -392,6 +428,7 @@ export function FleetPanel({
           <FleetTrailersTable
             rows={data?.trailers ?? []}
             isLoading={isLoading}
+            {...fleetError}
             namespace={`${namespace}.trailers`}
             onRowClick={setTrailerTarget}
             rowAriaLabel={(tr) =>

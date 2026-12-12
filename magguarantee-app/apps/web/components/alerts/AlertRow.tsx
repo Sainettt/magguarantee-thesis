@@ -1,9 +1,11 @@
 'use client';
 
-// One expiring/expired document, rendered as a link to the owning entity's
-// list page so the user can jump straight to fixing it. Shows the severity
-// countdown chip, the document type, the entity it belongs to, the owning
-// carrier (when it adds context), and the expiry date.
+// One expiring/expired document, rendered as a link the user follows to fix
+// it: a file-backed alert (it carries `attachmentId`) opens the carrier's
+// «Dokumenty» tab, the two entity-field alerts (fuel card, driving licence)
+// the owning entity's list page (`lib/alerts/alertLinks.ts`). Shows the
+// severity countdown chip, the document type, the entity it belongs to, the
+// owning carrier (when it adds context), and the expiry date.
 
 import { ChevronRight } from 'lucide-react';
 import Link from 'next/link';
@@ -11,22 +13,18 @@ import { useTranslations } from 'next-intl';
 
 import type { AlertItem } from '@magguarantee/shared';
 
+import { VehicleLabel } from '@/components/vehicles/VehicleLabel';
+import { alertDocTypeLabelKey } from '@/lib/alerts/alertLinks';
 import { formatDateShort } from '@/lib/format/numbers';
 import { cn } from '@/lib/utils';
 import { AlertCountdownBadge } from './AlertCountdownBadge';
 
-/** Entity kind → the list page where the user can open + edit it. */
-const ENTITY_HREF: Record<AlertItem['entityKind'], string> = {
-  carrier: '/employee/carriers',
-  vehicle: '/employee/vehicles',
-  driver: '/employee/drivers',
-};
-
-export function AlertRow({ item }: { item: AlertItem }) {
+export function AlertRow({ item, href }: { item: AlertItem; href: string }) {
   const t = useTranslations('alerts');
 
   // For carrier documents `entityLabel` IS the firm, so the carrier line would
-  // be a duplicate — only show it when it adds information (vehicle / driver).
+  // be a duplicate — only show it when it adds information (vehicle / trailer
+  // / driver).
   const showCarrier =
     item.entityKind !== 'carrier' &&
     item.carrierName != null &&
@@ -34,7 +32,7 @@ export function AlertRow({ item }: { item: AlertItem }) {
 
   return (
     <Link
-      href={ENTITY_HREF[item.entityKind]}
+      href={href}
       className={cn(
         'group flex items-center gap-3 rounded-lg border border-border px-3 py-2.5',
         'bg-card transition-colors hover:bg-input',
@@ -47,8 +45,20 @@ export function AlertRow({ item }: { item: AlertItem }) {
       />
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-semibold text-text">
-          {t(`docType.${item.docType}`)}
-          <span className="text-text-sub"> · {item.entityLabel}</span>
+          {t(alertDocTypeLabelKey(item.docType))}
+          <span className="text-text-sub">
+            {' · '}
+            {/* A tractor reads «WGM1234 · 117» (entityLabel = plate). */}
+            {item.entityKind === 'vehicle' ? (
+              <VehicleLabel
+                layout="inline"
+                plateNumber={item.entityLabel}
+                sideNumber={item.entitySideNumber}
+              />
+            ) : (
+              item.entityLabel
+            )}
+          </span>
         </div>
         <div className="truncate text-xs text-text-sub">
           {showCarrier && <span>{item.carrierName} · </span>}

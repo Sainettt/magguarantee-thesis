@@ -13,6 +13,14 @@
 // a11y: trigger is `aria-haspopup="menu"` + `aria-expanded`; the panel is
 // `role="menu"` with `role="menuitem"` children; first item is focused on open;
 // Up/Down/Home/End move focus; Escape + outside-click close (handled by Popover).
+//
+// Inside an activatable `DataTable` row (`<tr role="button">`, docs/14
+// §19.11.6 A) the trigger AND the menu panel stop row activation: the row's
+// Enter / Space handler calls `preventDefault()` + `onRowClick`, so before
+// 2026-11-19 Enter / Space on «⋯» opened the row's card and cancelled the
+// trigger's own click (the menu never opened from the keyboard). The panel is
+// portalled, but React events still bubble along the React tree into the
+// `<tr>` — Enter on a menu item had the same fate.
 
 import { MoreHorizontal, type LucideIcon } from 'lucide-react';
 import {
@@ -23,6 +31,7 @@ import {
 } from 'react';
 
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/Popover';
+import { stopRowActivation } from '@/components/ui/rowActivation';
 import { cn } from '@/lib/utils';
 
 export interface RowAction {
@@ -70,6 +79,8 @@ export function RowActionsMenu({
   }, [open]);
 
   const onMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Enter / Space on an item must activate the item, not the host row.
+    stopRowActivation(e);
     const items = Array.from(
       menuRef.current?.querySelectorAll<HTMLButtonElement>(
         '[role="menuitem"]:not([disabled])',
@@ -115,9 +126,10 @@ export function RowActionsMenu({
           aria-expanded={open}
           aria-label={label}
           onClick={(e) => {
-            e.stopPropagation();
+            stopRowActivation(e);
             setOpen((o) => !o);
           }}
+          onKeyDown={stopRowActivation}
           className={cn(
             'inline-flex h-9 w-9 items-center justify-center rounded-[10px]',
             'border border-border bg-transparent text-text transition-colors',

@@ -1,13 +1,26 @@
 import { Injectable } from '@nestjs/common';
 
-import { VehicleDayState, VehicleStatusSource } from '@magguarantee/database';
+import {
+  VehicleDayState,
+  VehicleStatusSource,
+  type Prisma,
+} from '@magguarantee/database';
+import type { BoardDay } from '@magguarantee/shared';
 
 import { PrismaService } from '../prisma/prisma.service';
 
 /**
  * Flat row shape for a single `VehicleDailyKm` entry, with the (optional)
- * `notedBy` user mini-reference resolved. GPS-sourced rows have a null
- * `notedBy`. `km` is null for `idle` rows.
+ * `notedBy` user mini-reference resolved. `gps` rows (future Frame API) have a
+ * null `notedBy`; `manual` and `gps_import` rows carry the user. `km` is null
+ * for `idle` rows — and a plain JS number otherwise: the column is
+ * DECIMAL(7,1) (fractional, docs/34), converted ONCE here
+ * ({@link kmToNumber}), so services, mappers and audit snapshots never see a
+ * Prisma `Decimal` (or its string JSON form).
+ *
+ * `explanation` / `explainedBy` / `explainedAt` — the planista's explanation
+ * of the day (docs/31 §5.3), all null when none. `explainedBy` is null also
+ * when the author was hard-deleted (FK `ON DELETE SET NULL`).
  */
 export interface VehicleDailyKmRow {
   id: string;
@@ -19,7 +32,17 @@ export interface VehicleDailyKmRow {
   notedById: string | null;
   notedBy: { id: string; name: string | null } | null;
   notes: string | null;
+  explanation: string | null;
+  explainedBy: { id: string; login: string; name: string | null } | null;
+  explainedAt: Date | null;
   updatedAt: Date;
+}
+
+/** The three explanation columns, written and cleared together. */
+export interface DailyKmExplanationWrite {
+  text: string;
+  byId: string;
+  at: Date;
 }
 
 /**
@@ -44,7 +67,13 @@ export class VehicleDailyKmRepository {
    * UPSERTs a single (vehicleId, date) mark. `source='manual'` always here;
    * GPS ingestion (future) lands elsewhere. On conflict the existing row's
    * `km` / `state` / `source` / `notedById` / `notes` are overwritten so a
-   * re-stamp reflects the latest decision.
+   * re-stamp reflects the latest decision. `km` (a JS number, at most one
+   * decimal — validated upstream) is written to the DECIMAL(7,1) column as is;
+   * the returned row is the stored value read back.
+   *
+   * NEVER writes `explanation` / `explainedById` / `explainedAt` — neither on
+   * create nor on update (docs/31 §5.3): the planista's explanation survives
+   * the weryfikator's km / state edit. Only {@link setExplanation} writes them.
    */
   async upsert(data: {
     vehicleId: string;
@@ -96,6 +125,32 @@ export class VehicleDailyKmRepository {
       include: this.includeShape(),
     });
     return row ? this.flatten(row) : null;
+  }
+
+  /**
+   * Writes (or, with `null`, clears) the explanation of an EXISTING
+   * (vehicleId, date) row — the three columns together (docs/31 §5.3). Touches
+   * nothing else (not `km` / `state` / `notes` / `notedById`). Returns the
+   * updated row, or `null` when there is no row for the day (the service turns
+   * that into 422 `DAILY_KM_NOT_RECORDED`). `updateMany` + re-read so a row
+   * that vanished meanwhile is a clean `null`, never a Prisma P2025. Goes
+   * through `prisma.tx` — atomic with the route's `@Audit` row.
+   */
+  async setExplanation(
+    vehicleId: string,
+    date: Date,
+    value: DailyKmExplanationWrite | null,
+  ): Promise<VehicleDailyKmRow | null> {
+    const { count } = await this.prisma.tx.vehicleDailyKm.updateMany({
+      where: { vehicleId, date },
+      data: {
+        explanation: value?.text ?? null,
+        explainedById: value?.byId ?? null,
+        explainedAt: value?.at ?? null,
+      },
+    });
+    if (count === 0) return null;
+    return this.findByVehicleDate(vehicleId, date);
   }
 
   /**
@@ -185,8 +240,10 @@ export class VehicleDailyKmRepository {
 
   /**
    * `Σ km` over `drove` rows for ONE vehicle within `[from, toExclusive)`.
-   * Returns 0 when no drove rows exist. Used to pre-fill claim mileage as
-   * `Σ VehicleDailyKm.km (state=drove)` over the claim period.
+   * Returns 0 when no drove rows exist. Backs the claims' `verifierMileage`
+   * (the board total over the weryfikator's actual window) and the legacy
+   * bare-vehicle preview fallback. Summed by Postgres on NUMERIC (exact, one
+   * decimal) and converted once — no float drift to round away.
    */
   async sumDroveKm(
     vehicleId: string,
@@ -201,7 +258,35 @@ export class VehicleDailyKmRepository {
       },
       _sum: { km: true },
     });
-    return agg._sum.km ?? 0;
+    return kmToNumber(agg._sum.km) ?? 0;
+  }
+
+  /**
+   * Every mark (`drove` AND `idle`) of ONE vehicle within `[from, toExclusive)`,
+   * ascending, in the flat `BoardDay` shape the claim settlement consumes
+   * (`settleClaim` in `@magguarantee/shared`). A mixed-period wniosek is paid on
+   * these rows, and a day WITHOUT a row is a gap the settlement reports — so
+   * `idle` rows must come back too (they are filled days with 0 km).
+   *
+   * `date` is a `@db.Date` column (UTC midnight), hence the plain ISO slice.
+   * Goes through `prisma.tx` so a read inside the verification / decision
+   * transaction sees the same snapshot the write acts on.
+   */
+  async listBoardDays(
+    vehicleId: string,
+    from: Date,
+    toExclusive: Date,
+  ): Promise<BoardDay[]> {
+    const rows = await this.prisma.tx.vehicleDailyKm.findMany({
+      where: { vehicleId, date: { gte: from, lt: toExclusive } },
+      select: { date: true, state: true, km: true },
+      orderBy: { date: 'asc' },
+    });
+    return rows.map((r) => ({
+      date: r.date.toISOString().slice(0, 10),
+      state: r.state,
+      km: kmToNumber(r.km),
+    }));
   }
 
   // ── helpers ──────────────────────────────────────────────
@@ -209,6 +294,7 @@ export class VehicleDailyKmRepository {
   private includeShape() {
     return {
       notedBy: { select: { id: true, name: true } },
+      explainedBy: { select: { id: true, login: true, name: true } },
     } as const;
   }
 
@@ -217,7 +303,7 @@ export class VehicleDailyKmRepository {
       id: row.id,
       vehicleId: row.vehicleId,
       date: row.date,
-      km: row.km,
+      km: kmToNumber(row.km),
       state: row.state,
       source: row.source,
       notedById: row.notedById,
@@ -225,20 +311,49 @@ export class VehicleDailyKmRepository {
         ? { id: row.notedBy.id, name: row.notedBy.name }
         : null,
       notes: row.notes,
+      explanation: row.explanation,
+      explainedBy: row.explainedBy
+        ? {
+            id: row.explainedBy.id,
+            login: row.explainedBy.login,
+            name: row.explainedBy.name,
+          }
+        : null,
+      explainedAt: row.explainedAt,
       updatedAt: row.updatedAt,
     };
   }
+}
+
+/**
+ * `vehicle_daily_km.km` as Prisma hands it out — a `Decimal` (DECIMAL(7,1),
+ * docs/34) — or a plain number from a spec's fake client.
+ */
+export type DailyKmColumn = Prisma.Decimal | number | null;
+
+/**
+ * The ONE `Decimal → number` conversion of the daily-km column (docs/34 §7).
+ * `Number(x)` rather than `x.toNumber()`, so spec fakes returning plain numbers
+ * keep working. DECIMAL(7,1) holds at most 7 significant digits, so the
+ * double is the stored value to the last digit and prints back the same
+ * (`632.7`, `800`) — no Decimal string ever reaches a DTO or an audit row.
+ */
+export function kmToNumber(km: DailyKmColumn): number | null {
+  return km === null ? null : Number(km);
 }
 
 interface DailyKmPrismaShape {
   id: string;
   vehicleId: string;
   date: Date;
-  km: number | null;
+  km: DailyKmColumn;
   state: VehicleDayState;
   source: VehicleStatusSource;
   notedById: string | null;
   notedBy?: { id: string; name: string | null } | null;
   notes: string | null;
+  explanation: string | null;
+  explainedBy?: { id: string; login: string; name: string | null } | null;
+  explainedAt: Date | null;
   updatedAt: Date;
 }

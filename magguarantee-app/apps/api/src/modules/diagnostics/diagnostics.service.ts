@@ -16,12 +16,18 @@ import type {
   DiagnosticsMailJobListDto,
   DiagnosticsResendMailResponse,
 } from '@magguarantee/shared';
-import { bucketForAnchor } from '@magguarantee/shared';
+import {
+  bucketForAnchor,
+  startOfBusinessDayUtc,
+  startOfBusinessTodayUtc,
+} from '@magguarantee/shared';
 
 import type { DashboardSlaCandidateRow } from './diagnostics.repository';
 
 import { MailJobsRegistry, type MailJobRecord } from '../mail/mail-jobs.registry';
 import { MailService } from '../mail/mail.service';
+import { DirectoryState } from '../directory/directory-state';
+import { MagspaceClient } from '../directory/magspace.client';
 import { RedisService } from '../redis/redis.service';
 import { DiagnosticsRepository } from './diagnostics.repository';
 
@@ -58,6 +64,8 @@ export class DiagnosticsService {
     private readonly mailJobs: MailJobsRegistry,
     private readonly mail: MailService,
     private readonly redis: RedisService,
+    private readonly magspace: MagspaceClient,
+    private readonly directoryState: DirectoryState,
   ) {}
 
   // ── Dashboard ───────────────────────────────────────────
@@ -79,7 +87,7 @@ export class DiagnosticsService {
       reklamacjeCount,
     ] = await Promise.all([
       this.repo.countClaimsByStatus(),
-      this.repo.findNaWeryfikacjiForSla(),
+      this.repo.findOnSlaClock(),
       this.repo.findRecentClaimAudit(DASHBOARD_RECENT_LIMIT),
       this.repo.findTopCarriersByPayment({
         limit: DASHBOARD_TOP_CARRIERS_LIMIT,
@@ -139,11 +147,18 @@ export class DiagnosticsService {
   }
 
   /**
-   * Buckets every `NA_WERYFIKACJI` candidate via the shared Polish-working-day
-   * SLA helper (docs/21 §2): `overdue` (workingDaysLeft < 0) and `dueSoon`
-   * (0..3). `onTrack` rows are dropped. Each bucket is sorted by
-   * `workingDaysLeft` ascending (most urgent / most overdue first), and the
-   * signed `workingDaysLeft` is attached per row for the web widget label.
+   * Buckets every on-the-clock candidate (`NA_WERYFIKACJI` and `REKLAMACJA`,
+   * docs/21 §1) via the shared Polish-working-day SLA helper (docs/21 §2):
+   * `overdue` (workingDaysLeft < 0) and `dueSoon` (0..3). `onTrack` rows are
+   * dropped. Each bucket is sorted by `workingDaysLeft` ascending (most urgent
+   * / most overdue first), and the signed `workingDaysLeft` is attached per row
+   * for the web widget label. `status` is passed through so the web can mark
+   * reklamacja rows (docs/21 §4).
+   *
+   * The engine sees Europe/Warsaw calendar days, not raw instants (docs/21 §1,
+   * "по датам, Europe/Warsaw"; UWAGI #32): `now` is reduced once per call
+   * (`startOfBusinessTodayUtc`), each `anchorDate` per row
+   * (`startOfBusinessDayUtc` — it is a true instant, not a wall-clock label).
    */
   private _bucketSla(
     candidates: DashboardSlaCandidateRow[],
@@ -152,8 +167,26 @@ export class DiagnosticsService {
     const overdue: DashboardSlaClaim[] = [];
     const dueSoon: DashboardSlaClaim[] = [];
 
+    // UWAGI #32. The engine (polish-calendar) counts in PROCESS-LOCAL
+    // calendar dates (`getFullYear/getMonth/getDate`), while `anchorDate`
+    // (`statusChangedAt ?? createdAt`) and `now` are TRUE UTC instants. Fed
+    // raw in the UTC api container, a claim entering the clock at 00:00–00:59
+    // CET / 00:00–01:59 CEST (23:xx Z the day before) was anchored to the
+    // previous Warsaw day, so its deadline came out one working day early, and
+    // a run just after Warsaw midnight counted "today" as yesterday. Both are
+    // reduced to their Warsaw day encoded as UTC midnight: that reads back as
+    // the same calendar day under local getters in UTC and in any zone east of
+    // it (Warsaw included); a value already at UTC midnight maps to itself, so
+    // in the UTC container such inputs behave exactly as before. Only `bucket`
+    // and `workingDaysLeft` are read — the engine's local-midnight `deadline`
+    // is not — so no output re-encoding is needed (unlike UWAGI #31).
+    const today = startOfBusinessTodayUtc(now);
+
     for (const c of candidates) {
-      const { bucket, workingDaysLeft } = bucketForAnchor(c.anchorDate, now);
+      const { bucket, workingDaysLeft } = bucketForAnchor(
+        startOfBusinessDayUtc(c.anchorDate),
+        today,
+      );
       if (bucket === 'onTrack') continue;
       const row: DashboardSlaClaim = {
         id: c.id,
@@ -161,6 +194,7 @@ export class DiagnosticsService {
         status: c.status,
         carrierName: c.carrierName,
         vehiclePlate: c.vehiclePlate,
+        vehicleSideNumber: c.vehicleSideNumber,
         workingDaysLeft,
       };
       (bucket === 'overdue' ? overdue : dueSoon).push(row);
@@ -219,11 +253,12 @@ export class DiagnosticsService {
   // ── DB health ───────────────────────────────────────────
 
   async getDbHealth(): Promise<DiagnosticsDbHealthDto> {
-    const [pg, redis] = await Promise.all([
+    const [pg, redis, magspace] = await Promise.all([
       this._probePostgres(),
       this._probeRedis(),
+      this._probeMagspace(),
     ]);
-    return { postgres: pg, redis };
+    return { postgres: pg, redis, magspace };
   }
 
   // ── Internals ───────────────────────────────────────────
@@ -271,6 +306,27 @@ export class DiagnosticsService {
       });
       return { ok: false, latencyMs: Date.now() - start, tables: [] };
     }
+  }
+
+  /**
+   * MAGSpace liveness + how fresh the directory-driven roles are.
+   *
+   * `/internal/v1/health` needs the bearer token like every other route there,
+   * so this doubles as a check that our token is still the right one — a
+   * rotation applied on one side only shows up here as `ok: false` rather than
+   * as a wave of failed sign-ins.
+   */
+  private async _probeMagspace(): Promise<DiagnosticsDbHealthDto['magspace']> {
+    const lastReconcile = await this.directoryState.lastReconcileAt().catch(() => null);
+    const lastReconcileAt = lastReconcile ? lastReconcile.toISOString() : null;
+
+    if (!this.magspace.isConfigured) {
+      // Not an outage: this deployment simply does not use the directory.
+      return { configured: false, ok: false, latencyMs: 0, lastReconcileAt };
+    }
+    const start = Date.now();
+    const ok = await this.magspace.health();
+    return { configured: true, ok, latencyMs: Date.now() - start, lastReconcileAt };
   }
 
   private async _probeRedis(): Promise<DiagnosticsDbHealthDto['redis']> {

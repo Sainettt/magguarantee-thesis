@@ -19,12 +19,19 @@
 import { z } from 'zod';
 
 import {
+  DOCUMENT_CATEGORIES,
+  expiryRuleFor,
+  refineExpiresAt,
+} from '../domain/document-expiry';
+import {
+  BooleanQueryParamSchema,
   AdrClassSchema,
   IsoDateSchema,
   IsoDateTimeSchema,
   UuidSchema,
   emptyStringToUndefined,
 } from './common';
+import { documentFileFields } from './documents';
 
 // ─── Field primitives ────────────────────────────────────
 
@@ -103,7 +110,8 @@ export const CreateDriverObjectSchema = z
     // email is optional — many PL drivers don't have an email address.
     // licenseExpiry is REQUIRED at the API layer because driving without a
     // valid license is illegal — the column itself is nullable to tolerate
-    // migrations/imports.
+    // migrations/imports (an imported driver without it carries the
+    // `licenseExpiry` mark, docs/36 decision 15).
     email: emptyStringToUndefined(EmailSchema.optional()),
     idDocumentNumber: IdDocumentNumberSchema,
     licenseExpiry: IsoDateSchema,
@@ -125,6 +133,13 @@ export const CreateDriverObjectSchema = z
     adr: z.boolean().optional().default(false),
     /** ADR top-level classes ("1".."9"). Meaningful only when adr=true. */
     adrClasses: z.array(AdrClassSchema).max(9).optional(),
+    /**
+     * Expiry of the `adr` file part (świadectwo ADR) — docs/30 §3 row 1,
+     * `DOCUMENT_EXPIRY_RULE.driver.adr = required`. Required iff that file part
+     * is present (422 `DOCUMENT_EXPIRY_REQUIRED`), refused without it (422
+     * `DOCUMENT_EXPIRY_NOT_ALLOWED`) — service-side, files live outside Zod.
+     */
+    adrExpiresAt: emptyStringToUndefined(IsoDateSchema.optional()),
   })
   .strict();
 
@@ -147,8 +162,12 @@ export const UpdateDriverObjectSchema = z
     lastName: emptyStringToUndefined(NameSchema.optional()),
     phone: emptyStringToUndefined(PhoneRequiredSchema.optional()),
     phone2: emptyStringToUndefined(PhoneOptionalSchema.nullable().optional()),
-    // The following three fields are NOT NULL since phase3_blocks. PATCH
-    // accepts an update (omit means "do not touch") but cannot null them.
+    // PATCH accepts an update (omit means "do not touch") but cannot null
+    // these three. `idDocumentNumber` is NOT NULL; `email` and `licenseExpiry`
+    // are nullable columns (phase3_blocks_audit_revert) that PATCH still
+    // cannot clear. `licenseExpiry` may be `NULL` on an imported driver — key
+    // `licenseExpiry` in `pendingFields` (docs/36 decision 15); a date here
+    // clears the mark.
     email: emptyStringToUndefined(EmailSchema.optional()),
     idDocumentNumber: emptyStringToUndefined(IdDocumentNumberSchema.optional()),
     licenseExpiry: emptyStringToUndefined(IsoDateSchema.optional()),
@@ -167,8 +186,13 @@ export const UpdateDriverObjectSchema = z
      * `removeAttachmentIds`). New files arrive as separate file parts; this
      * list names existing attachments to remove. Web sends it as a JSON-
      * encoded string part — the controller coerces it before validation.
+     * A non-empty list needs `carrier_documents.delete` (admin and the
+     * carrier's opiekun — customer decision 2026-11-12, reverting 2026-11-04)
+     * — otherwise 403 `ATTACHMENT_REMOVE_FORBIDDEN`, nothing written.
      */
     removeAttachmentIds: z.array(UuidSchema).max(64).optional(),
+    /** Expiry of the NEW `adr` file part — same rule as on create. */
+    adrExpiresAt: emptyStringToUndefined(IsoDateSchema.optional()),
   })
   .strict();
 
@@ -181,7 +205,7 @@ export type UpdateDriverDto = z.infer<typeof UpdateDriverSchema>;
 export const DriverFiltersSchema = z
   .object({
     carrierId: UuidSchema.optional(),
-    active: z.coerce.boolean().optional(),
+    active: BooleanQueryParamSchema.optional(),
     q: z.string().min(1).max(64).optional(),
     cursor: UuidSchema.optional(),
     limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -200,9 +224,35 @@ export type DriverFilters = z.infer<typeof DriverFiltersSchema>;
  * Single value for now — kept as an enum (not a literal) to mirror the
  * Vehicle/Carrier attachment pattern and stay extensible.
  */
-export const DriverAttachmentCategorySchema = z.enum(['adr']);
+export const DriverAttachmentCategorySchema = z.enum(DOCUMENT_CATEGORIES.driver);
 export type DriverAttachmentCategory = z.infer<
   typeof DriverAttachmentCategorySchema
+>;
+
+/**
+ * `POST /carriers/:id/drivers/:driverId/attachments` body — `category` +
+ * `expiresAt` text parts next to the single `file` part (docs/30 §3 row 10).
+ * Mirrors `UploadCarrierAttachmentSchema`; `adr` requires a date (422
+ * `DOCUMENT_EXPIRY_REQUIRED`). Output: `expiresAt` is the ISO date or `null`.
+ */
+export const UploadDriverAttachmentSchema = z
+  .object({
+    category: DriverAttachmentCategorySchema,
+    expiresAt: z.string().nullable().optional(),
+  })
+  .strict()
+  .superRefine((d, ctx) => {
+    refineExpiresAt(expiryRuleFor('driver', d.category), d.expiresAt, ctx);
+  })
+  .transform((d) => ({
+    category: d.category,
+    expiresAt:
+      d.expiresAt === undefined || d.expiresAt === null || d.expiresAt === ''
+        ? null
+        : d.expiresAt,
+  }));
+export type UploadDriverAttachmentDto = z.infer<
+  typeof UploadDriverAttachmentSchema
 >;
 
 /**
@@ -219,6 +269,7 @@ export const DriverAttachmentDtoSchema = z.object({
   size: z.number().int().nonnegative(),
   uploadedById: UuidSchema.nullable(),
   createdAt: IsoDateTimeSchema,
+  ...documentFileFields,
 });
 export type DriverAttachmentDto = z.infer<typeof DriverAttachmentDtoSchema>;
 
@@ -255,6 +306,23 @@ export const DriverDtoSchema = z.object({
     .nullable(),
   /** Non-deleted ADR attachments for this driver. */
   attachments: z.array(DriverAttachmentDtoSchema),
+  /**
+   * Keys of this driver's fields the import left without real data («Do
+   * uzupełnienia», docs/36 §2; domain `PENDABLE_FIELDS.driver`): a
+   * placeholder (`phone`, `idDocumentNumber`, `nationality`, `languages`) or
+   * `licenseExpiry` left `null` (decision 15). Empty = complete. Read-only —
+   * no create / update schema carries it; the api drops a key when a real
+   * value is saved (`clearedPendingKeys`). `.default([])` keeps a response
+   * without the field parseable.
+   */
+  pendingFields: z.array(z.string()).default([]),
+  /**
+   * DERIVED (docs/37 decision 7) — the driver holds a «Do uzupełnienia» mark
+   * (shared `blocksDeparture` over the FULL marks): no NEW wyjazd can take him
+   * (422 `DELEGATION_RECORD_UNAVAILABLE`, `kinds` ∋ `driver`). Sent to every
+   * viewer; the carrier reads only this flag (his `pendingFields` is `[]`).
+   */
+  departureBlocked: z.boolean(),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
 });

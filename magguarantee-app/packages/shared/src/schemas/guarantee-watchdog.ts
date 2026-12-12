@@ -14,6 +14,7 @@
 import { z } from 'zod';
 
 import { IsoDateSchema, IsoDateTimeSchema, UuidSchema } from './common';
+import { DelegationStatusSchema } from './delegations';
 
 // ─── Enums (mirror the shared domain / Prisma enums) ────────
 
@@ -85,10 +86,31 @@ export type GuaranteeOpenEpisodeRef = z.infer<
 >;
 
 /**
+ * A declared wyjazd that does NOT stop the counter (docs/33 §4.3, decision 7;
+ * docs/14 §22.7 «Zgłoszony wyjazd DD.MM — po terminie»): the vehicle's active
+ * `zgloszony` / `gotowy` delegation whose planned Warsaw departure day is after
+ * the deadline by the working-day rule. Never `w_trasie` (that always silences).
+ *   - `id` — the delegation (web: «Pokaż wyjazd», `?open={id}`);
+ *   - `status` — `gotowy` («Załadowany») cannot be cancelled by the carrier;
+ *   - `departureDate` — Warsaw calendar date of the PLANNED `departureAt`
+ *     (`YYYY-MM-DD`, `businessDateIso`), not the instant.
+ */
+export const GuaranteeLateDelegationSchema = z.object({
+  id: UuidSchema,
+  status: DelegationStatusSchema.extract(['zgloszony', 'gotowy']),
+  departureDate: IsoDateSchema,
+});
+export type GuaranteeLateDelegation = z.infer<
+  typeof GuaranteeLateDelegationSchema
+>;
+
+/**
  * One live compliance row, keyed by `vehicleId` (the web joins these onto the
  * fleet rows). Anchor fields follow the domain contract: `null` for
  * `inactive`/`ok_active` (no running counter), populated for
- * `counting`/`violated`.
+ * `counting`/`violated`. `lateDelegation` is non-null only on a
+ * `counting`/`violated` row (a declared wyjazd after the deadline) — `null`
+ * otherwise, including every `ok_active` row.
  */
 export const GuaranteeComplianceItemSchema = z.object({
   vehicleId: UuidSchema,
@@ -102,6 +124,7 @@ export const GuaranteeComplianceItemSchema = z.object({
   daysLeft: z.number().int().nullable(),
   state: GuaranteeWatchdogStatusSchema,
   openEpisode: GuaranteeOpenEpisodeRefSchema.nullable(),
+  lateDelegation: GuaranteeLateDelegationSchema.nullable(),
 });
 export type GuaranteeComplianceItem = z.infer<
   typeof GuaranteeComplianceItemSchema

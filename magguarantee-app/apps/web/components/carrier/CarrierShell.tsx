@@ -1,38 +1,33 @@
 'use client';
 
-// Phase 3 — carrier-specific shell. Like <RoleShell> but with the
-// <CarrierTabs> nav slot below the header. Keeps the same auth-gated
-// layout pattern as <EmployeeShell>.
-
-import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
+// Phase 3 — carrier-specific shell. Like <RoleShell> but with the carrier's
+// own navigation. Session handling (skeleton / redirect on confirmed 401 /
+// error + retry on API failure) is <SessionGate>.
+//
+// docs/14 §27.3 / §27.4 (docs/42 stage 4):
+//   - the header is `wide` — `max-w-screen-2xl`, on the left edge of the tabs
+//     and of every page (<CarrierPage>); internal shells keep `max-w-7xl`;
+//   - sections: the top strip <CarrierTabs> from `md`, the bottom bar
+//     <CarrierBottomNav> below `md` (after `<main>` — the reading order is the
+//     screen order);
+//   - `<main>` is padded by the bar's height (+ the safe area) below `md`, so
+//     the last control of any page («Pokaż więcej», form buttons) stays above
+//     the bar. The padding lives here only, never on pages.
 
 import { Header } from '@/components/layout/Header';
+import { SessionGate } from '@/components/layout/SessionGate';
+import { CarrierBottomNav } from '@/components/carrier/CarrierBottomNav';
 import { CarrierTabs } from '@/components/carrier/CarrierTabs';
-import { useAuth } from '@/lib/hooks/useAuth';
 
 export function CarrierShell({ children }: { children: React.ReactNode }) {
-  const { user, isLoading } = useAuth();
-  const router = useRouter();
-
-  useEffect(() => {
-    if (!isLoading && !user) router.replace('/login');
-  }, [isLoading, user, router]);
-
   return (
     <div className="min-h-screen flex flex-col">
-      <Header />
+      <Header width="wide" />
       <CarrierTabs />
-      <main className="flex-1">
-        {isLoading || !user ? (
-          <div className="mx-auto max-w-screen-2xl px-4 sm:px-6 lg:px-10 xl:px-12 py-12">
-            <div className="h-8 w-48 rounded bg-input animate-pulse" />
-            <div className="mt-4 h-4 w-72 rounded bg-input animate-pulse" />
-          </div>
-        ) : (
-          children
-        )}
+      <main className="flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0">
+        <SessionGate>{children}</SessionGate>
       </main>
+      <CarrierBottomNav />
     </div>
   );
 }

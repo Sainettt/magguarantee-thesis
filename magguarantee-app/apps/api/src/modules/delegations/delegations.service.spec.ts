@@ -13,19 +13,19 @@ import { TrailersRepository } from '../trailers/trailers.repository';
 import { VehiclesRepository } from '../vehicles/vehicles.repository';
 import { DelegationsRepository } from './delegations.repository';
 import { DelegationsService } from './delegations.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
 
 const CARRIER_ID = 'carrier-1';
 const CARRIER_USER = 'user-1';
 
 function authCarrier(): AuthUser {
-  return {
+  return makeAuthUser('przewoznik', {
     sub: CARRIER_USER,
     login: 'pwz',
     email: 'pwz@example.com',
     name: 'Carrier',
-    role: 'przewoznik',
     mustChangePassword: false,
-  };
+  });
 }
 
 function submitDto(): SubmitDelegationDto {
@@ -49,15 +49,22 @@ function readyState(overrides: Partial<CarrierReadiness> = {}): CarrierReadiness
     hasTrailer: true,
     hasDriver: true,
     incompleteFleet: false,
+    pendingData: false,
+    pendingFleet: false,
     ready: true,
     ...overrides,
   };
 }
 
-// Readiness now derives ONLY from the active fleet (ADR removed 2026-07), so
-// the sole "not ready" cause is an incomplete fleet.
+// Two "not ready" causes: an incomplete fleet (ADR removed 2026-07) and, since
+// docs/36, the carrier's own «braki danych» (`pendingData`) with a complete
+// fleet. Fleet marks alone (`pendingFleet`) leave it ready (docs/37 decision 7).
 function notReadyState(): CarrierReadiness {
   return readyState({ hasTrailer: false, incompleteFleet: true, ready: false });
+}
+
+function pendingDataState(): CarrierReadiness {
+  return readyState({ pendingData: true, ready: false });
 }
 
 /**
@@ -96,11 +103,13 @@ function makeService(readiness: CarrierReadiness) {
     findActiveByVehicle: jest.fn(async () => null),
     findActiveByTrailer: jest.fn(async () => null),
     findActiveByDriver: jest.fn(async () => null),
+    // docs/33 §4.5 — no AppConfig rows → the shared 48 h default.
+    findAppConfigValues: jest.fn(async () => new Map<string, string>()),
   } as unknown as DelegationsRepository;
 
   const carriers = {
-    // `_requireCarrierProfile` scans the list for `userId === user.sub`.
-    list: jest.fn(async () => [{ id: CARRIER_ID, userId: CARRIER_USER }]),
+    // `_requireCarrierProfile` resolves the carrier by `userId` (JWT sub).
+    findIdByUserId: jest.fn(async (userId: string) => (userId === CARRIER_USER ? CARRIER_ID : null)),
   } as unknown as CarriersRepository;
 
   const vehicles = {
@@ -109,6 +118,7 @@ function makeService(readiness: CarrierReadiness) {
       carrierId: CARRIER_ID,
       plateNumber: 'PL123',
       active: true,
+      pendingFields: [],
     })),
   } as unknown as VehiclesRepository;
 
@@ -120,6 +130,7 @@ function makeService(readiness: CarrierReadiness) {
       lastName: 'Kowalski',
       phone: '111',
       active: true,
+      pendingFields: [],
     })),
   } as unknown as DriversRepository;
 
@@ -128,6 +139,8 @@ function makeService(readiness: CarrierReadiness) {
       id: 'trl-1',
       carrierId: CARRIER_ID,
       plateNumber: 'TR1',
+      active: true,
+      pendingFields: [],
     })),
   } as unknown as TrailersRepository;
 
@@ -166,6 +179,22 @@ describe('DelegationsService.add — carrier-readiness hard block', () => {
     expect(createSpy).not.toHaveBeenCalled();
   });
 
+  it('(a2) braki danych with a full fleet → the same 422 CARRIER_NOT_READY, no row (docs/36 decision 1)', async () => {
+    const { service, createSpy } = makeService(pendingDataState());
+    await expectCarrierNotReady(service.add(authCarrier(), submitDto()));
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('(a3) the braki-danych 422 names no field either (docs/36 decision 11)', async () => {
+    const { service } = makeService(pendingDataState());
+    const err = await service.add(authCarrier(), submitDto()).catch((e: unknown) => e);
+    const body = (err as UnprocessableEntityException).getResponse() as Record<string, unknown>;
+    expect(body).toEqual({
+      message: 'Nie można zarejestrować wyjazdu — skontaktuj się ze swoim opiekunem.',
+      extensions: { code: CARRIER_NOT_READY_CODE },
+    });
+  });
+
   it('(b) full fleet → succeeds', async () => {
     const { service, createSpy } = makeService(readyState());
     const out = await service.add(authCarrier(), submitDto());
@@ -198,18 +227,36 @@ describe('DelegationsService.add — carrier-readiness hard block', () => {
 });
 
 describe('DelegationsService.eligibility — carrier portal flag', () => {
-  it('canCreate=true when ready', async () => {
+  it('canCreate=true when ready (+ the 48 h threshold, docs/33 §4.5)', async () => {
     const { service } = makeService(readyState());
     await expect(service.eligibility(authCarrier())).resolves.toEqual({
       canCreate: true,
+      minNoticeHours: 48,
+    });
+  });
+
+  it('canCreate=false on braki danych too, with no reason (docs/36 decision 11)', async () => {
+    const { service } = makeService(pendingDataState());
+    await expect(service.eligibility(authCarrier())).resolves.toEqual({
+      canCreate: false,
+      minNoticeHours: 48,
+    });
+  });
+
+  it('canCreate=true when only the fleet has marks — carrier-level only (docs/37 decision 7)', async () => {
+    const { service } = makeService(readyState({ pendingFleet: true }));
+    await expect(service.eligibility(authCarrier())).resolves.toEqual({
+      canCreate: true,
+      minNoticeHours: 48,
     });
   });
 
   it('canCreate=false when not ready (no breakdown exposed)', async () => {
     const { service } = makeService(notReadyState());
     const out = await service.eligibility(authCarrier());
-    expect(out).toEqual({ canCreate: false });
-    // The eligibility response carries ONLY the boolean — no reasons.
-    expect(Object.keys(out)).toEqual(['canCreate']);
+    expect(out).toEqual({ canCreate: false, minNoticeHours: 48 });
+    // The eligibility response carries the boolean and the notice threshold —
+    // no readiness reasons.
+    expect(Object.keys(out)).toEqual(['canCreate', 'minNoticeHours']);
   });
 });

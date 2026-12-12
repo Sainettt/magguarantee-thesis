@@ -1,31 +1,40 @@
-import { Injectable, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 
-import type {
-  MonthlyLimitDto,
-  MonthlyLimitListDto,
-  UpdateMonthlyLimitDto,
+import {
+  isValidIsoWeek,
+  parseIsoWeekKey,
+  type BulkUpdateWeeklyLimitsDto,
+  type IsoWeekRef,
+  type UpdateWeeklyLimitDto,
+  type WeeklyLimitDto,
+  type WeeklyLimitListDto,
 } from '@magguarantee/shared';
 
 import { AuditContext } from '../../common/audit/audit-context';
 import {
   LimitsRepository,
-  type MonthlyLimitRow,
+  pickLimitValues,
+  type WeeklyLimitRow,
 } from './limits.repository';
 
 /**
- * Phase 4.5 — MonthlyLimit admin service.
+ * Km limits per ISO week — admin service (docs/13-api-design.md «Limits —
+ * `/api/v1/limits`», since 2026-10-29; replaces the per-month limits).
  *
- * Two operations per docs/13-api-design.md#limits:
- *  - `list(year)` — read-only, gap-filled on the frontend.
- *  - `upsert(yearMonth, dto)` — write path, runs inside the
- *    `AuditInterceptor`'s ambient transaction (atomic mutation + audit row).
+ *  - `listForIsoYear(isoYear)` — raw `weekly_limits` rows of one ISO year; the
+ *    web fills the weeks without a row in itself.
+ *  - `upsert(isoWeekKey, dto)` — partial write of one week, inside the
+ *    `AuditInterceptor`'s ambient transaction (row + audit row commit together).
+ *  - `bulkUpsert(dto)` — the same partial write applied to N weeks of one ISO
+ *    year, all inside that one transaction.
  *
- * No business validation beyond the Zod-level schema (`UpdateMonthlyLimitSchema`
- * already enforces "at least one field present" + positivity). The repository
- * relies on the composite unique `(year, month)` to keep upserts atomic.
- *
- * Audit `before` snapshot is captured before upsert when an existing row
- * exists, so the interceptor's diff view shows what changed.
+ * Value validation (non-negative, at least one key) is the Zod schemas' job
+ * and they are the ONLY guard — there is no DB CHECK on these columns. `0` is
+ * a legal value ("switched off for this week"); an absent key leaves the
+ * column untouched; nothing writes NULL back. Week existence (W53 only in a
+ * 53-week ISO year) is checked by the schemas AND re-checked here, because the
+ * DB does not constrain `isoWeek` either and a phantom `2027-W53` row would be
+ * invisible to every reader.
  */
 @Injectable()
 export class LimitsService {
@@ -33,85 +42,110 @@ export class LimitsService {
 
   // ── List ────────────────────────────────────────────────
 
-  async listForYear(year: number): Promise<MonthlyLimitListDto> {
-    const rows = await this.repo.listForYear(year);
-    return rows.map((r) => this._toDto(r));
+  async listForIsoYear(isoYear: number): Promise<WeeklyLimitListDto> {
+    const rows = await this.repo.listForIsoYear(isoYear);
+    return rows.map(toDto);
   }
 
-  // ── Upsert ──────────────────────────────────────────────
+  // ── Upsert one week ─────────────────────────────────────
 
   async upsert(
-    yearMonth: string,
-    dto: UpdateMonthlyLimitDto,
-  ): Promise<MonthlyLimitDto> {
-    const parsed = this._parseYearMonth(yearMonth);
+    isoWeekKey: string,
+    dto: UpdateWeeklyLimitDto,
+  ): Promise<WeeklyLimitDto> {
+    const { isoYear, isoWeek } = this._parseWeekKey(isoWeekKey);
 
-    // Capture the pre-mutation snapshot for the audit `before` field, IF a
-    // row exists. The interceptor trims this to the keys present in `after`,
-    // so it stays a small diff payload (id + kmPerDay + ratePerKm).
-    const existing = await this.repo.findByYearMonth(parsed.year, parsed.month);
-    if (existing) {
-      AuditContext.setBefore({
-        id: existing.id,
-        year: existing.year,
-        month: existing.month,
-        kmPerDay: existing.kmPerDay,
-        ratePerKm: existing.ratePerKm,
-        kmPerSaturday: existing.kmPerSaturday,
-      });
-    }
+    // Pre-mutation snapshot for the audit `before`, IF the week has a row.
+    // The interceptor trims it to the keys present in `after`.
+    const existing = await this.repo.findByWeek(isoYear, isoWeek);
+    if (existing) AuditContext.setBefore(toSnapshot(existing));
 
-    const row = await this.repo.upsert({
-      year: parsed.year,
-      month: parsed.month,
-      ...(dto.kmPerDay !== undefined ? { kmPerDay: dto.kmPerDay } : {}),
-      ...(dto.ratePerKm !== undefined ? { ratePerKm: dto.ratePerKm } : {}),
-      ...(dto.kmPerSaturday !== undefined
-        ? { kmPerSaturday: dto.kmPerSaturday }
-        : {}),
+    const row = await this.repo.upsert(isoYear, isoWeek, pickLimitValues(dto));
+    return toDto(row);
+  }
+
+  // ── Bulk upsert ─────────────────────────────────────────
+
+  /**
+   * `POST /limits/bulk` — ONE partial payload applied to several weeks of a
+   * single ISO year. Everything runs inside the `AuditInterceptor`'s ambient
+   * transaction: all weeks commit together with the audit row, or none do. No
+   * `prisma.$transaction` is opened here on purpose (the interceptor already
+   * gave us one; nesting would deadlock the pool).
+   *
+   * Audit: `before` = the affected rows AS THEY WERE (the interceptor keeps a
+   * whole-object `before` when `after` is an array), `after` = the rows after
+   * the write, `metadata.payload` = the request body (weeks sorted), so the
+   * intent survives even for weeks that had no row before.
+   */
+  async bulkUpsert(dto: BulkUpdateWeeklyLimitsDto): Promise<WeeklyLimitListDto> {
+    const weeks = [...dto.weeks].sort((a, b) => a - b);
+    this._assertWeeksExist(dto.isoYear, weeks);
+    const values = pickLimitValues(dto);
+
+    const existing = await this.repo.listForWeeks(dto.isoYear, weeks);
+    AuditContext.setBefore({
+      isoYear: dto.isoYear,
+      weeks,
+      rows: existing.map(toSnapshot),
     });
-    return this._toDto(row);
+    AuditContext.setMetadata({
+      payload: { isoYear: dto.isoYear, weeks, ...values },
+    });
+
+    const rows = await this.repo.upsertMany(dto.isoYear, weeks, values);
+    return rows.map(toDto);
   }
 
   // ── Internals ───────────────────────────────────────────
 
   /**
-   * Parse `YYYY-MM` into `{year, month}`. The route-level Zod pipe already
-   * enforces the textual shape — this is defence in depth for the rare case
-   * where the controller is called outside of NestJS routing (tests).
+   * `YYYY-Www` → `{ isoYear, isoWeek }`. The route-level `IsoWeekParamSchema`
+   * already rejects malformed keys and non-existent weeks with 400 — this is
+   * defence in depth for callers outside NestJS routing, with the same status.
    */
-  private _parseYearMonth(value: string): { year: number; month: number } {
-    const match = /^(\d{4})-(\d{2})$/u.exec(value);
-    if (!match) {
-      throw new UnprocessableEntityException(
-        'yearMonth must be in `YYYY-MM` format (e.g. `2026-05`).',
+  private _parseWeekKey(isoWeekKey: string): IsoWeekRef {
+    const ref = parseIsoWeekKey(isoWeekKey);
+    if (ref === null) {
+      throw new BadRequestException(
+        'isoWeek must be `YYYY-Www` with a two-digit week that exists in that ISO year (e.g. `2026-W05`).',
       );
     }
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
-      throw new UnprocessableEntityException(
-        `yearMonth: year ${year} is outside the supported range (2000–2100).`,
-      );
-    }
-    if (!Number.isInteger(month) || month < 1 || month > 12) {
-      throw new UnprocessableEntityException(
-        `yearMonth: month ${month} is outside the supported range (01–12).`,
-      );
-    }
-    return { year, month };
+    return ref;
   }
 
-  private _toDto(row: MonthlyLimitRow): MonthlyLimitDto {
-    return {
-      id: row.id,
-      year: row.year,
-      month: row.month,
-      kmPerDay: row.kmPerDay,
-      ratePerKm: row.ratePerKm,
-      kmPerSaturday: row.kmPerSaturday,
-      createdAt: row.createdAt.toISOString(),
-      updatedAt: row.updatedAt.toISOString(),
-    };
+  /** Same defence in depth for the bulk body (`BulkUpdateWeeklyLimitsSchema` checks it first). */
+  private _assertWeeksExist(isoYear: number, weeks: readonly number[]): void {
+    const missing = weeks.filter((week) => !isValidIsoWeek(isoYear, week));
+    if (missing.length > 0) {
+      throw new BadRequestException(
+        `ISO year ${isoYear} has no week(s) ${missing.join(', ')}.`,
+      );
+    }
   }
+}
+
+/** Audit `before` shape of one row (no timestamps — they are noise in a diff). */
+function toSnapshot(row: WeeklyLimitRow): Record<string, unknown> {
+  return {
+    id: row.id,
+    isoYear: row.isoYear,
+    isoWeek: row.isoWeek,
+    kmPerDay: row.kmPerDay,
+    ratePerKm: row.ratePerKm,
+    kmPerSaturday: row.kmPerSaturday,
+  };
+}
+
+function toDto(row: WeeklyLimitRow): WeeklyLimitDto {
+  return {
+    id: row.id,
+    isoYear: row.isoYear,
+    isoWeek: row.isoWeek,
+    kmPerDay: row.kmPerDay,
+    ratePerKm: row.ratePerKm,
+    kmPerSaturday: row.kmPerSaturday,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
 }

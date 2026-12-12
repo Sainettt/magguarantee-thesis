@@ -1,20 +1,34 @@
 // Typed API wrappers for /api/v1/vehicles/*.
 //
 // `createVehicle` / `updateVehicle` are `multipart/form-data`. Scalar fields
-// go in as text parts the API coerces; files go in as `gps` / `agreement` /
-// `cabotageDeInsurance` parts (kabotaż FR is a checkbox-only flag, no scan;
-// the standalone "umowa" / `contract` document was removed 2026-07 —
-// porozumienie / `agreement` is the only vehicle agreement doc; the German
-// cabotage permit `cabotageDe` scan was removed 2026-07 — kabotaż DE now
-// requires only the `cabotageDeInsurance` scan); PATCH may also carry
-// `removeAttachmentIds` (a JSON-encoded id array).
+// go in as text parts the API coerces — a `null` `plannerId` / `dispatchTeamId`
+// as an EMPTY part (2026-11-13, «na razie brak»; on PATCH `plannerId` only for
+// the first planista of a vehicle without one — 409
+// `VEHICLE_PLANNER_ALREADY_ASSIGNED` on a lost race); files go in as `gps` / `agreement`
+// parts — without any expiry part: umowa GPS and porozumienie have no date
+// since 2026-11-12 (`DOCUMENT_EXPIRY_RULE.vehicle` = `none`; the former
+// `gpsExpiresAt` / `agreementExpiresAt` parts are gone). PATCH may also carry
+// `removeAttachmentIds` (a JSON-encoded id array). The standalone "umowa" /
+// `contract` document was removed 2026-07 — porozumienie / `agreement` is the
+// only vehicle agreement doc. There is no expiry-edit wrapper for a vehicle
+// file either (`PATCH /vehicles/:id/attachments/:attachmentId` with a date is a
+// 422 `DOCUMENT_EXPIRY_NOT_ALLOWED`; the route stays only for stale tabs).
 //
 // NOTE: the ADR certificate scan moved to the Driver (2026-05-29) — the
 // vehicle keeps only the `adr` boolean checkbox and no longer uploads a file.
+// Kabotaż left the vehicle 2026-10-29 (docs/30 §3 row 6) — it is a carrier
+// flag + company document now.
 
+import {
+  FRAME_IMPORT_FILE_FIELD,
+  FRAME_IMPORT_OVERWRITE_FIELD,
+  type FrameImportPreviewDto,
+  type FrameImportResultDto,
+} from '@magguarantee/shared';
 import type {
   CreateVehicleDto,
   KmBoardQuery,
+  SetDailyKmExplanationDto,
   SetVehicleDailyKmDto,
   UpdateVehicleDto,
   VehicleAttachmentDto,
@@ -27,64 +41,11 @@ import type {
 
 import { apiBlob, apiForm, apiJson } from './client';
 import { type Paginated, toQuery } from './query';
+// The multipart body (2026-11-13: a `null` planista / team is an EMPTY part —
+// docs/14 §7.9.22 A) lives in its own module so it is unit-tested in node.
+import { toVehicleFormData, type VehicleAttachmentUploads } from './vehicleFormData';
 
-/**
- * Files to upload per attachment category. Each array maps to a multipart
- * file field; the API field names MUST match exactly (see
- * `apps/api/.../vehicle-attachments.constants.ts`).
- */
-export interface VehicleAttachmentUploads {
-  /** Umowa GPS scan — multipart field `gps` (required when GPS number set). */
-  gps?: File[];
-  /** Porozumienie scan — multipart field `agreement` (SOFT: never blocks save). */
-  agreement?: File[];
-  /** DE cabotage insurance — multipart field `cabotageDeInsurance`. */
-  cabotageDeInsurance?: File[];
-}
-
-/** Scalar fields that must be JSON-encoded as multipart string parts. */
-const ARRAY_FIELDS = new Set([
-  'wasteCountries',
-  'adrClasses',
-  'removeAttachmentIds',
-]);
-
-/**
- * Serialises a vehicle DTO into `FormData`. Per the API multipart contract:
- *  - booleans → the literal strings `'true'` / `'false'`
- *  - numbers  → numeric strings
- *  - arrays   → JSON-encoded strings
- *  - strings  → as-is
- *  - `undefined` / `null` → the part is omitted entirely
- */
-function toVehicleFormData(
-  body: Record<string, unknown>,
-  files: VehicleAttachmentUploads,
-): FormData {
-  const fd = new FormData();
-
-  for (const [key, value] of Object.entries(body)) {
-    if (value === undefined || value === null) continue;
-    if (ARRAY_FIELDS.has(key)) {
-      fd.append(key, JSON.stringify(value));
-    } else if (typeof value === 'boolean') {
-      fd.append(key, value ? 'true' : 'false');
-    } else if (typeof value === 'number') {
-      fd.append(key, String(value));
-    } else {
-      fd.append(key, String(value));
-    }
-  }
-
-  // File parts — one append per file, all under the multipart field name
-  // (must match apps/api/.../vehicle-attachments.constants.ts exactly).
-  for (const file of files.gps ?? []) fd.append('gps', file);
-  for (const file of files.agreement ?? []) fd.append('agreement', file);
-  for (const file of files.cabotageDeInsurance ?? [])
-    fd.append('cabotageDeInsurance', file);
-
-  return fd;
-}
+export type { VehicleAttachmentUploads } from './vehicleFormData';
 
 export function listVehicles(
   filters: VehicleFilters = { limit: 50 },
@@ -175,7 +136,8 @@ export function deleteVehicleAttachment(
 //
 // REWORK 2026-06-12 #3 (docs/14 §7.7, docs/20 §0′): the former route-status
 // board is absorbed into a DAILY km list. The weryfikator records, per
-// (vehicle, day), either `drove` (km>0) or `idle` («nie jeździ»); the absence
+// (vehicle, day), either `drove` (km>=0 since docs/31, 2026-11-04 — `drove 0`
+// = on a trip without a load) or `idle` («nie jeździ»); the absence
 // of a row is «not checked». Roles weryfikator | admin for the editable board;
 // the read-report (`/km-report`) is role-scoped server-side.
 
@@ -235,6 +197,23 @@ export function deleteVehicleDailyKm(id: string, date: string): Promise<void> {
 }
 
 /**
+ * PUT /vehicles/:id/daily-km/:date/explanation — the planista's explanation of
+ * one recorded day (docs/31 §5.3). `{ text }` is trimmed by the api; an empty
+ * text clears it. 403 `DAILY_KM_EXPLAIN_FORBIDDEN` outside the caller's scope,
+ * 422 `DAILY_KM_NOT_RECORDED` for a day without a row. Returns the row.
+ */
+export function setDailyKmExplanation(
+  id: string,
+  date: string,
+  body: SetDailyKmExplanationDto,
+): Promise<VehicleDailyKmDto> {
+  return apiJson<VehicleDailyKmDto>(
+    `/vehicles/${id}/daily-km/${encodeURIComponent(date)}/explanation`,
+    { method: 'PUT', json: body },
+  );
+}
+
+/**
  * GET /vehicles/:id/daily-km — per-vehicle daily-km history, newest-first.
  * Optional `from`/`to` (date-only) bounds. Powers the read-only history dialog.
  */
@@ -245,5 +224,52 @@ export function getVehicleDailyKmHistory(
   return apiJson<VehicleDailyKmDto[]>(
     `/vehicles/${id}/daily-km${toQuery(query)}`,
     { method: 'GET' },
+  );
+}
+
+// ─── «Importuj z Frame» (docs/34 §5, docs/14 §23.6 / §23.9) ─────────────
+
+/** The ONE multipart body of both import routes: text parts first, then the file. */
+function frameImportForm(file: File, overwriteVehicleIds?: readonly string[]): FormData {
+  const form = new FormData();
+  if (overwriteVehicleIds) {
+    form.append(FRAME_IMPORT_OVERWRITE_FIELD, JSON.stringify(overwriteVehicleIds));
+  }
+  form.append(FRAME_IMPORT_FILE_FIELD, file, file.name);
+  return form;
+}
+
+/**
+ * POST /vehicles/daily-km/import/preview — what an import of this Frame
+ * report (.xlsx, ≤ 2 MB) would write now. Read-only; the file is not stored.
+ * `signal` lets «Anuluj» abort the upload. 422 `FRAME_IMPORT_*` / 413 — see
+ * `frameImportErrorView` (`lib/km/frameImport.ts`). `km.verify`.
+ */
+export function previewFrameImport(
+  file: File,
+  init: { signal?: AbortSignal } = {},
+): Promise<FrameImportPreviewDto> {
+  return apiForm<FrameImportPreviewDto>(
+    '/vehicles/daily-km/import/preview',
+    frameImportForm(file),
+    { method: 'POST', signal: init.signal },
+  );
+}
+
+/**
+ * POST /vehicles/daily-km/import — writes the report day in one transaction.
+ * The server re-parses the SAME file and recomputes every decision; from the
+ * client it takes only the conflicting manual cells the weryfikator ticked
+ * («Nadpisz», `overwriteVehicleIds` — a JSON array text part). Answers
+ * `{ date, written, skipped, conflictsKept }`.
+ */
+export function importFrameReport(
+  file: File,
+  overwriteVehicleIds: readonly string[],
+): Promise<FrameImportResultDto> {
+  return apiForm<FrameImportResultDto>(
+    '/vehicles/daily-km/import',
+    frameImportForm(file, overwriteVehicleIds),
+    { method: 'POST' },
   );
 }

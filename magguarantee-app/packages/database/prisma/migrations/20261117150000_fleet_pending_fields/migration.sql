@@ -1,0 +1,95 @@
+-- fleet_pending_fields — import of the real carriers with placeholders and
+-- «Do uzupełnienia» (docs/36 stage 1, user decisions 2026-11-17; technical
+-- decisions docs/36 §3.1 p. 9–11). docs/12 «Carrier» / «Vehicle» / «Driver» /
+-- «Trailer», docs/04 «Carrier» / «Vehicle» / «Driver» / «Trailer».
+--
+-- The real myfloat carriers go into prod now, with what data there is. Where
+-- a NOT NULL column has no data, the one-off importer (outside the repo,
+-- docs/36 stage 4) writes a neutral placeholder ('' / 0 / false / STD / OTHER /
+-- `brak+<login>@myfloat.invalid`, docs/36 §3.1 p. 10) and FLAGS the field. A
+-- Boolean / enum has no "empty" value (`certificateL = false` looks like a
+-- normal answer), so the flag cannot be a magic value — it is this column:
+--
+--   "pendingFields" TEXT[] NOT NULL DEFAULT '{}' on "carriers", "vehicles",
+--   "drivers", "trailers" — the keys of the fields of THAT row which currently
+--   hold an import placeholder. `{}` = the row is complete.
+--
+-- Domain of keys: the shared catalogue `PENDABLE_FIELDS` (packages/shared).
+-- Deliberately NO CHECK against it — same precedent as "users".
+-- "extraPermissions" (20261027120000_user_permission_overrides): the catalogue
+-- lives in code and changes without a migration; validity is the api's job.
+-- Who writes: the importer sets keys; the api only REMOVES a key, when a real
+-- value of that field is saved (any update path, multipart included). While
+-- the carrier, or any of its ACTIVE non-deleted vehicles / trailers / drivers,
+-- has a key («braki danych»), the api refuses delegations and claims (docs/36
+-- §3 p. 1–2). All of that is application logic — no trigger, no CHECK.
+--
+-- DDL: identical to `prisma migrate diff` for `String[] @default([])` plus
+-- `NOT NULL`, hand-added as in 20261027120000: Prisma never emits it for list
+-- columns, but it also does not compare the nullability of array columns, so
+-- `migrate diff` against the schema stays empty. NOT NULL keeps the guarantee
+-- the generated client already types (`string[]`, never null). No index: the
+-- four tables hold a few hundred rows, and "which records are incomplete" is
+-- read per carrier together with the fleet it already loads.
+--
+-- ── Expand-only, no backfill ────────────────────────────────────────────────
+-- Every existing row gets `{}` — complete, no behaviour change. Nothing is
+-- dropped, renamed or retyped. During the deploy window the previous api image
+-- never reads the column (Prisma selects named columns) and INSERTs without it
+-- → DEFAULT `{}`. No pre-check needed: the script cannot fail on any data.
+--
+-- ── Locks / safety ──────────────────────────────────────────────────────────
+-- `ARRAY[]::TEXT[]` is a constant default, so on PG ≥ 11 (prod / staging / dev
+-- run 16) each ADD COLUMN … NOT NULL DEFAULT is metadata-only: no table
+-- rewrite, no scan. Each statement takes an ACCESS EXCLUSIVE lock on its table
+-- for the moment of the catalog change — milliseconds. Postgres runs the whole
+-- script in one implicit transaction (no BEGIN / COMMIT in it): if anything
+-- fails, nothing applies. Not re-runnable by hand (ADD COLUMN would fail) and
+-- not needed: Prisma records it once.
+--
+-- ── Rollback ────────────────────────────────────────────────────────────────
+-- * Rolling the api back to the previous image needs NO DB step: it neither
+--   reads nor writes the column. Caveat: that image does not clear keys, so a
+--   field it saves keeps its stale «Do uzupełnienia» flag after rolling
+--   forward again (the flag only over-reports; nothing is lost).
+-- * Dropping the column (only together with removing the feature for good;
+--   loses the list of placeholder fields — run it BEFORE the import, or export
+--   the non-empty rows first, see PD-2):
+--
+--     ALTER TABLE "carriers" DROP COLUMN "pendingFields";
+--     ALTER TABLE "vehicles" DROP COLUMN "pendingFields";
+--     ALTER TABLE "drivers"  DROP COLUMN "pendingFields";
+--     ALTER TABLE "trailers" DROP COLUMN "pendingFields";
+--     DELETE FROM "_prisma_migrations"
+--      WHERE "migration_name" = '20261117150000_fleet_pending_fields';
+--
+-- ── Post-deploy checks (staging, then prod) ─────────────────────────────────
+--
+-- PD-1. The columns — four rows `<table> | ARRAY | _text | NO |
+-- ARRAY[]::text[]`:
+--
+--   SELECT table_name, data_type, udt_name, is_nullable, column_default
+--     FROM information_schema.columns
+--    WHERE table_schema = current_schema()
+--      AND column_name = 'pendingFields'
+--    ORDER BY 1;
+--
+-- PD-2. Before the import nothing is flagged — four rows with 0 (after the
+-- import: the number of records with placeholders per table):
+--
+--   SELECT 'carriers' AS tbl, count(*) FILTER (WHERE cardinality("pendingFields") > 0) AS flagged FROM "carriers"
+--   UNION ALL SELECT 'vehicles', count(*) FILTER (WHERE cardinality("pendingFields") > 0) FROM "vehicles"
+--   UNION ALL SELECT 'drivers',  count(*) FILTER (WHERE cardinality("pendingFields") > 0) FROM "drivers"
+--   UNION ALL SELECT 'trailers', count(*) FILTER (WHERE cardinality("pendingFields") > 0) FROM "trailers";
+
+-- AlterTable
+ALTER TABLE "carriers" ADD COLUMN     "pendingFields" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+
+-- AlterTable
+ALTER TABLE "vehicles" ADD COLUMN     "pendingFields" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+
+-- AlterTable
+ALTER TABLE "drivers" ADD COLUMN     "pendingFields" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+
+-- AlterTable
+ALTER TABLE "trailers" ADD COLUMN     "pendingFields" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];

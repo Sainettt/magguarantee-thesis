@@ -3,8 +3,9 @@
 // Single source of truth for which `DelegationStatus → DelegationStatus`
 // transitions are legal. Modelled on `claims/claim-state-machine.ts`.
 //
-// Lifecycle (strict chain order — admin is allowed onto the endpoints via
-// `@Roles` but does NOT bypass the matrix; the gate applies to every caller):
+// Lifecycle (strict chain order — admin is allowed onto the endpoints by their
+// `@RequirePermission` but does NOT bypass the matrix; the gate applies to
+// every caller):
 //
 //   carrier      eksport|admin       weryfikator|admin   weryfikator|admin
 //   zgloszony ──▶ gotowy ──────────▶ w_trasie ──────────▶ zjechal
@@ -18,13 +19,24 @@
 //
 // `zjechal` and `anulowany` are terminal — no outbound edges.
 //
+// ONE EXCEPTION, deliberately NOT an edge of the table (docs/33 §4.2,
+// decisions 3, 13, 18): «Przywróć» — `POST /delegations/:id/restore`, admin
+// only — takes an `anulowany` wyjazd back to `zgloszony`, but ONLY when the
+// stale-`zgloszony` cron cancelled it (`cancelReason = auto_stale`) and it was
+// never restored before (`restoredAt IS NULL`). A general
+// `anulowany → zgloszony` edge would let every caller of
+// `assertLegalDelegationTransition` (markReady's rollback branch included)
+// revive any cancelled wyjazd. The rule is `isRestorableAutoCancel` below and
+// is enforced by `DelegationsService.restore` with a conditional update.
+//
 // References:
 //   - docs/20-phase-7-eksport-weryfikator.md §0″ (lifecycle table + decisions)
 //   - docs/04-data-model.md (status invariants)
+//   - docs/33-porozumienie-time-rules-plan.md §4.2 («Przywróć»)
 
 import { UnprocessableEntityException } from '@nestjs/common';
 
-import type { DelegationStatus } from '@magguarantee/shared';
+import type { DelegationCancelReason, DelegationStatus } from '@magguarantee/shared';
 
 /**
  * Tagged union of every legal transition. Kept in sync with `TRANSITION_TABLE`
@@ -86,6 +98,27 @@ export function assertLegalDelegationTransition(
       `Niedozwolone przejście statusu wyjazdu: ${from} → ${to}`,
     );
   }
+}
+
+/** The status «Przywróć» returns a wyjazd to (docs/33 §4.2). */
+export const RESTORED_DELEGATION_STATUS: DelegationStatus = 'zgloszony';
+
+/**
+ * The «Przywróć» exception to the terminal `anulowany` (see the header): true
+ * only for a wyjazd the cron cancelled (`auto_stale`) and nobody restored yet.
+ * A person's cancel (`manual`), any other status and a second restore are
+ * refused (422 `DELEGATION_NOT_RESTORABLE` in the service).
+ */
+export function isRestorableAutoCancel(row: {
+  status: DelegationStatus;
+  cancelReason: DelegationCancelReason | null;
+  restoredAt: Date | null;
+}): boolean {
+  return (
+    row.status === 'anulowany' &&
+    row.cancelReason === 'auto_stale' &&
+    row.restoredAt === null
+  );
 }
 
 /** Helper for tests / introspection — returns the legal `to` set as an array. */

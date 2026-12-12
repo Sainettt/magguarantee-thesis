@@ -8,6 +8,19 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 
+import { routeForLog } from '../logging/request-path';
+import { clientIp } from '../utils/client-ip';
+
+/** The authenticated principal, when `JwtAuthGuard` accepted a token. */
+type FilterRequest = Request & { user?: { sub?: string } };
+
+/** 4xx statuses worth a WARN line, with their log message. */
+const WARN_STATUSES: ReadonlyMap<number, string> = new Map([
+  [401, 'request unauthorized'],
+  [403, 'request forbidden'],
+  [429, 'request rate-limited'],
+]);
+
 /**
  * Global RFC 7807 problem-details filter.
  *
@@ -28,7 +41,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const res = ctx.getResponse<Response>();
-    const req = ctx.getRequest<Request>();
+    const req = ctx.getRequest<FilterRequest>();
 
     const status = this._statusFor(exception);
     const title = this._titleFor(status);
@@ -38,14 +51,15 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     const extensions = this._extensionsFor(exception);
     const type = this._typeFor(status);
 
-    if (status >= 500) {
-      this.logger.error({
-        msg: 'unhandled exception',
-        path: req.url,
-        method: req.method,
-        error:
-          exception instanceof Error ? exception.message : String(exception),
-      });
+    this._log(status, exception, req);
+
+    // A raw-response route (the SSE stream, a download proxy) can fail after
+    // its headers went out. `res.status().json()` would then throw
+    // ERR_HTTP_HEADERS_SENT out of the filter; the status line cannot change
+    // any more, so end the response and say so in the log instead.
+    if (res.headersSent) {
+      this._endStartedResponse(res, status, req);
+      return;
     }
 
     res.status(status).json({
@@ -61,6 +75,71 @@ export class ProblemDetailsFilter implements ExceptionFilter {
   }
 
   // ── helpers ──────────────────────────────────────────────
+
+  /**
+   * The exception arrived after the headers were sent — no problem-details
+   * body is possible. WARN (the error itself was already logged by `_log` per
+   * its status) and end the response so the client is not left hanging.
+   */
+  private _endStartedResponse(res: Response, status: number, req: FilterRequest): void {
+    this.logger.warn({
+      msg: 'exception after the response headers were sent — response ended',
+      status,
+      method: req.method,
+      route: routeForLog(req),
+      userId: req.user?.sub,
+    });
+    if (res.writableEnded || res.destroyed) return;
+    try {
+      res.end();
+    } catch (err) {
+      this.logger.warn({
+        msg: 'ending a started response failed',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  /**
+   * Log policy (2026-09-14 logging audit, items 4 + 10) — volume stays low:
+   *
+   *  - ≥500 → ERROR with message + stack. The wire body carries no `detail`
+   *    for a non-HttpException (nothing internal leaks to the client), so this
+   *    line is the only record of where the error came from.
+   *  - 401 / 403 / 429 → WARN. Access denials and rate-limit hits are the
+   *    security signal (credential stuffing, a role probing admin routes, a
+   *    stolen token being replayed) and were previously invisible.
+   *  - any other 4xx → not logged. 400/404/409/422 are the API doing its job;
+   *    they would drown the signal.
+   *
+   * Every line carries who (userId when a JWT was accepted), from where
+   * (client IP via `clientIp`, which honours TRUST_PROXY_HOPS) and which
+   * endpoint (route template, never the query string). Never request or
+   * response bodies, and never the exception message for 4xx — messages
+   * can echo user input.
+   */
+  private _log(status: number, exception: unknown, req: FilterRequest): void {
+    const context = {
+      method: req.method,
+      route: routeForLog(req),
+      userId: req.user?.sub,
+      ip: clientIp(req),
+    };
+    if (status >= 500) {
+      this.logger.error({
+        msg: 'unhandled exception',
+        status,
+        ...context,
+        error:
+          exception instanceof Error ? exception.message : String(exception),
+        stack: exception instanceof Error ? exception.stack : undefined,
+      });
+      return;
+    }
+    if (WARN_STATUSES.has(status)) {
+      this.logger.warn({ msg: WARN_STATUSES.get(status), status, ...context });
+    }
+  }
 
   private _statusFor(exception: unknown): number {
     if (exception instanceof HttpException) return exception.getStatus();
@@ -78,6 +157,8 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       423: 'Locked',
       429: 'Too Many Requests',
       500: 'Internal Server Error',
+      // Google SSO returns 503 when MAGSpace cannot be consulted (docs/24 №14).
+      503: 'Service Unavailable',
     };
     return titles[status] ?? 'Error';
   }
@@ -93,6 +174,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       423: '/problems/locked',
       429: '/problems/rate-limit',
       500: '/problems/internal',
+      503: '/problems/unavailable',
     };
     return slugs[status] ?? '/problems/error';
   }

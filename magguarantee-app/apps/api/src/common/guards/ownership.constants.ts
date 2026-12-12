@@ -39,4 +39,19 @@ export interface OwnershipMeta {
     | 'claimId'
     | 'claimNrZgl'
     | 'delegationId';
+  /**
+   * docs/39 §4.6 — the route serves ARCHIVED carriers too (`Carrier.deletedAt`
+   * set): the opiekun check then resolves a soft-deleted carrier as well, so
+   * his own archived carrier passes and another opiekun's still gets 403.
+   * Without it (the default) an archived carrier is a 404. Only meaningful
+   * with `as: 'carrierId'` on `@OpiekunOwns`; recorded in
+   * `endpoint-ownership.snapshot.json` when set.
+   */
+  includeArchived?: boolean;
+}
+
+/** Options of `@OpiekunOwns` beyond the id location. */
+export interface OwnershipOptions {
+  /** See {@link OwnershipMeta.includeArchived}. */
+  includeArchived?: boolean;
 }

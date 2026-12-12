@@ -8,6 +8,18 @@ const withNextIntl = createNextIntlPlugin('./i18n/request.ts');
 const nextConfig = {
   output: 'standalone',
   reactStrictMode: true,
+  async headers() {
+    return [
+      {
+        // Web Push service worker (docs/35 stage 6). Browsers already bypass
+        // the HTTP cache for the SW script itself; `no-cache` also keeps any
+        // proxy in front of the app (prod nginx) from serving a stale copy,
+        // which would pin users to an old worker.
+        source: '/sw.js',
+        headers: [{ key: 'Cache-Control', value: 'no-cache' }],
+      },
+    ];
+  },
 };
 
 export default withNextIntl(nextConfig);

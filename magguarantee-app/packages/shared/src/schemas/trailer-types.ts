@@ -6,7 +6,7 @@
 
 import { z } from 'zod';
 
-import { IsoDateTimeSchema, UuidSchema } from './common';
+import { BooleanQueryParamSchema, IsoDateTimeSchema, UuidSchema } from './common';
 
 const NameSchema = z.string().min(1).max(64);
 
@@ -32,7 +32,7 @@ export type UpdateTrailerTypeDto = z.infer<typeof UpdateTrailerTypeSchema>;
 
 export const TrailerTypeFiltersSchema = z
   .object({
-    active: z.coerce.boolean().optional(),
+    active: BooleanQueryParamSchema.optional(),
     q: z.string().min(1).max(64).optional(),
   })
   .strict();

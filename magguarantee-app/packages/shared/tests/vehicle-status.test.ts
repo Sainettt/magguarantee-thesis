@@ -7,11 +7,14 @@
 // any clock mocking.
 //
 // Date convention used below:
-//   - `U('YYYY-MM-DD')` → UTC midnight (the date-only convention for `today` and
-//     `lastReturnAt`; a UTC-midnight instant maps to the SAME Warsaw calendar
-//     day in both CET and CEST, so the day-count is exact).
-//   - `at('YYYY-MM-DDTHH:MM:SSZ')` → an arbitrary instant (for `createdAt`,
-//     which is a full timestamp reduced to its Warsaw calendar date).
+//   - `U('YYYY-MM-DD')` → UTC midnight (the date-only convention for `today`; a
+//     UTC-midnight instant maps to the SAME Warsaw calendar day in both CET and
+//     CEST, so the day-count is exact — and it is also a valid wall-clock
+//     `lastReturnAt`, "returned at 00:00 of that day").
+//   - `at('YYYY-MM-DDTHH:MM:SSZ')` → a full timestamp: a `lastReturnAt` is a
+//     Warsaw wall-clock LABELLED UTC (docs/19 #16) whose date is the raw
+//     `T`-part's date — see the UWAGI #26 block at the bottom. `anchorAt`
+//     reports the reduced day (UTC midnight), not the raw input.
 
 import { describe, expect, it } from 'vitest';
 
@@ -35,14 +38,13 @@ function at(s: string): Date {
 
 const TODAY = U('2026-07-30');
 
-/** Base counting input: active, no active delegation, never returned. */
+/** Base input: active, no active delegation, never returned (`bez_wyjazdu`). */
 function baseInput(overrides: Partial<VehicleLifecycleInput> = {}): VehicleLifecycleInput {
   return {
     today: TODAY,
     active: true,
     hasActiveDelegation: false,
     lastReturnAt: null,
-    createdAt: at('2026-07-30T08:00:00Z'),
     ...overrides,
   };
 }
@@ -92,40 +94,47 @@ describe('computeVehicleLifecycleStatus — short-circuits', () => {
   });
 });
 
-describe('computeVehicleLifecycleStatus — anchor selection', () => {
-  it('never returned → anchor is createdAt, source "created"', () => {
-    const created = at('2026-07-16T09:00:00Z'); // Warsaw 2026-07-16
-    const res = computeVehicleLifecycleStatus(
-      baseInput({ lastReturnAt: null, createdAt: created }),
-    );
-    expect(res.anchorSource).toBe('created');
-    expect(res.anchorAt).toBe(created);
-    // 2026-07-30 − 2026-07-16 = 14 → stojaca boundary.
-    expect(res.daysSinceReturn).toBe(14);
-    expect(res.status).toBe('stojaca');
+// 2026-11-12: the idle clock starts at the FIRST return. A truck that has not
+// completed a wyjazd yet — however long ago it was added — has no clock.
+describe('computeVehicleLifecycleStatus — no wyjazd yet (bez_wyjazdu)', () => {
+  it('never returned, no active delegation → bez_wyjazdu, all anchor fields null', () => {
+    const res = computeVehicleLifecycleStatus(baseInput({ lastReturnAt: null }));
+    expect(res).toEqual({
+      status: 'bez_wyjazdu',
+      daysSinceReturn: null,
+      anchorAt: null,
+      anchorSource: null,
+    });
   });
 
-  it('lastReturnAt takes precedence over createdAt (source "zjechal")', () => {
-    const created = at('2026-01-01T00:00:00Z'); // far older
+  it('never reaches stojaca / nieaktywna / do_usuniecia however far "today" moves', () => {
+    for (const today of [U('2026-07-30'), U('2026-09-30'), U('2027-07-30')]) {
+      const res = computeVehicleLifecycleStatus(baseInput({ today, lastReturnAt: null }));
+      expect(res.status).toBe('bez_wyjazdu');
+      expect(res.daysSinceReturn).toBeNull();
+    }
+  });
+
+  it('an active delegation wins: the first wyjazd in progress is aktywna', () => {
+    const res = computeVehicleLifecycleStatus(
+      baseInput({ hasActiveDelegation: true, lastReturnAt: null }),
+    );
+    expect(res.status).toBe('aktywna');
+  });
+
+  it('a deactivated never-returned truck is wylaczona, not bez_wyjazdu', () => {
+    const res = computeVehicleLifecycleStatus(
+      baseInput({ active: false, lastReturnAt: null }),
+    );
+    expect(res.status).toBe('wylaczona');
+  });
+
+  it('the first return starts the clock (source "zjechal")', () => {
     const returned = U('2026-07-15');
-    const res = computeVehicleLifecycleStatus(
-      baseInput({ lastReturnAt: returned, createdAt: created }),
-    );
+    const res = computeVehicleLifecycleStatus(baseInput({ lastReturnAt: returned }));
     expect(res.anchorSource).toBe('zjechal');
-    expect(res.anchorAt).toBe(returned);
-    // Anchored on the return (15 days), NOT createdAt (which would be ~210).
+    expect(res.anchorAt).toEqual(returned); // already a day — reported unchanged
     expect(res.daysSinceReturn).toBe(15);
-    expect(res.status).toBe('nieaktywna');
-  });
-
-  it('createdAt is reduced to its Warsaw calendar date (late-UTC crosses to next day)', () => {
-    // 23:00 UTC on 2026-07-01 = 01:00 CEST on 2026-07-02 → Warsaw date 07-02.
-    const created = at('2026-07-01T23:00:00Z');
-    const res = computeVehicleLifecycleStatus(
-      baseInput({ lastReturnAt: null, createdAt: created }),
-    );
-    // 2026-07-30 − 2026-07-02 = 28 (NOT 29, which the raw UTC date would give).
-    expect(res.daysSinceReturn).toBe(28);
     expect(res.status).toBe('nieaktywna');
   });
 });
@@ -164,4 +173,34 @@ describe('computeVehicleLifecycleStatus — day-boundary buckets', () => {
     expect(res.status).toBe('do_usuniecia');
     expect(res.daysSinceReturn).toBeGreaterThan(VEHICLE_NIEAKTYWNA_MAX_DAYS);
   });
+});
+
+// UWAGI #26 (fixed 2026-10-27): `lastReturnAt` is `Delegation.actualReturnAt`,
+// a Warsaw wall-clock LABELLED UTC (docs/19 #16). Its calendar date is the raw
+// `T`-part's date; a Warsaw reduction would count a late-evening return as the
+// next day and leave the bucket one day behind.
+describe('computeVehicleLifecycleStatus — wall-clock lastReturnAt (UWAGI #26)', () => {
+  it.each([
+    // CET: 23:30 on 13.01 → 15 days to 28.01 (the Warsaw reduction said 14).
+    ['2026-01-13T23:30:00Z', '2026-01-28', '2026-01-13', 15, 'nieaktywna'],
+    // CEST: 22:30 on 01.07 → 15 days to 16.07 (the Warsaw reduction said 14).
+    ['2026-07-01T22:30:00Z', '2026-07-16', '2026-07-01', 15, 'nieaktywna'],
+    // CET, the 28/29 boundary: 23:59 on 01.01 → 29 days to 30.01 (was 28).
+    ['2026-01-01T23:59:00Z', '2026-01-30', '2026-01-01', 29, 'do_usuniecia'],
+    // A daytime return was never affected.
+    ['2026-07-01T14:00:00Z', '2026-07-16', '2026-07-01', 15, 'nieaktywna'],
+    // Wall-clock midnight of the day itself.
+    ['2026-07-02T00:00:00Z', '2026-07-16', '2026-07-02', 14, 'stojaca'],
+  ] as const)(
+    'lastReturnAt=%s, today=%s → anchor day %s, %d days → %s',
+    (returnIso, todayIso, anchorDayIso, expectedDays, expectedStatus) => {
+      const res = computeVehicleLifecycleStatus(
+        baseInput({ today: U(todayIso), lastReturnAt: at(returnIso) }),
+      );
+      expect(res.daysSinceReturn).toBe(expectedDays);
+      expect(res.status).toBe(expectedStatus);
+      expect(res.anchorSource).toBe('zjechal');
+      expect(res.anchorAt).toEqual(U(anchorDayIso));
+    },
+  );
 });

@@ -18,6 +18,7 @@ import {
   type DelegationRow,
 } from './delegations.repository';
 import { DelegationsService } from './delegations.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
 
 const CARRIER_ID = 'carrier-1';
 const CARRIER_USER = 'user-1';
@@ -29,14 +30,13 @@ const PAST_DEPARTURE = '2020-01-01T08:00:00.000Z';
 const FUTURE_DEPARTURE = '2999-01-01T08:00:00.000Z';
 
 function authCarrier(): AuthUser {
-  return {
+  return makeAuthUser('przewoznik', {
     sub: CARRIER_USER,
     login: 'pwz',
     email: 'pwz@example.com',
     name: 'Carrier',
-    role: 'przewoznik',
     mustChangePassword: false,
-  };
+  });
 }
 
 function submitDto(departureAt: string): SubmitDelegationDto {
@@ -60,6 +60,8 @@ function readyState(): CarrierReadiness {
     hasTrailer: true,
     hasDriver: true,
     incompleteFleet: false,
+    pendingData: false,
+    pendingFleet: false,
     ready: true,
   };
 }
@@ -108,10 +110,12 @@ function makeService(withConfig: ConfigService<Env, true> | undefined) {
     findActiveByVehicle: findActiveSpy,
     findActiveByTrailer: jest.fn(async () => null),
     findActiveByDriver: jest.fn(async () => null),
+    // docs/33 §4.5 — no AppConfig rows → the shared 48 h default.
+    findAppConfigValues: jest.fn(async () => new Map<string, string>()),
   } as unknown as DelegationsRepository;
 
   const carriers = {
-    list: jest.fn(async () => [{ id: CARRIER_ID, userId: CARRIER_USER }]),
+    findIdByUserId: jest.fn(async (userId: string) => (userId === CARRIER_USER ? CARRIER_ID : null)),
   } as unknown as CarriersRepository;
 
   const vehicles = {
@@ -120,6 +124,7 @@ function makeService(withConfig: ConfigService<Env, true> | undefined) {
       carrierId: CARRIER_ID,
       plateNumber: 'PL123',
       active: true,
+      pendingFields: [],
     })),
   } as unknown as VehiclesRepository;
 
@@ -131,6 +136,7 @@ function makeService(withConfig: ConfigService<Env, true> | undefined) {
       lastName: 'Kowalski',
       phone: '111',
       active: true,
+      pendingFields: [],
     })),
   } as unknown as DriversRepository;
 
@@ -139,6 +145,8 @@ function makeService(withConfig: ConfigService<Env, true> | undefined) {
       id: 'trl-1',
       carrierId: CARRIER_ID,
       plateNumber: 'TR1',
+      active: true,
+      pendingFields: [],
     })),
   } as unknown as TrailersRepository;
 

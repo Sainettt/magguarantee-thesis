@@ -15,6 +15,7 @@ import {
   type VehicleRow,
 } from '../vehicles/vehicles.repository';
 import { FleetService } from './fleet.service';
+import { makeAuthUser, withoutPermission } from '../../common/testing/make-auth-user';
 
 // Anchor "now" — the delegation-driven lifecycle classifier measures CALENDAR
 // days (Europe/Warsaw) from the idle anchor to this Warsaw "today"
@@ -32,6 +33,7 @@ function U(s: string): Date {
 const ZERO_STATS = {
   liczbaAut: 0,
   aktywne: 0,
+  bezWyjazdu: 0,
   stojace: 0,
   nieaktywne: 0,
   doUsuniecia: 0,
@@ -43,21 +45,21 @@ const ZERO_STATS = {
 function makeAuth(
   role: AuthUser['role'],
   sub = 'dys-self',
-  teamId: string | null = 'team-1',
+  teamIds: readonly string[] = ['team-1'],
 ): AuthUser {
-  return {
+  return makeAuthUser(role, {
     sub,
     login: 'actor',
     email: 'actor@example.com',
     name: 'Actor',
-    role,
     mustChangePassword: false,
-    teamId,
-  };
+    teamIds,
+  });
 }
 
 function makeVehicle(overrides: Partial<VehicleRow> = {}): VehicleRow {
   return {
+    pendingFields: [],
     id: 'v-1',
     carrierId: 'c-1',
     plateNumber: 'PL0001',
@@ -78,21 +80,19 @@ function makeVehicle(overrides: Partial<VehicleRow> = {}): VehicleRow {
     rateUe: null,
     rateExport: null,
     rateImport: null,
+    ratesPlusTolls: false,
     wasteAllowed: false,
     wasteCountries: [],
-    cabotageDe: false,
-    cabotageFr: false,
     adr: false,
     adrClasses: [],
-    gpsMobilePhone: 'TRK-DEFAULT',
+    gpsDevice: { id: 'gps-default', number: 'TRK-DEFAULT', gpsId: null, status: 'uzywany' },
     sideNumber: null,
     lastDroveAt: null,
     plannerId: 'plan-1',
-    planner: { id: 'plan-1', login: 'plan', name: 'Planner One' },
+    planner: { id: 'plan-1', login: 'plan', name: 'Planner One', team: null },
     dispatchTeamId: 'team-1',
     dispatchTeam: {
       id: 'team-1',
-      code: '1.1.13',
       name: 'Zespół 1.1.13',
       active: true,
       dispatchers: [{ id: 'dys-self', login: 'dys', name: 'Dispatcher One' }],
@@ -109,6 +109,7 @@ function makeVehicle(overrides: Partial<VehicleRow> = {}): VehicleRow {
 
 function makeDriver(overrides: Partial<DriverRow> = {}): DriverRow {
   return {
+    pendingFields: [],
     id: 'd-1',
     carrierId: 'c-1',
     loginSlug: 'jan-kowalski',
@@ -136,6 +137,7 @@ function makeDriver(overrides: Partial<DriverRow> = {}): DriverRow {
 
 function makeTrailer(overrides: Partial<TrailerRow> = {}): TrailerRow {
   return {
+    pendingFields: [],
     id: 't-1',
     carrierId: 'c-1',
     plateNumber: 'TR0001',
@@ -152,12 +154,13 @@ function makeTrailer(overrides: Partial<TrailerRow> = {}): TrailerRow {
     innerWidth: null,
     innerHeight: null,
     capacity: null,
-    sideClearanceCm: 60,
+    sideClearance: 0.6,
     liftingRoof: false,
     slidingRoof: false,
     edscha: null,
     palletBox: false,
     certXl: null,
+    certXlValid: null,
     multilock: null,
     notes: null,
     carrier: { id: 'c-1', login: 'pwz1', name: 'Pwz One' },
@@ -176,8 +179,9 @@ function stubVehiclesRepo(
   return {
     list: jest.fn(async (filters: VehicleListFilters) => {
       if (captured) captured.value = filters;
-      if (filters.dispatchTeamId !== undefined) {
-        return seed.filter((v) => v.dispatchTeamId === filters.dispatchTeamId);
+      const teamIds = filters.dispatchTeamIds;
+      if (teamIds !== undefined) {
+        return seed.filter((v) => v.dispatchTeamId !== null && teamIds.includes(v.dispatchTeamId));
       }
       return [...seed];
     }),
@@ -233,6 +237,7 @@ function stubDelegationStatusRepo(
         const c = config[id];
         map.set(id, {
           hasActiveDelegation: c?.hasActiveDelegation ?? false,
+          activeDelegation: c?.activeDelegation ?? null,
           lastReturnAt: c?.lastReturnAt ?? null,
         });
       }
@@ -281,10 +286,17 @@ describe('FleetService.getDyspozytorFleet — role gating', () => {
       svc.getDyspozytorFleet(makeAuth(role)),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
+
+  it('is decided by panel.dyspozytor, not by the role: a dyspozytor without it gets 403', async () => {
+    const svc = newSvc({ vehicles: [] });
+    await expect(
+      svc.getDyspozytorFleet(withoutPermission(makeAuth('dyspozytor'), 'panel.dyspozytor')),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
 });
 
-describe('FleetService.getDyspozytorFleet — dispatchTeamId scoping (Phase 11)', () => {
-  it('forwards dispatchTeamId=user.teamId and returns only the team vehicles', async () => {
+describe('FleetService.getDyspozytorFleet — team scoping (Phase 11, T3)', () => {
+  it('forwards dispatchTeamIds=user.teamIds and returns only the team vehicles', async () => {
     const captured: { value?: VehicleListFilters } = {};
     const svc = newSvc({
       vehicles: [
@@ -298,11 +310,37 @@ describe('FleetService.getDyspozytorFleet — dispatchTeamId scoping (Phase 11)'
       capturedVehicles: captured,
     });
     const out = await svc.getDyspozytorFleet(
-      makeAuth('dyspozytor', 'dys-self', 'team-1'),
+      makeAuth('dyspozytor', 'dys-self', ['team-1']),
     );
-    expect(captured.value?.dispatchTeamId).toBe('team-1');
+    expect(captured.value?.dispatchTeamIds).toEqual(['team-1']);
+    expect(captured.value?.dispatchTeamId).toBeUndefined();
     expect(out.vehicles.map((v) => v.id)).toEqual(['v-mine']);
     expect(out.drivers.map((d) => d.id)).toEqual(['d-1']);
+  });
+
+  it('a dyspozytor in TWO teams sees the vehicles (and carriers) of both', async () => {
+    const captured: { value?: VehicleListFilters } = {};
+    const svc = newSvc({
+      vehicles: [
+        makeVehicle({ id: 'v-a', dispatchTeamId: 'team-1', carrierId: 'c-1' }),
+        makeVehicle({ id: 'v-b', dispatchTeamId: 'team-2', carrierId: 'c-2' }),
+        makeVehicle({ id: 'v-c', dispatchTeamId: 'team-3', carrierId: 'c-3' }),
+        makeVehicle({ id: 'v-none', dispatchTeamId: null, carrierId: 'c-3' }),
+      ],
+      drivers: [
+        makeDriver({ id: 'd-1', carrierId: 'c-1' }),
+        makeDriver({ id: 'd-2', carrierId: 'c-2' }),
+        makeDriver({ id: 'd-3', carrierId: 'c-3' }),
+      ],
+      capturedVehicles: captured,
+    });
+    const out = await svc.getDyspozytorFleet(
+      makeAuth('dyspozytor', 'dys-self', ['team-1', 'team-2']),
+    );
+    expect(captured.value?.dispatchTeamIds).toEqual(['team-1', 'team-2']);
+    expect(out.vehicles.map((v) => v.id).sort()).toEqual(['v-a', 'v-b']);
+    expect(out.drivers.map((d) => d.id).sort()).toEqual(['d-1', 'd-2']);
+    expect(out.stats.liczbaAut).toBe(2);
   });
 
   it('admin sees all vehicles (no dispatchTeamId scope)', async () => {
@@ -316,6 +354,7 @@ describe('FleetService.getDyspozytorFleet — dispatchTeamId scoping (Phase 11)'
     });
     const out = await svc.getDyspozytorFleet(makeAuth('admin', 'admin-1'));
     expect(captured.value?.dispatchTeamId).toBeUndefined();
+    expect(captured.value?.dispatchTeamIds).toBeUndefined();
     expect(out.vehicles).toHaveLength(2);
   });
 
@@ -330,7 +369,7 @@ describe('FleetService.getDyspozytorFleet — dispatchTeamId scoping (Phase 11)'
       capturedVehicles: captured,
     });
     const out = await svc.getDyspozytorFleet(
-      makeAuth('dyspozytor', 'dys-noteam', null),
+      makeAuth('dyspozytor', 'dys-noteam', []),
     );
     expect(out.vehicles).toEqual([]);
     expect(out.drivers).toEqual([]);
@@ -349,7 +388,7 @@ describe('FleetService.getDyspozytorFleet — dispatchTeamId scoping (Phase 11)'
       drivers: [makeDriver({ id: 'd-1', carrierId: 'c-1' })],
     });
     const out = await svc.getDyspozytorFleet(
-      makeAuth('dyspozytor', 'dys-self', 'team-empty'),
+      makeAuth('dyspozytor', 'dys-self', ['team-empty']),
     );
     expect(out.vehicles).toEqual([]);
     expect(out.drivers).toEqual([]);
@@ -360,11 +399,13 @@ describe('FleetService.getDyspozytorFleet — dispatchTeamId scoping (Phase 11)'
 });
 
 describe('FleetService.getDyspozytorFleet — stats buckets (delegation-driven)', () => {
-  it('classifies every lifecycle bucket (aktywne/stojace/nieaktywne/doUsuniecia/wylaczone)', async () => {
+  it('classifies every lifecycle bucket (aktywne/bezWyjazdu/stojace/nieaktywne/doUsuniecia/wylaczone)', async () => {
     const svc = newSvc({
       vehicles: [
         // aktywne: active + active delegation
         makeVehicle({ id: 'v-a1', active: true }),
+        // bezWyjazdu: active, no delegation, never returned
+        makeVehicle({ id: 'v-b1', active: true }),
         // stojace: active, no delegation, returned 10 days ago
         makeVehicle({ id: 'v-s1', active: true }),
         // nieaktywne: active, no delegation, returned 20 days ago
@@ -385,8 +426,9 @@ describe('FleetService.getDyspozytorFleet — stats buckets (delegation-driven)'
     });
     const out = await svc.getDyspozytorFleet(makeAuth('dyspozytor', 'dys-self'));
     expect(out.stats).toEqual({
-      liczbaAut: 5,
+      liczbaAut: 6,
       aktywne: 1,
+      bezWyjazdu: 1,
       stojace: 1,
       nieaktywne: 1,
       doUsuniecia: 1,
@@ -394,14 +436,17 @@ describe('FleetService.getDyspozytorFleet — stats buckets (delegation-driven)'
       liczbaKierowcow: 2,
       liczbaNaczep: 1,
     });
-    // Invariant: the five lifecycle buckets partition liczbaAut.
+    // Invariant: the six lifecycle buckets partition liczbaAut.
     expect(
       out.stats.aktywne +
+        out.stats.bezWyjazdu +
         out.stats.stojace +
         out.stats.nieaktywne +
         out.stats.doUsuniecia +
         out.stats.wylaczone,
     ).toBe(out.stats.liczbaAut);
+    // The never-returned truck is not «needs attention».
+    expect(out.stojaceList.map((r) => r.status).sort()).toEqual(['do_usuniecia', 'nieaktywna']);
   });
 
   it('the 14→15-day boundary flips stojace→nieaktywne', async () => {
@@ -432,27 +477,31 @@ describe('FleetService.getDyspozytorFleet — stats buckets (delegation-driven)'
     expect(out.stojaceList).toEqual([]);
   });
 
-  it('never-returned vehicle anchors on createdAt (do_usuniecia when created long ago)', async () => {
+  // 2026-11-12 — the idle clock starts at the FIRST zjechał, never at
+  // `createdAt`: a truck added long ago that never drove is bezWyjazdu.
+  it('a never-returned vehicle created long ago is bezWyjazdu — not doUsuniecia, not in stojaceList', async () => {
     const svc = newSvc({
       // Default fixture createdAt = 2026-01-01 → ~146 days before NOW.
       vehicles: [makeVehicle({ id: 'v-new', active: true })],
     });
     const out = await svc.getDyspozytorFleet(makeAuth('dyspozytor', 'dys-self'));
-    expect(out.stats.doUsuniecia).toBe(1);
-    expect(out.stats.stojace).toBe(0);
+    expect(out.stats).toEqual({ ...ZERO_STATS, liczbaAut: 1, bezWyjazdu: 1 });
+    expect(out.stojaceList).toEqual([]);
+    expect(out.vehicles[0]).toMatchObject({ lifecycleStatus: 'bez_wyjazdu', daysSinceReturn: null });
   });
 });
 
 describe('FleetService.getDyspozytorFleet — stojaceList shape', () => {
-  it('surfaces nieaktywna/do_usuniecia vehicles with status + daysSinceReturn', async () => {
+  it('surfaces nieaktywna/do_usuniecia vehicles with status + daysSinceReturn + side number', async () => {
     const svc = newSvc({
       vehicles: [
         makeVehicle({
           id: 'v-i1',
           active: true,
           plateNumber: 'PL-IDLE',
+          sideNumber: '117',
           carrier: { id: 'c-1', login: 'pwz-idle', name: 'Pwz Idle' },
-          planner: { id: 'plan-1', login: 'plan', name: 'Anna Planista' },
+          planner: { id: 'plan-1', login: 'plan', name: 'Anna Planista', team: null },
         }),
       ],
       delegation: { 'v-i1': { lastReturnAt: U('2026-05-07') } }, // 20 days
@@ -461,6 +510,8 @@ describe('FleetService.getDyspozytorFleet — stojaceList shape', () => {
     expect(out.stojaceList).toEqual([
       {
         plateNumber: 'PL-IDLE',
+        // docs/32 — the side number rides beside the plate.
+        sideNumber: '117',
         carrierLogin: 'pwz-idle',
         status: 'nieaktywna',
         daysSinceReturn: 20,
@@ -501,5 +552,46 @@ describe('FleetService.getDyspozytorFleet — stojaceList shape', () => {
     expect(out.stojaceList).toEqual([]);
     expect(out.stats.stojace).toBe(1);
     expect(out.stats.wylaczone).toBe(1);
+  });
+});
+
+// docs/36 decision 15 — the four vehicle rates left NULL by the import are
+// pendable, but they are pricing: the slim row never carries a rate, and the
+// rate KEYS of `pendingFields` reach only a viewer with `vehicles.rates.read`.
+describe('FleetService.getDyspozytorFleet — «Do uzupełnienia» marks without pricing', () => {
+  const RATES = ['rateDe', 'rateUe', 'rateExport', 'rateImport'];
+
+  function svcWithMarks() {
+    return newSvc({
+      vehicles: [
+        makeVehicle({ id: 'v-1', pendingFields: ['certificateL', ...RATES] }),
+        makeVehicle({ id: 'v-2', plateNumber: 'PL0002', pendingFields: [...RATES] }),
+      ],
+      drivers: [makeDriver({ id: 'd-1', pendingFields: ['phone', 'licenseExpiry'] })],
+    });
+  }
+
+  it('the dyspozytor (no vehicles.rates.read) gets the vehicle marks without the rate keys', async () => {
+    const out = await svcWithMarks().getDyspozytorFleet(makeAuth('dyspozytor', 'dys-self'));
+    expect(out.vehicles.map((v) => v.pendingFields)).toEqual([['certificateL'], []]);
+    // The slim row never carries a rate value for anyone (§6.4.2).
+    expect(out.vehicles[0]).not.toHaveProperty('rateDe');
+  });
+
+  it('a driver licenseExpiry mark is not pricing — the dyspozytor keeps it', async () => {
+    const out = await svcWithMarks().getDyspozytorFleet(makeAuth('dyspozytor', 'dys-self'));
+    expect(out.drivers[0]?.pendingFields).toEqual(['phone', 'licenseExpiry']);
+  });
+
+  it('admin (vehicles.rates.read) keeps the rate keys', async () => {
+    const out = await svcWithMarks().getDyspozytorFleet(makeAuth('admin', 'adm'));
+    expect(out.vehicles.map((v) => v.pendingFields)).toEqual([['certificateL', ...RATES], RATES]);
+  });
+
+  it('decided by the capability: admin without vehicles.rates.read loses them too', async () => {
+    const out = await svcWithMarks().getDyspozytorFleet(
+      withoutPermission(makeAuth('admin', 'adm'), 'vehicles.rates.read'),
+    );
+    expect(out.vehicles.map((v) => v.pendingFields)).toEqual([['certificateL'], []]);
   });
 });

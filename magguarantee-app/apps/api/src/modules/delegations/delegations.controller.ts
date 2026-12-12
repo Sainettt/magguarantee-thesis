@@ -38,9 +38,12 @@ import {
   CurrentUser,
   type AuthUser,
 } from '../auth/decorators/current-user.decorator';
-import { Roles } from '../auth/decorators/roles.decorator';
-import { RolesGuard } from '../auth/guards/roles.guard';
-import { DelegationsService } from './delegations.service';
+import { RequirePermission } from '../auth/decorators/require-permission.decorator';
+import {
+  DelegationsService,
+  MARK_READY_AUDIT_ACTIONS,
+} from './delegations.service';
+import { LiveTopic } from '../live/live-topic.decorator';
 
 /**
  * Delegations REST surface per docs/13-api-design.md#delegations.
@@ -55,31 +58,34 @@ import { DelegationsService } from './delegations.service';
  * touches delegations at all — that role now records per-VEHICLE DAILY km (see
  * the vehicles module: `PUT /vehicles/:id/daily-km`, `GET /vehicles/km-board`).
  * The former in-transit/returned delegation handlers were removed and
- * `weryfikator` was dropped from every `@Roles(...)` here. `eksport` stays — it
+ * `weryfikator` was dropped from every role gate here. `eksport` stays — it
  * keeps its read-only outings board (active-status floor + `includeHistory`
- * toggle). Cancel remains carrier-only, unchanged.
+ * toggle). Cancel remains carrier-only, unchanged. (The 2026-06-20 #4 rework
+ * brought the transitions and the weryfikator read board back — see the
+ * status-transition handlers.)
  *
- * `pracownik` is intentionally NOT in the role list — per
+ * Gates (docs/25 §3 B2, B5): every route carries `@RequirePermission`, checked
+ * by the global `PermissionsGuard` and mirrored per route in the generated
+ * fixture `common/authz/__fixtures__/endpoint-permissions.snapshot.json` —
+ * `delegations.read`, `.create`, `.cancel`,
+ * `.mark_ready`, `.transit`, `.restore` (docs/33); who holds what is `ROLE_PERMISSIONS` in
+ * `@magguarantee/shared`. Row scope stays on the role: the class-level
+ * `CarrierOwnershipGuard` runs the `@CarrierOwns` checks, and the service
+ * narrows lists and status branches by role.
+ *
+ * `pracownik` intentionally holds NO `delegations.*` permission — per
  * docs/03-roles.md#pracownik that role is a narrow "Opiekun wniosków"
  * scoped to claims verification only. This is stricter than legacy
  * (`getDelegacjeForEksport` allowed pracownik) — decision locked in the
  * wave brief.
  */
 @Controller('delegations')
-@UseGuards(RolesGuard, CarrierOwnershipGuard)
+@UseGuards(CarrierOwnershipGuard)
 export class DelegationsController {
   constructor(private readonly delegations: DelegationsService) {}
 
   @Get()
-  @Roles(
-    'admin',
-    'opiekun',
-    'planista',
-    'dyspozytor',
-    'przewoznik',
-    'eksport',
-    'weryfikator',
-  )
+  @RequirePermission('delegations.read')
   async list(
     @CurrentUser() user: AuthUser,
     @Query(new ZodValidationPipe(DelegationFiltersSchema))
@@ -96,7 +102,7 @@ export class DelegationsController {
    * fleet view via `attentionReasons`).
    */
   @Get('eligibility')
-  @Roles('przewoznik')
+  @RequirePermission('delegations.create')
   async eligibility(
     @CurrentUser() user: AuthUser,
   ): Promise<DelegationEligibilityResponse> {
@@ -104,15 +110,7 @@ export class DelegationsController {
   }
 
   @Get(':id')
-  @Roles(
-    'admin',
-    'opiekun',
-    'planista',
-    'dyspozytor',
-    'przewoznik',
-    'eksport',
-    'weryfikator',
-  )
+  @RequirePermission('delegations.read')
   @CarrierOwns('id', 'param', 'delegationId')
   async getOne(
     @CurrentUser() user: AuthUser,
@@ -122,8 +120,9 @@ export class DelegationsController {
   }
 
   @Post()
+  @LiveTopic('delegation')
   @HttpCode(HttpStatus.CREATED)
-  @Roles('przewoznik')
+  @RequirePermission('delegations.create')
   @CarrierOwns('vehicleId', 'body', 'vehicleId')
   @Audit({
     action: 'submitDelegation',
@@ -139,10 +138,12 @@ export class DelegationsController {
   }
 
   @Post(':id/cancel')
+  @LiveTopic('delegation')
   @HttpCode(HttpStatus.OK)
   // Phase 7 REWORK (2026-06-20 #4) — admin may anulate any active outing; the
-  // carrier branch (own + `zgloszony`) is unchanged. The service gates by role.
-  @Roles('przewoznik', 'admin')
+  // carrier branch (own + `zgloszony`) is unchanged. `delegations.cancel`
+  // (przewoznik, admin) opens the route; the service picks the branch by role.
+  @RequirePermission('delegations.cancel')
   @CarrierOwns('id', 'param', 'delegationId')
   @Audit({
     action: 'cancelDelegation',
@@ -158,18 +159,53 @@ export class DelegationsController {
     return this.delegations.cancel(user, id, dto);
   }
 
+  /**
+   * `POST /delegations/:id/restore` — «Przywróć» (docs/33 §4.2),
+   * `delegations.restore` (admin only, never granted per user). Takes an
+   * AUTO-cancelled, never-restored wyjazd back to `zgloszony` — the documented
+   * exception to the terminal `anulowany` (not an edge of the state machine).
+   * No body. Errors: 404; 422 `DELEGATION_NOT_RESTORABLE` (not auto-cancelled,
+   * already restored, or lost a race); 422
+   * `DELEGATION_RESTORE_VEHICLE_INACTIVE` (vehicle off / deleted, carrier
+   * deleted / inactive); 409 (the vehicle has another active wyjazd). Response:
+   * the wyjazd as `GET /delegations/:id`. Audit `delegation.restore` with
+   * `before = { status, restoredAt, plannerId }`. No `@CarrierOwns` — a
+   * carrier never holds the permission.
+   */
+  @Post(':id/restore')
+  @LiveTopic('delegation')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('delegations.restore')
+  @Audit({
+    action: 'delegation.restore',
+    targetType: 'Delegation',
+    targetKey: (req) => req.params?.id,
+  })
+  async restore(
+    @CurrentUser() user: AuthUser,
+    @Param('id', new ZodValidationPipe(UuidSchema)) id: string,
+  ): Promise<DelegationDto> {
+    return this.delegations.restore(user, id);
+  }
+
   // ── Status transitions (Phase 7 REWORK 2026-06-20 #4) ────
 
   /**
-   * `POST /delegations/:id/ready` — eksport|admin. `zgloszony → gotowy` (clean
-   * flip after a SpedTrans zlecenie) + rollback `gotowy → zgloszony` (pre-
-   * `w_trasie`, via `rollback: true`). The state machine 422s an illegal edge.
+   * `POST /delegations/:id/ready` — `delegations.mark_ready` (eksport, admin).
+   * `zgloszony → gotowy` (clean flip after a SpedTrans zlecenie) + rollback
+   * `gotowy → zgloszony` (pre-`w_trasie`, via `rollback: true`). The state
+   * machine 422s an illegal edge.
+   *
+   * Audit: `delegation.markReady` for the flip; the service renames the row to
+   * `delegation.rollbackReady` on the rollback branch (`AuditContext.setAction`)
+   * and stashes the pre-transition status / sped number as `before`.
    */
   @Post(':id/ready')
+  @LiveTopic('delegation')
   @HttpCode(HttpStatus.OK)
-  @Roles('eksport', 'admin')
+  @RequirePermission('delegations.mark_ready')
   @Audit({
-    action: 'delegation.markReady',
+    action: MARK_READY_AUDIT_ACTIONS.ready,
     targetType: 'Delegation',
     targetKey: (req) => req.params?.id,
   })
@@ -182,13 +218,14 @@ export class DelegationsController {
   }
 
   /**
-   * `POST /delegations/:id/in-transit` — weryfikator|admin. `gotowy → w_trasie`,
-   * stamps `verifiedBy/At`. admin is on `@Roles` but still passes the gate (no
-   * skipping `gotowy`).
+   * `POST /delegations/:id/in-transit` — `delegations.transit` (weryfikator,
+   * admin). `gotowy → w_trasie`, stamps `verifiedBy/At`. admin holds the
+   * permission but still goes through the state machine (no skipping `gotowy`).
    */
   @Post(':id/in-transit')
+  @LiveTopic('delegation')
   @HttpCode(HttpStatus.OK)
-  @Roles('weryfikator', 'admin')
+  @RequirePermission('delegations.transit')
   @Audit({
     action: 'delegation.markInTransit',
     targetType: 'Delegation',
@@ -203,15 +240,17 @@ export class DelegationsController {
   }
 
   /**
-   * `POST /delegations/:id/returned` — weryfikator|admin. `w_trasie → zjechal`
-   * with date-only `actualReturnAt`. In one transaction: sets `actualReturnAt`
-   * + `verifiedBy/At`, advances `Vehicle.lastDroveAt`, and auto-recalculates the
-   * linked wniosek. The `@Audit('delegation.markReturned')` interceptor opens
-   * that ambient transaction.
+   * `POST /delegations/:id/returned` — `delegations.transit` (weryfikator,
+   * admin). `w_trasie → zjechal` with date-only `actualReturnAt`. In one
+   * transaction: sets `actualReturnAt` + `verifiedBy/At`, advances
+   * `Vehicle.lastDroveAt`, and auto-recalculates the linked wniosek. The
+   * `@Audit('delegation.markReturned')` interceptor opens that ambient
+   * transaction.
    */
   @Post(':id/returned')
+  @LiveTopic('delegation')
   @HttpCode(HttpStatus.OK)
-  @Roles('weryfikator', 'admin')
+  @RequirePermission('delegations.transit')
   @Audit({
     action: 'delegation.markReturned',
     targetType: 'Delegation',

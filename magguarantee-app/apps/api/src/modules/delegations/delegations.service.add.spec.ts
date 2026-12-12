@@ -1,8 +1,17 @@
-import { ConflictException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 
-import type {
-  DelegationStatus,
-  SubmitDelegationDto,
+import {
+  CARRIER_NOT_READY_CODE,
+  DELEGATION_RECORD_UNAVAILABLE_CODE,
+  DELEGATION_RECORD_UNAVAILABLE_MESSAGE,
+  VEHICLE_AWAITING_ASSIGNMENT_CODE,
+  VEHICLE_AWAITING_ASSIGNMENT_MESSAGE,
+  type DelegationStatus,
+  type SubmitDelegationDto,
 } from '@magguarantee/shared';
 
 import type { AuthUser } from '../auth/decorators/current-user.decorator';
@@ -12,6 +21,7 @@ import {
 } from '../carriers/carrier-readiness.service';
 import { CarriersRepository } from '../carriers/carriers.repository';
 import { DriversRepository } from '../drivers/drivers.repository';
+import type { GuaranteeWatchdogService } from '../guarantee-watchdog/guarantee-watchdog.service';
 import { TrailersRepository } from '../trailers/trailers.repository';
 import { VehiclesRepository } from '../vehicles/vehicles.repository';
 import {
@@ -19,20 +29,22 @@ import {
   type DelegationRow,
 } from './delegations.repository';
 import { DelegationsService } from './delegations.service';
+import { makeAuthUser } from '../../common/testing/make-auth-user';
 
 const CARRIER_ID = 'carrier-1';
 const CARRIER_USER = 'user-1';
 const VEHICLE_ID = 'veh-1';
+const VEHICLE_PLANNER = 'plan-1';
+const VEHICLE_TEAM = 'team-1';
 
 function authCarrier(): AuthUser {
-  return {
+  return makeAuthUser('przewoznik', {
     sub: CARRIER_USER,
     login: 'pwz',
     email: 'pwz@example.com',
     name: 'Carrier',
-    role: 'przewoznik',
     mustChangePassword: false,
-  };
+  });
 }
 
 function submitDto(): SubmitDelegationDto {
@@ -56,6 +68,8 @@ function readyState(): CarrierReadiness {
     hasTrailer: true,
     hasDriver: true,
     incompleteFleet: false,
+    pendingData: false,
+    pendingFleet: false,
     ready: true,
   };
 }
@@ -73,6 +87,8 @@ function activeRow(
     id: 'deleg-active',
     vehicleId: VEHICLE_ID,
     vehicle: null,
+    plannerId: null,
+    planner: null,
     trailerId: 'trl-1',
     trailer: null,
     driverId: 'drv-1',
@@ -102,6 +118,19 @@ function activeRow(
     spedOrderNumber: null,
     notes: null,
     claimId: null,
+    cancelledAt: null,
+    cancelledById: null,
+    cancelledBy: null,
+    cancelReason: null,
+    restoredAt: null,
+    restoredById: null,
+    restoredBy: null,
+    gpsDeviceNumberAtDeparture: null,
+    agreementEffectiveAtDeparture: null,
+    carrierDocsCompleteAtDeparture: null,
+    breakAnchorAt: null,
+    breakDeadlineAt: null,
+    lateNotice: false,
     createdAt: new Date('2026-05-19T00:00:00.000Z'),
     updatedAt: new Date('2026-05-19T00:00:00.000Z'),
     deletedAt: null,
@@ -117,7 +146,18 @@ function activeRow(
  */
 function makeService(
   conflict: DelegationRow | null,
-  other: { trailer?: DelegationRow | null; driver?: DelegationRow | null } = {},
+  guaranteeWatchdog?: GuaranteeWatchdogService,
+  opts: {
+    vehicle?: Record<string, unknown>;
+    trailer?: Record<string, unknown>;
+    driver?: Record<string, unknown>;
+    readiness?: Partial<CarrierReadiness>;
+    /** What `findIdByUserId(CARRIER_USER)` resolves to; omitted = CARRIER_ID. */
+    carrierId?: string | null;
+    /** Active outing that already holds the submitted trailer / driver. */
+    trailerConflict?: DelegationRow;
+    driverConflict?: DelegationRow;
+  } = {},
 ) {
   const createSpy = jest.fn(async (data: Record<string, unknown>) => ({
     id: 'deleg-new',
@@ -149,11 +189,11 @@ function makeService(
 
   const findActiveTrailerSpy = jest.fn(
     async (trailerId: string): Promise<DelegationRow | null> =>
-      other.trailer && other.trailer.trailerId === trailerId ? other.trailer : null,
+      opts.trailerConflict?.trailerId === trailerId ? opts.trailerConflict : null,
   );
   const findActiveDriverSpy = jest.fn(
     async (driverId: string): Promise<DelegationRow | null> =>
-      other.driver && other.driver.driverId === driverId ? other.driver : null,
+      opts.driverConflict?.driverId === driverId ? opts.driverConflict : null,
   );
 
   const delegations = {
@@ -161,10 +201,23 @@ function makeService(
     findActiveByVehicle: findActiveSpy,
     findActiveByTrailer: findActiveTrailerSpy,
     findActiveByDriver: findActiveDriverSpy,
+    // docs/33 §4.5 — no AppConfig rows → the shared 48 h default.
+    findAppConfigValues: jest.fn(async () => new Map<string, string>()),
   } as unknown as DelegationsRepository;
 
+  // «My carrier» is resolved by `userId`, never by scanning `list`. The `list`
+  // spy stands for the first page of a prod with > 200 carriers (newest first,
+  // ours not on it) — a lookup that still consulted it would miss the carrier.
+  const carrierId = opts.carrierId === undefined ? CARRIER_ID : opts.carrierId;
+  const carriersFindIdByUserId = jest.fn(async (userId: string) =>
+    userId === CARRIER_USER ? carrierId : null,
+  );
+  const carriersList = jest.fn(async () =>
+    Array.from({ length: 200 }, (_, i) => ({ id: `carrier-new-${i}`, userId: `user-new-${i}` })),
+  );
   const carriers = {
-    list: jest.fn(async () => [{ id: CARRIER_ID, userId: CARRIER_USER }]),
+    findIdByUserId: carriersFindIdByUserId,
+    list: carriersList,
   } as unknown as CarriersRepository;
 
   const vehicles = {
@@ -173,6 +226,12 @@ function makeService(
       carrierId: CARRIER_ID,
       plateNumber: 'PL123',
       active: true,
+      // docs/29 — the vehicle's current planista, stamped onto the new trip.
+      plannerId: VEHICLE_PLANNER,
+      // Stage A (2026-11-13) — a wyjazd needs a planista AND a team.
+      dispatchTeamId: VEHICLE_TEAM,
+      pendingFields: [],
+      ...opts.vehicle,
     })),
   } as unknown as VehiclesRepository;
 
@@ -184,19 +243,25 @@ function makeService(
       lastName: 'Kowalski',
       phone: '111',
       active: true,
+      pendingFields: [],
+      ...opts.driver,
     })),
   } as unknown as DriversRepository;
 
+  const trailerFindById = jest.fn(async () => ({
+    id: 'trl-1',
+    carrierId: CARRIER_ID,
+    plateNumber: 'TR1',
+    active: true,
+    pendingFields: [],
+    ...opts.trailer,
+  }));
   const trailers = {
-    findById: jest.fn(async () => ({
-      id: 'trl-1',
-      carrierId: CARRIER_ID,
-      plateNumber: 'TR1',
-    })),
+    findById: trailerFindById,
   } as unknown as TrailersRepository;
 
   const readinessSvc = {
-    forCarrier: jest.fn(async () => readyState()),
+    forCarrier: jest.fn(async () => ({ ...readyState(), ...opts.readiness })),
   } as unknown as CarrierReadinessService;
 
   const service = new DelegationsService(
@@ -206,6 +271,11 @@ function makeService(
     drivers,
     trailers,
     readinessSvc,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    guaranteeWatchdog,
   );
   return {
     service,
@@ -213,6 +283,9 @@ function makeService(
     findActiveSpy,
     findActiveTrailerSpy,
     findActiveDriverSpy,
+    trailerFindById,
+    carriersFindIdByUserId,
+    carriersList,
   };
 }
 
@@ -322,8 +395,8 @@ describe('DelegationsService.add — trailer / driver already on an active trip'
   it.each<DelegationStatus>(['zgloszony', 'gotowy', 'w_trasie'])(
     'blocks (409) when the trailer is on a %s outing of another tractor, no row created',
     async (status) => {
-      const { service, createSpy } = makeService(null, {
-        trailer: otherTractorRow(status),
+      const { service, createSpy } = makeService(null, undefined, {
+        trailerConflict: otherTractorRow(status),
       });
       const promise = service.add(authCarrier(), submitDto());
       await expect(promise).rejects.toBeInstanceOf(ConflictException);
@@ -335,8 +408,8 @@ describe('DelegationsService.add — trailer / driver already on an active trip'
   it.each<DelegationStatus>(['zgloszony', 'gotowy', 'w_trasie'])(
     'blocks (409) when the driver is on a %s outing of another tractor, no row created',
     async (status) => {
-      const { service, createSpy } = makeService(null, {
-        driver: otherTractorRow(status),
+      const { service, createSpy } = makeService(null, undefined, {
+        driverConflict: otherTractorRow(status),
       });
       const promise = service.add(authCarrier(), submitDto());
       await expect(promise).rejects.toBeInstanceOf(ConflictException);
@@ -346,7 +419,7 @@ describe('DelegationsService.add — trailer / driver already on an active trip'
   );
 
   it('409 names the blocking outing: tractor, departure date and PL status', async () => {
-    const { service } = makeService(null, { trailer: otherTractorRow('w_trasie') });
+    const { service } = makeService(null, undefined, { trailerConflict: otherTractorRow('w_trasie') });
     await expect(service.add(authCarrier(), submitDto())).rejects.toThrow(
       'ciągnik WX 99999, z dnia 28.05.2026, status: w trasie',
     );
@@ -366,12 +439,315 @@ describe('DelegationsService.add — trailer / driver already on an active trip'
     const otherTrailer = otherTractorRow('w_trasie');
     otherTrailer.trailerId = 'trl-OTHER';
     otherTrailer.driverId = 'drv-OTHER';
-    const { service, createSpy } = makeService(null, {
-      trailer: otherTrailer,
-      driver: otherTrailer,
+    const { service, createSpy } = makeService(null, undefined, {
+      trailerConflict: otherTrailer,
+      driverConflict: otherTrailer,
     });
     const out = await service.add(authCarrier(), submitDto());
     expect(out.id).toBe('deleg-new');
     expect(createSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('DelegationsService.add — planista snapshot (docs/29 §3.3)', () => {
+  it("stamps Delegation.plannerId = the vehicle's current planista and returns it", async () => {
+    const { service, createSpy } = makeService(null);
+    const out = await service.add(authCarrier(), submitDto());
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ vehicleId: VEHICLE_ID, plannerId: VEHICLE_PLANNER }),
+    );
+    expect(out.plannerId).toBe(VEHICLE_PLANNER);
+  });
+});
+
+describe('DelegationsService.add — Guarantee Watchdog hook (docs/33 §4.3)', () => {
+  it('hands the hook the vehicle, the new wyjazd and its PLANNED departure (true UTC, as stored)', async () => {
+    const onDelegationCreated = jest.fn(async () => undefined);
+    const { service } = makeService(null, {
+      onDelegationCreated,
+    } as unknown as GuaranteeWatchdogService);
+
+    await service.add(authCarrier(), submitDto());
+
+    expect(onDelegationCreated).toHaveBeenCalledWith(
+      VEHICLE_ID,
+      'deleg-new',
+      new Date('2026-06-01T08:00:00.000Z'),
+    );
+  });
+
+  it('a rejected hook never breaks add()', async () => {
+    const onDelegationCreated = jest.fn(async () => {
+      throw new Error('watchdog down');
+    });
+    const { service } = makeService(null, {
+      onDelegationCreated,
+    } as unknown as GuaranteeWatchdogService);
+
+    await expect(service.add(authCarrier(), submitDto())).resolves.toMatchObject({
+      id: 'deleg-new',
+    });
+  });
+});
+
+// Stage A «Machine without a planista and a team» (user decisions 2, 3 —
+// 2026-11-13): a wyjazd needs a vehicle with BOTH a planista and a team.
+describe('DelegationsService.add — vehicle awaiting assignment (stage A)', () => {
+  async function refusal(promise: Promise<unknown>) {
+    const err = await promise.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(UnprocessableEntityException);
+    return (err as UnprocessableEntityException).getResponse() as {
+      message: string;
+      extensions: Record<string, unknown>;
+    };
+  }
+
+  it.each([
+    ['no planista', { plannerId: null }],
+    ['no team', { dispatchTeamId: null }],
+    ['neither', { plannerId: null, dispatchTeamId: null }],
+  ])('%s → 422 VEHICLE_AWAITING_ASSIGNMENT, nothing written', async (_label, vehicle) => {
+    const { service, createSpy } = makeService(null, undefined, { vehicle });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.extensions).toEqual({ code: VEHICLE_AWAITING_ASSIGNMENT_CODE });
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('the carrier text is the same neutral one in every case — no «planista» / «zespół»', async () => {
+    const texts: string[] = [];
+    for (const vehicle of [{ plannerId: null }, { dispatchTeamId: null }]) {
+      const { service } = makeService(null, undefined, { vehicle });
+      texts.push((await refusal(service.add(authCarrier(), submitDto()))).message);
+    }
+    expect(texts).toEqual([VEHICLE_AWAITING_ASSIGNMENT_MESSAGE, VEHICLE_AWAITING_ASSIGNMENT_MESSAGE]);
+    expect(VEHICLE_AWAITING_ASSIGNMENT_MESSAGE).not.toMatch(/planist|zesp/i);
+  });
+
+  it('an INACTIVE team does not block — only a missing one does', async () => {
+    const { service, createSpy } = makeService(null, undefined, {
+      vehicle: { dispatchTeam: { id: VEHICLE_TEAM, name: '1.2.2', active: false, dispatchers: [] } },
+    });
+    await expect(service.add(authCarrier(), submitDto())).resolves.toMatchObject({ id: 'deleg-new' });
+    expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ plannerId: VEHICLE_PLANNER }));
+  });
+
+  it('order: after the carrier readiness gate (CARRIER_NOT_READY wins)', async () => {
+    const { service } = makeService(null, undefined, {
+      vehicle: { plannerId: null },
+      readiness: { ready: false, hasDriver: false },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.extensions).toEqual({ code: CARRIER_NOT_READY_CODE });
+  });
+
+  it('order: after the owned / active vehicle check («Pojazd jest nieaktywny» wins)', async () => {
+    const { service } = makeService(null, undefined, { vehicle: { plannerId: null, active: false } });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.message).toBe('Pojazd jest nieaktywny');
+  });
+
+  it('order: before the trailer / driver checks and the ≤ 1-active-wyjazd 409', async () => {
+    const { service, findActiveSpy, trailerFindById } = makeService(activeRow('zgloszony'), undefined, {
+      vehicle: { dispatchTeamId: null },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.extensions).toEqual({ code: VEHICLE_AWAITING_ASSIGNMENT_CODE });
+    expect(trailerFindById).not.toHaveBeenCalled();
+    expect(findActiveSpy).not.toHaveBeenCalled();
+  });
+});
+
+// docs/37 §5.2 decisions 7, 11, 12 (2026-11-20) — a «Do uzupełnienia» mark on
+// a vehicle / trailer / driver blocks ONLY that record for a new wyjazd; the
+// carrier stays ready.
+describe('DelegationsService.add — per-record block (docs/37 decision 7)', () => {
+  async function refusal(promise: Promise<unknown>) {
+    const err = await promise.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(UnprocessableEntityException);
+    return (err as UnprocessableEntityException).getResponse() as {
+      message: string;
+      extensions: Record<string, unknown>;
+    };
+  }
+
+  it.each([
+    ['vehicle', { vehicle: { pendingFields: ['type'] } }, ['vehicle']],
+    ['trailer', { trailer: { pendingFields: ['sideClearance'] } }, ['trailer']],
+    ['driver', { driver: { pendingFields: ['phone'] } }, ['driver']],
+    [
+      'vehicle + driver',
+      { vehicle: { pendingFields: ['type'] }, driver: { pendingFields: ['licenseExpiry'] } },
+      ['vehicle', 'driver'],
+    ],
+    [
+      'all three',
+      {
+        vehicle: { pendingFields: ['certificateL'] },
+        trailer: { pendingFields: ['certXlFile'] },
+        driver: { pendingFields: ['adrCertificateFile'] },
+      },
+      ['vehicle', 'trailer', 'driver'],
+    ],
+  ] as const)(
+    'a marked %s → 422 DELEGATION_RECORD_UNAVAILABLE with every failing kind, nothing written',
+    async (_label, opts, kinds) => {
+      const { service, createSpy, findActiveSpy } = makeService(null, undefined, opts);
+      const body = await refusal(service.add(authCarrier(), submitDto()));
+      expect(body.extensions).toEqual({ code: DELEGATION_RECORD_UNAVAILABLE_CODE, kinds });
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(findActiveSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['a non-field key (gpsAgreementScan)', ['gpsAgreementScan']],
+    ['a non-field key (countries)', ['countries']],
+    ['a rate key the carrier never sees (rateDe)', ['rateDe']],
+    ['an unknown key (any key counts)', ['legacyKey']],
+  ])('%s blocks the vehicle too', async (_label, pendingFields) => {
+    const { service, createSpy } = makeService(null, undefined, { vehicle: { pendingFields } });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.extensions).toEqual({ code: DELEGATION_RECORD_UNAVAILABLE_CODE, kinds: ['vehicle'] });
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('the text is neutral — it never names a field (docs/36 decision 11)', async () => {
+    const { service } = makeService(null, undefined, {
+      vehicle: { pendingFields: ['rateDe', 'gpsAgreementScan'] },
+      driver: { pendingFields: ['idDocumentNumber'] },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.message).toBe(DELEGATION_RECORD_UNAVAILABLE_MESSAGE);
+    expect(body.message).toMatch(/czeka na uzupełnienie danych w myfloat/);
+    expect(JSON.stringify(body)).not.toMatch(/rateDe|gpsAgreementScan|idDocumentNumber/);
+  });
+
+  it('a carrier with marks ONLY in the fleet is ready: clean records depart', async () => {
+    const { service, createSpy } = makeService(null, undefined, {
+      readiness: { pendingFleet: true, ready: true },
+    });
+    await expect(service.add(authCarrier(), submitDto())).resolves.toMatchObject({ id: 'deleg-new' });
+    expect(createSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('order: the carrier readiness wins (CARRIER_NOT_READY for its own marks)', async () => {
+    const { service } = makeService(null, undefined, {
+      vehicle: { pendingFields: ['type'] },
+      readiness: { pendingData: true, ready: false },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.extensions).toEqual({ code: CARRIER_NOT_READY_CODE });
+  });
+
+  it('order: VEHICLE_AWAITING_ASSIGNMENT wins over a marked vehicle', async () => {
+    const { service } = makeService(null, undefined, {
+      vehicle: { pendingFields: ['type'], plannerId: null },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.extensions).toEqual({ code: VEHICLE_AWAITING_ASSIGNMENT_CODE });
+  });
+
+  it('order: the trailer / driver ownership checks win («Kierowca jest nieaktywny»)', async () => {
+    const { service } = makeService(null, undefined, {
+      vehicle: { pendingFields: ['type'] },
+      driver: { active: false },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.message).toBe('Kierowca jest nieaktywny');
+  });
+
+  it('order: before the ≤ 1-active-wyjazd 409', async () => {
+    const { service, findActiveSpy } = makeService(activeRow('zgloszony'), undefined, {
+      trailer: { pendingFields: ['trailerTypeId'] },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.extensions).toEqual({ code: DELEGATION_RECORD_UNAVAILABLE_CODE, kinds: ['trailer'] });
+    expect(findActiveSpy).not.toHaveBeenCalled();
+  });
+});
+
+// docs/39 §2 bug A (2026-11-24) — the trailer gets the same owned + active gate
+// as the vehicle («Pojazd jest nieaktywny») and the driver («Kierowca jest
+// nieaktywny»): a switched-off trailer cannot go into a new wyjazd.
+describe('DelegationsService.add — owned / active trailer (docs/39 §2)', () => {
+  async function refusal(promise: Promise<unknown>) {
+    const err = await promise.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(UnprocessableEntityException);
+    expect((err as UnprocessableEntityException).getStatus()).toBe(422);
+    return (err as UnprocessableEntityException).getResponse() as { message: string };
+  }
+
+  it('an inactive trailer → 422 «Naczepa jest nieaktywna», nothing written', async () => {
+    const { service, createSpy, findActiveSpy } = makeService(null, undefined, {
+      trailer: { active: false },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.message).toBe('Naczepa jest nieaktywna');
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(findActiveSpy).not.toHaveBeenCalled();
+  });
+
+  it("another carrier's trailer → 422 «Nieprawidłowa naczepa» (ownership before activity)", async () => {
+    const { service, createSpy } = makeService(null, undefined, {
+      trailer: { carrierId: 'carrier-OTHER', active: false },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.message).toBe('Nieprawidłowa naczepa');
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('order: an inactive trailer wins over a «Do uzupełnienia» mark on it', async () => {
+    const { service } = makeService(null, undefined, {
+      trailer: { active: false, pendingFields: ['trailerTypeId'] },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.message).toBe('Naczepa jest nieaktywna');
+  });
+
+  it('order: after the vehicle check («Pojazd jest nieaktywny» wins)', async () => {
+    const { service } = makeService(null, undefined, {
+      vehicle: { active: false },
+      trailer: { active: false },
+    });
+    const body = await refusal(service.add(authCarrier(), submitDto()));
+    expect(body.message).toBe('Pojazd jest nieaktywny');
+  });
+
+  it('an active trailer of the carrier departs', async () => {
+    const { service, createSpy } = makeService(null);
+    await expect(service.add(authCarrier(), submitDto())).resolves.toMatchObject({ id: 'deleg-new' });
+    expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ trailerId: 'trl-1' }));
+  });
+});
+
+// docs/39 §2 bug B (2026-11-24) — «my carrier» comes from `findIdByUserId`
+// (the JWT sub), not from the first 200 rows of the newest-first carrier list.
+describe('DelegationsService.add — carrier profile lookup (docs/39 §2)', () => {
+  it('resolves the carrier by userId even when it is not on the first page of the list', async () => {
+    const { service, createSpy, carriersFindIdByUserId, carriersList } = makeService(null);
+    await expect(service.add(authCarrier(), submitDto())).resolves.toMatchObject({ id: 'deleg-new' });
+    expect(carriersFindIdByUserId).toHaveBeenCalledWith(CARRIER_USER);
+    expect(carriersList).not.toHaveBeenCalled();
+    expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ carrierId: CARRIER_ID }));
+  });
+
+  it('no live carrier for the user → 403 «Brak profilu przewoźnika», nothing written', async () => {
+    const { service, createSpy } = makeService(null, undefined, { carrierId: null });
+    const err = await service.add(authCarrier(), submitDto()).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect((err as ForbiddenException).message).toBe('Brak profilu przewoźnika');
+    expect(createSpy).not.toHaveBeenCalled();
   });
 });

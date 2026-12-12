@@ -2,8 +2,8 @@
 // we don't pull in the full shadcn CLI for Phase 1 (one form, one input
 // shape). Phase 2+ will swap to shadcn `<Input>` if more variants emerge.
 //
-// Phase 4.4 uiux polish — default height aligned to `h-10` (matches
-// <Select>, the form-row baseline in docs/14-design-system.md). Callers that
+// Phase 4.4 uiux polish — default height aligned to `h-10` (matches the
+// <SearchSelect> trigger, the form-row baseline in docs/14-design-system.md). Callers that
 // previously passed `className="h-10"` to override the old `h-11` are still
 // valid but redundant; the bulk-strip in the admin Sheet files removed those.
 

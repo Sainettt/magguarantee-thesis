@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
+import { idInOrNoMatch } from '../../../common/utils/no-match-id';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { GpsVehicleRef } from './gps.types';
 
@@ -76,12 +77,13 @@ export class GpsRepository {
    *    (we encode that as `kind: 'all'`).
    *  - opiekun           → vehicles whose Carrier.opiekunId = userId.
    *  - planista          → vehicles whose Vehicle.plannerId = userId.
-   *  - dyspozytor        → Phase 11: vehicles whose Vehicle.dispatchTeamId =
-   *    the dyspozytor's `teamId`. A dyspozytor with NO team → 0 vehicles
-   *    (the scope carries `teamId: null`, matched as "no rows").
+   *  - dyspozytor        → Phase 11 / T3: vehicles whose Vehicle.dispatchTeamId
+   *    is one of the dyspozytor's `teamIds`. A dyspozytor with NO team → 0
+   *    vehicles (the scope carries `teamIds: []`, matched as "no rows").
    *
    * pracownik / eksport / weryfikator have NO GPS visibility — those roles
-   * never reach this method (the controller blocks via @Roles). pracownik is
+   * never reach this method (the route's `@RequirePermission('gps.read')`
+   * blocks them; `GpsService._scopeFor` throws for them too). pracownik is
    * a narrow claims-only role per docs/03-roles.md#pracownik.
    */
   async findManyForGps(scope: GpsScope): Promise<GpsVehicleRef[]> {
@@ -98,9 +100,9 @@ export class GpsRepository {
         where.plannerId = scope.userId;
         break;
       case 'dyspozytor':
-        // Phase 11 — scope by the dyspozytor's TEAM. No team → 0 vehicles (an
-        // impossible team filter, never "all").
-        where.dispatchTeamId = scope.teamId ?? NO_GPS_TEAM_SENTINEL;
+        // Phase 11 / T3 — scope by the dyspozytor's TEAMS. No team → 0
+        // vehicles (an impossible team filter, never "all").
+        where.dispatchTeamId = idInOrNoMatch(scope.teamIds);
         break;
       case 'przewoznik':
         where.carrier = { userId: scope.userId };
@@ -120,17 +122,11 @@ export class GpsRepository {
   }
 }
 
-/**
- * Impossible team id forcing 0 GPS rows for a dyspozytor with no team — mirrors
- * the fleet `NO_TEAM_SENTINEL` posture (an unassigned dyspozytor sees nothing).
- */
-const NO_GPS_TEAM_SENTINEL = '__no_dispatch_team__';
-
 export type GpsScope =
   | { kind: 'all' }
   | { kind: 'opiekun'; userId: string }
   | { kind: 'planista'; userId: string }
-  // Phase 11 — dyspozytor scopes by TEAM, not by their own user id. `teamId`
-  // null = dyspozytor without a team → 0 vehicles.
-  | { kind: 'dyspozytor'; teamId: string | null }
+  // Phase 11 — dyspozytor scopes by TEAM, not by their own user id; several
+  // teams since T3. `teamIds: []` = dyspozytor without a team → 0 vehicles.
+  | { kind: 'dyspozytor'; teamIds: readonly string[] }
   | { kind: 'przewoznik'; userId: string };
