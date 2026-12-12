@@ -268,9 +268,40 @@ export class DelegationsRepository {
     vehicleId: string,
     activeStatuses: readonly DelegationStatus[],
   ): Promise<DelegationRow | null> {
+    return this.findActiveBy({ vehicleId }, activeStatuses);
+  }
+
+  /**
+   * Same contract as `findActiveByVehicle`, keyed by the trailer: the earliest
+   * ACTIVE, non-deleted delegation that holds this trailer, or `null`. Backs
+   * the "a trailer can be on at most one active wyjazd" create-time guard.
+   */
+  async findActiveByTrailer(
+    trailerId: string,
+    activeStatuses: readonly DelegationStatus[],
+  ): Promise<DelegationRow | null> {
+    return this.findActiveBy({ trailerId }, activeStatuses);
+  }
+
+  /**
+   * Same contract as `findActiveByVehicle`, keyed by the driver: the earliest
+   * ACTIVE, non-deleted delegation that holds this driver, or `null`. Backs
+   * the "a driver can be on at most one active wyjazd" create-time guard.
+   */
+  async findActiveByDriver(
+    driverId: string,
+    activeStatuses: readonly DelegationStatus[],
+  ): Promise<DelegationRow | null> {
+    return this.findActiveBy({ driverId }, activeStatuses);
+  }
+
+  private async findActiveBy(
+    key: { vehicleId: string } | { trailerId: string } | { driverId: string },
+    activeStatuses: readonly DelegationStatus[],
+  ): Promise<DelegationRow | null> {
     const row = await this.prisma.tx.delegation.findFirst({
       where: {
-        vehicleId,
+        ...key,
         status: { in: [...activeStatuses] },
         deletedAt: null,
       },

@@ -115,7 +115,10 @@ function activeRow(
  * can be made. Mirrors the positional-fake convention in
  * `delegations.service.spec.ts`.
  */
-function makeService(conflict: DelegationRow | null) {
+function makeService(
+  conflict: DelegationRow | null,
+  other: { trailer?: DelegationRow | null; driver?: DelegationRow | null } = {},
+) {
   const createSpy = jest.fn(async (data: Record<string, unknown>) => ({
     id: 'deleg-new',
     ...data,
@@ -144,9 +147,20 @@ function makeService(conflict: DelegationRow | null) {
       conflict && conflict.vehicleId === vehicleId ? conflict : null,
   );
 
+  const findActiveTrailerSpy = jest.fn(
+    async (trailerId: string): Promise<DelegationRow | null> =>
+      other.trailer && other.trailer.trailerId === trailerId ? other.trailer : null,
+  );
+  const findActiveDriverSpy = jest.fn(
+    async (driverId: string): Promise<DelegationRow | null> =>
+      other.driver && other.driver.driverId === driverId ? other.driver : null,
+  );
+
   const delegations = {
     create: createSpy,
     findActiveByVehicle: findActiveSpy,
+    findActiveByTrailer: findActiveTrailerSpy,
+    findActiveByDriver: findActiveDriverSpy,
   } as unknown as DelegationsRepository;
 
   const carriers = {
@@ -193,7 +207,13 @@ function makeService(conflict: DelegationRow | null) {
     trailers,
     readinessSvc,
   );
-  return { service, createSpy, findActiveSpy };
+  return {
+    service,
+    createSpy,
+    findActiveSpy,
+    findActiveTrailerSpy,
+    findActiveDriverSpy,
+  };
 }
 
 /** Asserts the promise rejects with a 409 ConflictException naming the outing. */
@@ -286,5 +306,72 @@ describe('DelegationsService.add — ≤1 active delegation per vehicle (CREATE 
     expect(out.id).toBe('deleg-new');
     expect(createSpy).toHaveBeenCalledTimes(1);
     expect(findActiveSpy).toHaveBeenCalledWith(VEHICLE_ID, expect.anything());
+  });
+});
+
+/** An active outing of ANOTHER tractor that holds the same trailer / driver. */
+function otherTractorRow(status: DelegationStatus): DelegationRow {
+  const row = activeRow(status, new Date('2026-05-28T07:00:00.000Z'));
+  row.id = 'deleg-other-tractor';
+  row.vehicleId = 'veh-OTHER';
+  row.vehicle = { plateNumber: 'WX 99999' } as DelegationRow['vehicle'];
+  return row;
+}
+
+describe('DelegationsService.add — trailer / driver already on an active trip', () => {
+  it.each<DelegationStatus>(['zgloszony', 'gotowy', 'w_trasie'])(
+    'blocks (409) when the trailer is on a %s outing of another tractor, no row created',
+    async (status) => {
+      const { service, createSpy } = makeService(null, {
+        trailer: otherTractorRow(status),
+      });
+      const promise = service.add(authCarrier(), submitDto());
+      await expect(promise).rejects.toBeInstanceOf(ConflictException);
+      await expect(promise).rejects.toThrow(/Ta naczepa jest już w aktywnym wyjeździe/);
+      expect(createSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each<DelegationStatus>(['zgloszony', 'gotowy', 'w_trasie'])(
+    'blocks (409) when the driver is on a %s outing of another tractor, no row created',
+    async (status) => {
+      const { service, createSpy } = makeService(null, {
+        driver: otherTractorRow(status),
+      });
+      const promise = service.add(authCarrier(), submitDto());
+      await expect(promise).rejects.toBeInstanceOf(ConflictException);
+      await expect(promise).rejects.toThrow(/Ten kierowca jest już w aktywnym wyjeździe/);
+      expect(createSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it('409 names the blocking outing: tractor, departure date and PL status', async () => {
+    const { service } = makeService(null, { trailer: otherTractorRow('w_trasie') });
+    await expect(service.add(authCarrier(), submitDto())).rejects.toThrow(
+      'ciągnik WX 99999, z dnia 28.05.2026, status: w trasie',
+    );
+  });
+
+  it('looks the trailer and the driver up by the submitted ids, in the active set', async () => {
+    const { service, findActiveTrailerSpy, findActiveDriverSpy } = makeService(null);
+    await service.add(authCarrier(), submitDto());
+    const active = expect.arrayContaining(['zgloszony', 'gotowy', 'w_trasie']);
+    expect(findActiveTrailerSpy).toHaveBeenCalledWith('trl-1', active);
+    expect(findActiveDriverSpy).toHaveBeenCalledWith('drv-1', active);
+  });
+
+  it('allows when trailer and driver are only on terminal / other outings', async () => {
+    // The repo filters by status and id, so a terminal outing or one with a
+    // different trailer / driver comes back as null.
+    const otherTrailer = otherTractorRow('w_trasie');
+    otherTrailer.trailerId = 'trl-OTHER';
+    otherTrailer.driverId = 'drv-OTHER';
+    const { service, createSpy } = makeService(null, {
+      trailer: otherTrailer,
+      driver: otherTrailer,
+    });
+    const out = await service.add(authCarrier(), submitDto());
+    expect(out.id).toBe('deleg-new');
+    expect(createSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -94,6 +94,8 @@ function makeService(readiness: CarrierReadiness) {
     // use a vehicle with no active outing, so the conflict lookup returns null
     // (the guard short-circuits and create proceeds).
     findActiveByVehicle: jest.fn(async () => null),
+    findActiveByTrailer: jest.fn(async () => null),
+    findActiveByDriver: jest.fn(async () => null),
   } as unknown as DelegationsRepository;
 
   const carriers = {

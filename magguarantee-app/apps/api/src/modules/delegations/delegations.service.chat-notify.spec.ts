@@ -100,6 +100,8 @@ function makeService(opts: { chatThrows?: boolean } = {}) {
       deletedAt: null,
     })),
     findActiveByVehicle: jest.fn(async () => null),
+    findActiveByTrailer: jest.fn(async () => null),
+    findActiveByDriver: jest.fn(async () => null),
   } as unknown as DelegationsRepository;
 
   const carriers = {

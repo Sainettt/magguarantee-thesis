@@ -140,6 +140,11 @@ export class DelegationsService {
     // create maintains "≤1 active per vehicle", the invariant holds by
     // induction across the status transitions. See docs/04-data-model.md.
     await this._assertVehicleNotOnActiveTrip(vehicle.id);
+    // Same invariant for the trailer and the driver: neither can be on (or
+    // awaiting) a second trip while an earlier one is still active, even when
+    // that earlier trip runs with a different tractor.
+    await this._assertTrailerNotOnActiveTrip(dto.trailerId);
+    await this._assertDriverNotOnActiveTrip(dto.driverId);
 
     // A carrier may NOT register a wyjazd with a `departureAt` in the past
     // (full-timestamp granularity, minus a small grace window — see
@@ -897,16 +902,44 @@ export class DelegationsService {
       ACTIVE_DELEGATION_STATUSES,
     );
     if (!conflict) return;
-    const departure = new Intl.DateTimeFormat('pl-PL', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      timeZone: 'Europe/Warsaw',
-    }).format(conflict.departureAt);
     throw new ConflictException(
-      `Ta maszyna jest już przypisana do aktywnego wyjazdu (z dnia ${departure}, ` +
+      `Ta maszyna jest już przypisana do aktywnego wyjazdu (z dnia ` +
+        `${formatConflictDeparture(conflict.departureAt)}, ` +
         `status: ${delegationStatusLabelPl(conflict.status)}). ` +
         'Zakończ lub anuluj tamten wyjazd przed utworzeniem nowego.',
+    );
+  }
+
+  /**
+   * CREATE-time guard: the trailer may not already be on an ACTIVE delegation
+   * (any tractor of the same carrier). 409 names the conflicting outing by its
+   * tractor, departure date and status, like the vehicle guard.
+   */
+  private async _assertTrailerNotOnActiveTrip(trailerId: string): Promise<void> {
+    const conflict = await this.delegations.findActiveByTrailer(
+      trailerId,
+      ACTIVE_DELEGATION_STATUSES,
+    );
+    if (!conflict) return;
+    throw new ConflictException(
+      `Ta naczepa jest już w aktywnym wyjeździe (${describeConflict(conflict)}). ` +
+        'Zakończ lub anuluj tamten wyjazd albo wybierz inną naczepę.',
+    );
+  }
+
+  /**
+   * CREATE-time guard: the driver may not already be on an ACTIVE delegation.
+   * Same 409 shape as the trailer guard.
+   */
+  private async _assertDriverNotOnActiveTrip(driverId: string): Promise<void> {
+    const conflict = await this.delegations.findActiveByDriver(
+      driverId,
+      ACTIVE_DELEGATION_STATUSES,
+    );
+    if (!conflict) return;
+    throw new ConflictException(
+      `Ten kierowca jest już w aktywnym wyjeździe (${describeConflict(conflict)}). ` +
+        'Zakończ lub anuluj tamten wyjazd albo wybierz innego kierowcę.',
     );
   }
 
@@ -1108,4 +1141,29 @@ function appendNote(existing: string | null, note: string): string {
  */
 function startOfUtcDay(d: Date): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+}
+
+/** `DD.MM.YYYY` of a departure in the business timezone, for 409 messages. */
+function formatConflictDeparture(d: Date): string {
+  return new Intl.DateTimeFormat('pl-PL', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    timeZone: 'Europe/Warsaw',
+  }).format(d);
+}
+
+/**
+ * «ciągnik WX 12345, z dnia 01.12.2026, status: W trasie» — names the active
+ * outing that blocks a new one. The tractor goes first because the trailer /
+ * driver conflict usually comes from a DIFFERENT tractor.
+ */
+function describeConflict(conflict: DelegationRow): string {
+  const parts: string[] = [];
+  if (conflict.vehicle?.plateNumber) {
+    parts.push(`ciągnik ${conflict.vehicle.plateNumber}`);
+  }
+  parts.push(`z dnia ${formatConflictDeparture(conflict.departureAt)}`);
+  parts.push(`status: ${delegationStatusLabelPl(conflict.status)}`);
+  return parts.join(', ');
 }

@@ -106,6 +106,8 @@ function makeService(withConfig: ConfigService<Env, true> | undefined) {
   const delegations = {
     create: createSpy,
     findActiveByVehicle: findActiveSpy,
+    findActiveByTrailer: jest.fn(async () => null),
+    findActiveByDriver: jest.fn(async () => null),
   } as unknown as DelegationsRepository;
 
   const carriers = {
