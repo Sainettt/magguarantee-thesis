@@ -45,7 +45,7 @@ System obsługuje dwa powiązane procesy: **delegację** (wyjazd pojazdu) i **wn
 
 Wokół tego rdzenia działają: kartoteki floty (przewoźnicy, pojazdy, naczepy, kierowcy, załączniki w magazynie S3), miesięczne limity i stawki, panel KPI, raport tygodniowy, cykliczne alerty (SLA weryfikacji, watchdog gwarancji) oraz interfejs w języku polskim i angielskim.
 
-Stan projektu na dzień zamrożenia (tag `praca-dyplomowa`, 17.08.2026):
+Stan projektu na dzień zamrożenia (17.08.2026):
 
 | Miara | Wartość |
 | --- | --- |
@@ -385,7 +385,7 @@ Cała komunikacja wychodząca przechodzi przez kolejkę BullMQ, a szablony wiado
 
 ## 5. Źródła
 
-1. Repozytorium projektu MAGGuarantee (stan zamrożony, tag `praca-dyplomowa`): https://github.com/Sainettt/magguarantee-thesis
+1. Repozytorium projektu MAGGuarantee: https://github.com/Sainettt/magguarantee-thesis
 2. Wewnętrzna dokumentacja robocza projektu (niepublikowana, pliki 01 do 23): przegląd biznesowy, role, model danych, architektura, API, uwierzytelnianie, zadania i integracje, wdrożenie.
 3. NestJS: https://docs.nestjs.com
 4. Prisma: https://www.prisma.io/docs
